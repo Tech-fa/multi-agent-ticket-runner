@@ -591,3 +591,77 @@ export interface HistoryEvent {
   user: UserBrief | null
   created_at: string
 }
+
+/** One block of numbers on the Usage page: tokens, runs and the known cost. */
+export interface UsageNumbers {
+  runs: number
+  input: number
+  output: number
+  cache_read: number
+  cache_write: number
+  total: number
+  /** The sum of the costs agents reported (an API-price estimate); null when none did. */
+  cost_usd: number | null
+}
+
+export interface UsageTotals extends UsageNumbers {
+  cost_known_runs: number
+  by_source: { measured: number; self_reported: number; unavailable: number }
+}
+
+export interface UsageGroup extends UsageNumbers {
+  key: string | number
+  label: string
+  avatar_url?: string
+}
+
+export type UsageGroupBy = 'user' | 'project' | 'ticket' | 'kind' | 'agent' | 'model' | 'day'
+
+export interface UsageReport {
+  from: string
+  to: string
+  group: UsageGroupBy
+  /** all: the admin; owner: owns a project in view; member: only their own rows. */
+  scope: 'all' | 'owner' | 'member'
+  totals: UsageTotals
+  groups: UsageGroup[]
+  merged_tickets: number
+  tokens_per_merged_ticket: number | null
+  top_tickets: { key: string; summary: string; project_id: number; total: number; runs: number }[]
+  /** Everyone's totals of the projects where the viewer is a plain member. */
+  project_totals: (UsageTotals & { project_id: number; project_name: string })[]
+  filters: {
+    projects: { id: number; name: string; role: string }[]
+    users: UserBrief[]
+  }
+}
+
+/** One job run of a ticket, for the card history. */
+export interface TicketRun {
+  run_id: string
+  kind: 'implement' | 'review' | 'draft' | 'merge'
+  user: UserBrief
+  machine: string
+  agent: string
+  model: string
+  started_at: string
+  ended_at: string
+  duration_seconds: number | null
+  outcome: string
+  usage: {
+    input_tokens: number
+    output_tokens: number
+    cache_read_tokens: number
+    cache_write_tokens: number
+    total_tokens: number
+    cost_usd: number | null
+    model: string
+    source: 'measured' | 'self_reported' | 'unavailable'
+  }
+}
+
+export interface TicketRuns {
+  key: string
+  runs: TicketRun[]
+  totals: UsageNumbers
+}

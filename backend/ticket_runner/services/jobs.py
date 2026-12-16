@@ -43,7 +43,13 @@ from ..php import to_int, to_str, trim
 from .events import log_event
 
 KINDS = ("implement", "review", "draft", "merge")
+MERGE_NOT_READY_LIMIT = 10  # not-ready merges since the approval before they count as failures
 MERGE_RETRIES = 3
+# gh's words for "GitHub was still computing mergeability" or "there is a conflict". A branch-policy refusal
+# ("the base branch policy prohibits the merge") is not one of them: that one counts toward MERGE_RETRIES.
+_MERGEABILITY_ERROR = re.compile(
+    r"conflict|cannot be cleanly created|mergeab(?:le|ility)[^.\n]{0,40}(?:unknown|comput|not (?:yet )?(?:known|ready))"
+    r"|still (?:being )?comput|unknown mergeab", re.I)
 REVIEW_OUTCOMES = ("approved", "changes_requested", "commented_approve")
 USAGE_SOURCES = ("measured", "self_reported")
 LOG_MAX_BYTES = 256 * 1024
@@ -476,7 +482,9 @@ def mergeable_now(db: sqlite3.Connection, ticket: dict) -> list[tuple[str, dict]
     todo = [(u, r) for u, r in rows if not r.get("merged")]
     if not todo:
         return None
-    if any(str(r.get("state") or "") != "open" or r.get("mergeable") != 1 for _, r in todo):
+    # mergeable null means GitHub has not computed it yet: offer the merge anyway. `gh pr merge
+    # --match-head-commit` refuses a conflict or a moved head, and report_merge refreshes the state then.
+    if any(str(r.get("state") or "") != "open" or r.get("mergeable") == 0 for _, r in todo):
         return None
     project = fetch_one(db, "SELECT * FROM projects WHERE id = :id", {"id": to_int(ticket.get("project_id") or 0)})
     required = _required_checks(project) if project else []
@@ -504,6 +512,8 @@ def _claim_merge(db: sqlite3.Connection, user: dict, project: dict, machine: str
             continue
         key = str(ticket["ticket_key"])
         _insert_run(db, run_id, "merge", int(project["id"]), user, machine, agent, now, lease, ticket_key=key)
+        if any(r.get("mergeable") is None for _, r in pulls):
+            db.execute("UPDATE job_runs SET mergeable_unknown = 1 WHERE id = :id", {"id": run_id})
         log_event(db, int(project["id"]), key, user, "job_claimed", {"kind": "merge", "run_id": run_id,
                                                                       "machine": machine, "agent": agent})
         ticket.update({"merge_run_id": run_id, "merge_lease_expires_at": lease})
@@ -1216,6 +1226,9 @@ def report_merge(db: sqlite3.Connection, user: dict, run_id: str, merged: bool, 
     project = _project_of(db, run)
     login = to_str(user.get("login") or "")
     stamp = _stamp(now)
+    if (not merged and to_int(run.get("mergeable_unknown") or 0) and not_ready_error(error)
+            and _not_ready_merges(db, key, ticket) < MERGE_NOT_READY_LIMIT):
+        return _merge_not_ready(db, user, run, ticket, project, error, cleaned, lookup, now)
     if not merged:
         with transaction(db):
             ticket = _run_ticket(db, run, "in_review", "merge_run_id")
@@ -1270,6 +1283,59 @@ def report_merge(db: sqlite3.Connection, user: dict, run_id: str, merged: bool, 
         _close_run(db, run_id, "merged", now)
         log_event(db, int(project["id"]), key, user, "job_merged", {"run_id": run_id})
     return {"run_id": run_id, "key": key, "status": "done", "notice": key + ": merged."}
+
+
+def not_ready_error(error: str) -> bool:
+    """True when gh's merge error says GitHub was still computing mergeability, or reported a conflict."""
+    return bool(_MERGEABILITY_ERROR.search(error or "")) and "policy" not in (error or "").lower()
+
+
+def _not_ready_merges(db: sqlite3.Connection, key: str, ticket: dict) -> int:
+    """Merges of this ticket closed as merge_not_ready since its current approval. Past
+    MERGE_NOT_READY_LIMIT a not-ready merge counts as a normal failure, so it cannot retry forever."""
+    since = to_str(ticket.get("approved_at") or "")
+    return to_int(fetch_value(
+        db,
+        "SELECT COUNT(*) FROM job_runs WHERE ticket_key = :k AND kind = 'merge' AND outcome = 'merge_not_ready'"
+        " AND started_at >= :since",
+        {"k": key, "since": since},
+    ) or 0)
+
+
+def _merge_not_ready(db: sqlite3.Connection, user: dict, run: dict, ticket: dict, project: dict, error: str,
+                     cleaned: dict[str, Any] | None, lookup: Any, now: datetime) -> dict:
+    """A merge claimed while mergeable was unknown failed for a mergeability reason: free the merge without
+    counting a failure, then read the pull requests through the App right away. A conflict then sends the ticket
+    back to todo (evaluate_ticket); a computed mergeable=true lets the next merge job try again."""
+    from .github_app import GitHubAppError
+    from .github_sync import refresh_pr
+    from .review import ticket_pr_list
+
+    run_id = str(run["id"])
+    key = to_str(run["ticket_key"])
+    with transaction(db):
+        _run_ticket(db, run, "in_review", "merge_run_id")
+        _store_usage(db, run_id, cleaned)
+        db.execute("UPDATE tickets SET merge_run_id = '', merge_lease_expires_at = '', updated_at = :now WHERE id = :id",
+                   {"now": _stamp(now), "id": int(ticket["id"])})
+        _close_run(db, run_id, "merge_not_ready", now, error)
+        log_event(db, int(project["id"]), key, user, "merge_not_ready", {"run_id": run_id, "error": error})
+    refreshed = False
+    try:
+        repo, _owner, _name, inst = _project_repo(project)
+        with _App(lookup) as client:
+            for url in ticket_pr_list(to_str(ticket.get("pr_urls") or "")):
+                parsed = _parse_pr_url(url)
+                if parsed is not None and parsed[0].lower() == repo.lower() and inst:
+                    refresh_pr(db, client, repo, parsed[1], inst)
+                    refreshed = True
+    except (ValueError, GitHubAppError):
+        pass  # no App here, or GitHub did not answer: the worker's poll refreshes it later
+    status = to_str(fetch_value(db, "SELECT status FROM tickets WHERE id = :id", {"id": int(ticket["id"])}) or "")
+    notice = key + ": GitHub had not settled whether it can be merged; "
+    notice += ("it was read again and " + ("sent back to rebase." if status == "todo" else "will be merged by the next merge job.")
+               if refreshed else "it will be read again and retried. This does not count as a failed merge.")
+    return {"run_id": run_id, "key": key, "status": status, "notice": notice}
 
 
 def report_draft(db: sqlite3.Connection, user: dict, run_id: str, answer: Any, usage: Any = None,

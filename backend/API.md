@@ -82,7 +82,7 @@ not set). The GitHub token is used once to read `/user` and is not kept.
 | GET | `/api/projects/directory` | | `{projects: [{id, name}]}`: every project, names only |
 | POST | `/api/projects/{id}/join` | `{note?}` | 201 `{membership, notice}`. 400 while the user has a pending or approved membership anywhere ("One project at a time: …"), or for the admin |
 | POST | `/api/projects/{id}/leave` | | `{notice}`. Leaves the project, or cancels a pending request |
-| GET | `/api/projects/{id}/members` | | `{project_id, members: [{user: {id, login, name, avatar_url}, role, since}]}`, owners first. Members+ |
+| GET | `/api/projects/{id}/members` | | `{project_id, members: [{user: {id, login, name, avatar_url}, role, since}]}`, owners first. Members+. The Settings page shows it read-only to owners; the admin changes roles on the Admin page |
 | PUT | `/api/projects/{id}/members/{user_id}` | `{role: "owner"\|"member"}` | `{members, notice}`. Admin |
 | DELETE | `/api/projects/{id}/members/{user_id}` | | `{members, notice}`. Admin |
 | GET | `/api/admin/requests` | | `{requests: [Membership + {user}]}`, the pending ones, oldest first. Admin |
@@ -100,7 +100,7 @@ most once a minute.
 | GET | `/api/tokens` | | `{tokens: ApiToken[]}`, the user's working tokens |
 | POST | `/api/tokens` | `{machine}` | 201 `{token, api_token: ApiToken, notice}`. The token is in this response only |
 | DELETE | `/api/tokens/{id}` | | `{id, notice}`. Revokes it: the next request with it gets 401 |
-| POST | `/api/device/start` | `{machine}` | No login. At most 10 per address per 10 minutes (429). `{device_code, user_code: "ABCD-EFGH", verification_url: PUBLIC_URL + "/device", interval: 5, expires_in: 600}` |
+| POST | `/api/device/start` | `{machine}` | No login. At most 10 per address per 10 minutes (429). The address is the socket's peer; when the peer is in `TRUSTED_PROXIES` (comma list of IPs/CIDRs), it is the right-most `X-Forwarded-For` entry that is not a trusted proxy. With `TRUSTED_PROXIES` unset, `X-Forwarded-For` is ignored. `{device_code, user_code: "ABCD-EFGH", verification_url: PUBLIC_URL + "/device", interval: 5, expires_in: 600}` |
 | GET | `/api/device?user_code=` | | `{user_code, machine, expires_at, approved}`. 400 when the code is wrong, expired or used |
 | POST | `/api/device/approve` | `{user_code}` | `{machine, notice}`. The signed-in user approves the code |
 | POST | `/api/device/token` | `{device_code}` | No login; the CLI polls every `interval` seconds. `{status: "pending"}`, then once `{status: "ok", token, token_id, user: User}` (a new API token named after the machine), then `{status: "expired"}`. An expired or unknown code is `expired` |
@@ -300,7 +300,7 @@ Kinds: `proposal_created|proposal_approved|proposal_rejected|proposal_withdrawn`
 made by an owner directly or by an approved proposal (`detail.proposal` then names it): `ticket_created`,
 `ticket_edited`, `ticket_deleted`, `ticket_requeued`, `ticket_assigned`, `requirement_added|edited|deleted`, `import`,
 `draft_queued`. The jobs API adds `job_claimed`, `job_released`, `job_expired`, `job_done`, `job_need_help`,
-`job_draft`, `job_merged`, `merge_failed`, `review_approved|changes_requested|merged`, and the CI gate's own (no user): `ci_passed`, `ci_failed`,
+`job_draft`, `job_merged`, `merge_failed`, `merge_not_ready`, `review_approved|changes_requested|merged`, and the CI gate's own (no user): `ci_passed`, `ci_failed`,
 `ci_none`, `merged`, `pr_closed`, `changes_requested`, `not_mergeable`, `approval_void`.
 Events with no ticket (requirements, imports, drafts) have `ticket_key: ""`.
 
@@ -419,7 +419,9 @@ it but did not merge it (a **merge job** then merges it; `merging` while one run
 
 Job kinds: `implement`, `review`, `draft` and `merge`. A merge job is offered **first**, before everything else (it
 needs no agent): to any approved member, for an approved ticket whose CI passed, whose pull request is open and
-mergeable, whose head is still the approved commit, and that no other merge job holds. `trun` runs
+not known to conflict (GitHub's `mergeable` true, or null while GitHub is still computing it), whose head is still
+the approved commit, and that no other merge job holds. `--match-head-commit` keeps a merge with an unknown
+`mergeable` safe: GitHub refuses it when it conflicts or the head moved. `trun` runs
 `gh pr merge <pr_url> --<merge_method> --match-head-commit <head_sha>` itself and reports `merge`. A new commit after
 the approval voids it: the ticket is ready for review again once its CI passes.
 
@@ -437,7 +439,7 @@ the approval voids it: the ticket is ready for review again once its CI passes.
 | POST | `/api/jobs/{run_id}/report` | `{kind: "need_help", note}` | `{run_id, notice}`. The ticket is blocked with the note (a draft fails) |
 | POST | `/api/jobs/{run_id}/report` | `{kind: "review", outcome: "approved"\|"changes_requested"\|"commented_approve", merged?, note?}` | `{run_id, key, status, notice}`. Verified on GitHub first: 400 when it does not match. Approved but not merged: the ticket stays in review, approved at the pull request's head commit, and is not reviewed again; a merge job merges it |
 | POST | `/api/jobs/{run_id}/report` | `{kind: "draft", answer: object\|string}` | `{run_id, draft_id, status: "ready"\|"failed", error, notice}` |
-| POST | `/api/jobs/{run_id}/report` | `{kind: "merge", merged: bool, error?}` | `{run_id, key, status, notice}`. `merged: true` is checked on GitHub (every pull request of the ticket merged): done, else 400. `merged: false` releases the merge for the next member, with the error kept; after 3 failures in a row the ticket is blocked (`need_help`) with the error |
+| POST | `/api/jobs/{run_id}/report` | `{kind: "merge", merged: bool, error?}` | `{run_id, key, status, notice}`. `merged: true` is checked on GitHub (every pull request of the ticket merged): done, else 400. `merged: false` releases the merge for the next member, with the error kept; after 3 failures in a row the ticket is blocked (`need_help`) with the error. Exception: when `mergeable` was unknown at claim time and the error says GitHub was still computing mergeability or found a conflict, the failure does not count (run outcome `merge_not_ready`) and the server reads the pull requests through the App right away: a conflict then sends the ticket back to to-do (rebase), otherwise the next merge job tries again. A branch-policy refusal always counts |
 | GET | `/api/jobs/mine` | | `{runs: [{run_id, kind, project_id, ticket_key, draft_id, machine, agent, started_at, last_heartbeat, lease_expires_at, ended_at, outcome, usage}]}`: the caller's open runs |
 
 A run belongs to whoever took it: anyone else gets 404. A run that ended (reported, released, expired, or its
@@ -478,6 +480,42 @@ proof; CI is)".
 The worker also expires leases every tick: an implementation goes back to to-do with a "continue" note (after
 `AGENT_QUIET_RETRIES` returns it is blocked), a review frees the ticket, a merge is free for the next member, a
 draft is queued again.
+
+## Usage (token usage, the /usage page)
+
+Every job run's usage, as stored by the jobs API. Visibility is decided by the server:
+- the admin sees every run;
+- an owner sees every run of the projects they own (and their own runs elsewhere);
+- a member sees only their own runs, plus `project_totals`: one total per project they are a member of, everyone's
+  runs, with no per-person split. Asking for another person's runs (`user_id`) is 403; a project they are not in is 404.
+
+| Method | Path | Query | Response |
+|---|---|---|---|
+| GET | `/api/usage` | `from`, `to` (UTC days `YYYY-MM-DD`, both inclusive; default the last 30 days up to today; at most 400 days), `project_id`, `user_id`, `kind` (`implement`\|`review`\|`draft`\|`merge`), `group` (`user`\|`project`\|`ticket`\|`kind`\|`agent`\|`model`\|`day`, default `user`) | `UsageReport` (below). 400 for a bad filter |
+| GET | `/api/tickets/{key}/runs` | | `{key, runs: [TicketRun], totals: {runs, input, output, cache_read, cache_write, total, cost_usd}}`: every run of the ticket, oldest first. Anyone in the ticket's project |
+
+```
+UsageReport = {
+  from, to, group, scope: "all"|"owner"|"member",
+  totals: {runs, input, output, cache_read, cache_write, total,
+           cost_usd,            // the sum of the costs agents reported (API-price estimate); null when none did
+           cost_known_runs,     // how many runs reported a cost
+           by_source: {measured, self_reported, unavailable}},   // run counts
+  groups: [{key, label, avatar_url?, runs, input, output, cache_read, cache_write, total, cost_usd}],
+           // by total, largest first; group=day: one entry per day of the period (zeros included), oldest first;
+           // key is the user id / project id / ticket key / kind / agent / model / day; label "(unknown)" when empty
+  merged_tickets,              // tickets in view that are done now
+  tokens_per_merged_ticket,    // the tokens of those tickets' runs in view / merged_tickets; null when none
+  top_tickets: [{key, summary, project_id, total, runs}],   // the 10 largest
+  project_totals: [{project_id, project_name, ...totals}],  // members only, see above
+  filters: {projects: [{id, name, role}], users: [{id, login, avatar_url}]}   // what the viewer may pick
+}
+TicketRun = {run_id, kind, user: {id, login, avatar_url}, machine, agent, model, started_at, ended_at,
+             duration_seconds: int|null (null while running), outcome ("running" while open), usage: Usage + {total_tokens}}
+```
+
+All filters apply to `started_at`. The cost is only what the agent reported (Claude Code's `total_cost_usd`); people
+on a subscription are not billed per token, so tokens are the main measure.
 
 ## Map (map.php)
 

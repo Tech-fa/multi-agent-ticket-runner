@@ -15,6 +15,7 @@ import { MyProposalsPage, ProposalsPage } from './pages/Proposals'
 import { MapPage } from './pages/Map'
 import { RequirementsPage } from './pages/Requirements'
 import { SettingsPage } from './pages/Settings'
+import { UsagePage } from './pages/Usage'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -56,6 +57,7 @@ export default function App() {
             <Route path="/profile" element={<ProfilePage />} />
             <Route path="/me/proposals" element={<MyProposalsPage />} />
             <Route path="/admin" element={<AdminPage />} />
+            <Route path="/usage" element={<UsagePage />} />
             <Route path="/device" element={<DevicePage />} />
             <Route path="/projects/new" element={<SettingsPage />} />
             <Route path="/projects/:id" element={<ProjectRedirect />} />

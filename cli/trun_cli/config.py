@@ -8,6 +8,7 @@ config.toml:
     quiet_seconds = 300         # no agent output for this long: stop it and give the job back
     max_minutes = 60            # a job running longer: stop it and report need-help
     token_id = 12               # the server's id of this machine's API token (for logout)
+    accepted_unattended = true  # you confirmed the warning: agents run with permission prompts off (`--yes` sets it too)
 
     [agents.claude]
     bin = "/usr/local/bin/claude"   # default: found on PATH

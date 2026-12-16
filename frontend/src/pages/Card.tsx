@@ -8,7 +8,7 @@ import { api, messageOf, seg } from '../api'
 import { Avatar } from '../components/Shell'
 import { WhyField } from '../components/WhyField'
 import { SENT, age, withReason } from '../proposing'
-import type { Card, FileInfo, HistoryEvent, JobPerson, Member, UsageTotal } from '../types'
+import type { Card, FileInfo, HistoryEvent, JobPerson, Member, TicketRun, TicketRuns, UsageTotal } from '../types'
 import { useRun } from '../useRun'
 
 const PR_HOST = /(https:\/\/(?:github\.com|bitbucket\.org)\/[^\s<]+)/
@@ -406,13 +406,28 @@ function HistorySection({ ticketKey }: { ticketKey: string }) {
     queryFn: () => api.get<{ events: HistoryEvent[] }>(`/api/tickets/${seg(ticketKey)}/history`),
     enabled: open,
   })
+  const runs = useQuery({
+    queryKey: ['runs', ticketKey],
+    queryFn: () => api.get<TicketRuns>(`/api/tickets/${seg(ticketKey)}/runs`),
+    enabled: open,
+  })
   const events = history.data?.events ?? []
+  const runList = runs.data?.runs ?? []
   return (
     <details className="card-history" onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
       <summary>History</summary>
+      {runs.isError && <p className="error">{messageOf(runs.error)}</p>}
+      {runList.length > 0 && (
+        <>
+          <p className="dod-label">Runs ({runList.length}{runs.data && runs.data.totals.total > 0 ? ', ' + tokens(runs.data.totals.total) + ' tokens' : ''})</p>
+          <ul className="history runs">
+            {runList.map((r) => <RunRow key={r.run_id} run={r} />)}
+          </ul>
+        </>
+      )}
       {history.isPending && open && <p className="hint">Loading…</p>}
       {history.isError && <p className="error">{messageOf(history.error)}</p>}
-      {history.isSuccess && events.length === 0 && <p className="hint">Nothing recorded yet.</p>}
+      {history.isSuccess && runs.isSuccess && events.length === 0 && runList.length === 0 && <p className="hint">Nothing recorded yet.</p>}
       {events.length > 0 && (
         <ul className="history">
           {events.map((ev) => (
@@ -429,5 +444,47 @@ function HistorySection({ ticketKey }: { ticketKey: string }) {
         </ul>
       )}
     </details>
+  )
+}
+
+function duration(seconds: number | null): string {
+  if (seconds === null) {
+    return ''
+  }
+  if (seconds < 60) {
+    return seconds + 's'
+  }
+  const m = Math.round(seconds / 60)
+  return m < 60 ? m + ' min' : Math.floor(m / 60) + 'h ' + (m % 60) + 'm'
+}
+
+const SOURCE_NOTE: Record<TicketRun['usage']['source'], string> = {
+  measured: 'measured by trun',
+  self_reported: 'self-reported',
+  unavailable: 'usage unavailable',
+}
+
+/** One job run: kind, who, agent and model, how long, how it ended, and its tokens. */
+function RunRow({ run }: { run: TicketRun }) {
+  const u = run.usage
+  const what = [run.agent, run.model].filter((x) => x !== '').join(' · ')
+  return (
+    <li>
+      <Avatar user={run.user} />
+      <span>
+        <strong>{run.user.login}</strong> {run.kind}
+        {what !== '' && <> · {what}</>}
+        {run.duration_seconds !== null && <> · {duration(run.duration_seconds)}</>}
+        {run.outcome !== '' && <> · {run.outcome.replace(/_/g, ' ')}</>}
+        {' · '}
+        <span title={u.input_tokens + ' input, ' + u.output_tokens + ' output, ' + u.cache_read_tokens + ' cache read, '
+          + u.cache_write_tokens + ' cache write (' + SOURCE_NOTE[u.source] + ')'
+          + (u.cost_usd !== null ? ' · about USD ' + u.cost_usd.toFixed(2) + ' at API prices' : '')}>
+          {u.source === 'unavailable' && u.total_tokens === 0 ? 'no usage' : tokens(u.total_tokens) + ' tokens'}
+          {u.source === 'self_reported' && ' (self-reported)'}
+        </span>
+        {' '}<time className="hint" dateTime={run.started_at} title={run.started_at}>{age(run.started_at)}</time>
+      </span>
+    </li>
   )
 }

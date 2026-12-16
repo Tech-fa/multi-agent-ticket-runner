@@ -8,7 +8,7 @@ import time
 
 from fastapi import APIRouter, Request
 
-from ..deps import SIGNED_IN, ApiError, CurrentUser, Db, ok, user_of
+from ..deps import SIGNED_IN, ApiError, CurrentUser, Db, client_address, ok, user_of
 from ..forms import read_body, text
 
 router = APIRouter(prefix="/api/tokens", tags=["tokens"], dependencies=SIGNED_IN)
@@ -80,12 +80,11 @@ def _device_limiter(request: Request) -> RateLimiter:
 
 @device_router.post("/start")
 async def device_start(request: Request, db: sqlite3.Connection = Db):
-    """No login: the CLI calls it. Rate-limited per client address."""
+    """No login: the CLI calls it. Rate-limited per client address (behind TRUSTED_PROXIES, the forwarded one)."""
     from ...services.tokens import device_start as start
     from ...services.users import public_url
 
-    ip = request.client.host if request.client else "?"
-    if not _device_limiter(request).allow(ip):
+    if not _device_limiter(request).allow(client_address(request)):
         raise ApiError(429, "Too many device logins from here. Wait a few minutes.")
     body, _ = await read_body(request)
     started = start(db, text(body, "machine"))

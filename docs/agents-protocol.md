@@ -43,9 +43,11 @@ POST /api/jobs/next ──► 200 job (or 204: nothing to do; wait and ask again
 
 ## What job comes next
 
-0. A merge job before anything else: an approved ticket whose CI passed, whose pull request is open and
-   mergeable, and whose head is still the commit that was approved. Any approved member may take it; it needs no
-   agent.
+0. A merge job before anything else: an approved ticket whose CI passed, whose pull request is open and not
+   known to conflict (GitHub's `mergeable` true, or still unknown), and whose head is still the commit that was
+   approved. Any approved member may take it; it needs no agent. When `mergeable` was unknown and the merge fails
+   because GitHub was still computing it or found a conflict, the failure does not count toward the three-strikes
+   limit: the server re-reads the pull request right away.
 1. If the project has at least `review_threshold` (default 3) pull requests ready for review that this user did
    not author, the oldest one (by when its CI went green) is a review job.
 2. Otherwise the kinds alternate: after the user's last implementation, a review if there is one; after a

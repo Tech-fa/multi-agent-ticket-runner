@@ -289,5 +289,53 @@ def frontend_dist() -> str:
     return os.path.join(app_root(), "frontend", "dist")
 
 
+# --- the client's address ---------------------------------------------------------------------------
+
+def trusted_proxies(raw: str | None = None) -> list:
+    """TRUSTED_PROXIES: a comma list of IPs and CIDRs (the reverse proxies in front of the app). Bad entries
+    are ignored."""
+    import ipaddress
+
+    from ..config import env_value
+
+    raw = env_value("TRUSTED_PROXIES", "") if raw is None else raw
+    nets = []
+    for part in (raw or "").split(","):
+        part = part.strip()
+        if part == "":
+            continue
+        try:
+            nets.append(ipaddress.ip_network(part, strict=False))
+        except ValueError:
+            continue
+    return nets
+
+
+def _is_trusted(address: str, nets: list) -> bool:
+    import ipaddress
+
+    try:
+        ip = ipaddress.ip_address(address.strip().strip("[]"))
+    except ValueError:
+        return False
+    return any(ip.version == net.version and ip in net for net in nets)
+
+
+def client_address(request: Request, proxies: list | None = None) -> str:
+    """The address to rate-limit by. The socket's peer, unless the peer is a trusted proxy: then the right-most
+    X-Forwarded-For entry that is not a trusted proxy (entries further left are whatever the client claimed).
+    With no TRUSTED_PROXIES, X-Forwarded-For is never read."""
+    peer = request.client.host if request.client else "?"
+    nets = trusted_proxies() if proxies is None else proxies
+    if not nets or not _is_trusted(peer, nets):
+        return peer
+    hops = [h.strip() for value in request.headers.getlist("x-forwarded-for") for h in value.split(",")]
+    hops = [h for h in hops if h != ""]
+    for hop in reversed(hops):
+        if not _is_trusted(hop, nets):
+            return hop
+    return hops[0] if hops else peer
+
+
 def confirmed(value: Any) -> bool:
     return value is True or value == "yes" or value == "1" or value == 1

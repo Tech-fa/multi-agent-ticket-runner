@@ -2,12 +2,12 @@
 
 import { useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Navigate, useNavigate, useParams } from 'react-router-dom'
+import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import { api, messageOf, seg } from '../api'
-import { Shell } from '../components/Shell'
+import { Avatar, Shell } from '../components/Shell'
 import { useSession, useTitle } from '../hooks'
 import { useFlash } from '../flashContext'
-import type { ExportFile, GitHubView, Project, ProjectDetail, ProjectDocument, SkillContent } from '../types'
+import type { ExportFile, GitHubView, Member, Project, ProjectDetail, ProjectDocument, SkillContent } from '../types'
 import { useRun } from '../useRun'
 
 export function SettingsPage() {
@@ -42,6 +42,7 @@ export function SettingsPage() {
         {detail.data && (
           <>
             <ProjectForm key={'p' + detail.data.project.id + detail.data.project.updated_at} project={detail.data.project} checkouts={detail.data.checkouts} readOnly={!canEdit} />
+            {canEdit && <MemberList projectId={projectId} isAdmin={isAdmin} />}
             <GitHubPanel projectId={projectId} canEdit={canEdit} />
             {canEdit && <ExportPanel projectId={projectId} />}
             <Documents projectId={projectId} documents={detail.data.documents} readOnly={!canEdit} />
@@ -51,6 +52,39 @@ export function SettingsPage() {
         )}
       </main>
     </Shell>
+  )
+}
+
+/** Owners see who is in their project. Read-only: the admin approves people and sets roles on the Admin page. */
+function MemberList({ projectId, isAdmin }: { projectId: number; isAdmin: boolean }) {
+  const members = useQuery({
+    queryKey: ['members', projectId],
+    queryFn: () => api.get<{ members: Member[] }>(`/api/projects/${projectId}/members`),
+  })
+  const list = members.data?.members ?? []
+  return (
+    <section className="editor" id="members">
+      <h2>Members</h2>
+      {members.isError && <p className="error" role="alert">{messageOf(members.error)}</p>}
+      {members.isSuccess && list.length === 0 && <p className="hint">No approved members yet.</p>}
+      {list.length > 0 && (
+        <ul className="rows member-list">
+          {list.map((m) => (
+            <li key={m.user.id}>
+              <Avatar user={m.user} />
+              <span className="grow"><strong>{m.user.login}</strong>{m.user.name !== '' && m.user.name !== m.user.login && <span className="hint"> · {m.user.name}</span>}</span>
+              <span className="chip">{m.role}</span>
+              {m.since !== '' && <span className="hint">since <time dateTime={m.since}>{m.since.slice(0, 10)}</time></span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="hint">
+        {isAdmin
+          ? <>Approve people and change roles on the <Link to="/admin">Admin page</Link>.</>
+          : 'The admin approves people who ask to join and sets who is an owner.'}
+      </p>
+    </section>
   )
 }
 

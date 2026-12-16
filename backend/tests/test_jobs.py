@@ -604,15 +604,15 @@ def test_merge_job_comes_first_and_carries_the_pull_request(team):
     assert row(db, "S-1")["merge_lease_expires_at"] == "2026-12-16T10:43:00+00:00"
 
 
-@pytest.mark.parametrize("case", ["ci_pending", "ci_failed_check", "not_mergeable_unknown", "kinds"])
+@pytest.mark.parametrize("case", ["ci_pending", "ci_failed_check", "not_mergeable", "kinds"])
 def test_merge_job_waits_until_it_can_merge(team, case):
     db = team["db"]
     if case == "ci_pending":
         approved(team, checks={"test": "pending"})
     elif case == "ci_failed_check":
         approved(team, checks={"test": "success", "lint": "pending"})
-    elif case == "not_mergeable_unknown":
-        approved(team, mergeable=None)
+    elif case == "not_mergeable":
+        approved(team, mergeable=False)
     else:
         approved(team)
     kinds = ["implement", "review"] if case == "kinds" else None
@@ -653,6 +653,86 @@ def test_report_merge_error_releases_then_blocks(team):
         else:
             assert out["status"] == "need_help" and t["status"] == "need_help"
             assert "Base branch policy prohibits the merge" in t["help_note"] and t["approved_head_sha"] == ""
+
+
+def test_merge_job_is_offered_while_mergeable_is_unknown(team):
+    db = team["db"]
+    approved(team, mergeable=None)
+    job = nxt(db, team["olga"], now=at(11))
+    assert job["kind"] == "merge" and "--match-head-commit" in job["brief"]
+    assert run(db, job["run_id"])["mergeable_unknown"] == 1
+
+
+@pytest.mark.parametrize("error", [
+    "GraphQL: Pull Request is not mergeable: mergeability is still being computed (mergePullRequest)",
+    "X Pull request acme/shop#5 is not mergeable: the merge commit cannot be cleanly created.",
+    "Pull request has merge conflicts",
+])
+def test_merge_not_ready_does_not_count_and_refreshes(team, error):
+    db = team["db"]
+    approved(team, mergeable=None)
+    for attempt in range(jobs.MERGE_RETRIES + 1):  # never blocks, however often it happens
+        job = nxt(db, team["olga"], now=at(11 + attempt))
+        assert job["kind"] == "merge", attempt
+        client, fake = app(pr_routes(pr_obj(mergeable=None), checks=[check("test", "success")]))
+        out = jobs.report_merge(db, team["olga"], job["run_id"], False, error, lookup=client, now=at(11 + attempt))
+        t = row(db, "S-1")
+        assert out["status"] == "in_review" and t["merge_failures"] == 0 and t["merge_run_id"] == ""
+        assert t["approved_head_sha"] == SHA and run(db, job["run_id"])["outcome"] == "merge_not_ready"
+        assert any(r.url.path == f"/repos/{REPO}/pulls/5" for r in fake.requests)  # read through the App right away
+    assert "does not count" not in out["notice"] and "next merge job" in out["notice"]
+
+
+def test_merge_not_ready_is_capped_then_counts_as_a_failure(team, monkeypatch):
+    db = team["db"]
+    approved(team, mergeable=None)
+    monkeypatch.setattr(jobs, "MERGE_NOT_READY_LIMIT", 2)
+    monkeypatch.setattr("ticket_runner.services.github_app.app_client", lambda: None)
+    outcomes = []
+    for attempt in range(3):
+        job = nxt(db, team["olga"], now=at(11 + attempt))
+        assert job["kind"] == "merge", attempt
+        jobs.report_merge(db, team["olga"], job["run_id"], False, "mergeability is still being computed", now=at(11 + attempt))
+        outcomes.append(run(db, job["run_id"])["outcome"])
+    assert outcomes == ["merge_not_ready", "merge_not_ready", "merge_failed"], outcomes
+    assert row(db, "S-1")["merge_failures"] == 1, "past the cap a not-ready merge counts toward MERGE_RETRIES"
+
+
+def test_merge_not_ready_refresh_finds_a_conflict(team):
+    db = team["db"]
+    approved(team, mergeable=None)
+    job = nxt(db, team["olga"], now=at(11))
+    client, _ = app(pr_routes(pr_obj(mergeable=False), checks=[check("test", "success")]))
+    out = jobs.report_merge(db, team["olga"], job["run_id"], False, "the merge commit cannot be cleanly created",
+                            lookup=client, now=at(12))
+    t = row(db, "S-1")
+    assert out["status"] == "todo" and t["status"] == "todo" and "Rebase" in t["help_note"]
+    assert t["merge_failures"] == 0 and t["approved_head_sha"] == ""
+    assert github_sync.pr_state_row(db, REPO, 5)["mergeable"] == 0
+
+
+def test_merge_not_ready_without_the_app_still_does_not_count(team, monkeypatch):
+    db = team["db"]
+    approved(team, mergeable=None)
+    job = nxt(db, team["olga"], now=at(11))
+    monkeypatch.setattr("ticket_runner.services.github_app.app_client", lambda: None)
+    out = jobs.report_merge(db, team["olga"], job["run_id"], False, "mergeability is still being computed", now=at(12))
+    assert out["status"] == "in_review" and "does not count" in out["notice"]
+    assert row(db, "S-1")["merge_failures"] == 0
+
+
+def test_merge_failure_counts_when_mergeable_was_known_or_policy(team):
+    db = team["db"]
+    approved(team)  # mergeable true at claim time: a conflict error counts
+    job = nxt(db, team["olga"], now=at(11))
+    jobs.report_merge(db, team["olga"], job["run_id"], False, "merge conflict", now=at(11))
+    assert row(db, "S-1")["merge_failures"] == 1
+    github_sync.upsert_pr(db, REPO, pr_obj(mergeable=None))
+    job = nxt(db, team["olga"], now=at(12))
+    jobs.report_merge(db, team["olga"], job["run_id"], False,
+                      "Pull request is not mergeable: the base branch policy prohibits the merge.", now=at(12))
+    assert row(db, "S-1")["merge_failures"] == 2
+    assert run(db, job["run_id"])["outcome"] == "merge_failed"
 
 
 def test_a_new_commit_voids_the_approval(team):

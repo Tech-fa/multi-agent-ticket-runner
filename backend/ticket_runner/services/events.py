@@ -44,6 +44,9 @@ EVENT_LABELS = {
     "pr_closed": "The pull request was closed",
     "changes_requested": "Changes were requested on GitHub",
     "not_mergeable": "The pull request has conflicts",
+    "job_merged": "Merged the pull request",
+    "merge_failed": "Merging failed",
+    "merge_not_ready": "Merge retried: GitHub had not settled mergeability",
 }
 
 

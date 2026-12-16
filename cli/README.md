@@ -34,8 +34,8 @@ trun work                                # take jobs until Ctrl-C
 | `trun login <server> [--machine NAME] [--no-browser]` | Device flow: `POST /api/device/start`, prints the code and the URL, opens the browser, polls `/api/device/token`, stores the API token. |
 | `trun logout` | Revokes this machine's token on the server when it can, and forgets it locally. |
 | `trun github [--yes]` | Checks that `gh` is installed and `gh auth status` is OK, shows the GitHub login, and offers `gh auth setup-git` so plain git over https uses gh's login. |
-| `trun agent claude\|cursor\|codex [--bin PATH] [--show]` | Sets the default agent and checks its binary. `--show` prints the command line trun uses. |
-| `trun work [--project ID] [--tickets-only\|--reviews-only] [--at-a-time N] [--once] [--keep]` | The loop (below). `--tickets-only` takes implementations, drafts and merges; `--reviews-only` reviews and merges. `--keep` keeps each workspace for debugging. |
+| `trun agent claude\|cursor\|codex [--bin PATH] [--show] [--yes]` | Sets the default agent and checks its binary. `--show` prints the command line trun uses. The first time on a machine it shows the unattended-permissions warning (below) and asks you to confirm. |
+| `trun work [--project ID] [--tickets-only\|--reviews-only] [--at-a-time N] [--once] [--keep] [--yes]` | The loop (below). `--tickets-only` takes implementations, drafts and merges; `--reviews-only` reviews and merges. `--keep` keeps each workspace for debugging. `--yes` accepts the unattended-permissions warning without asking (for a service). |
 | `trun next [--project ID]` | Interactive: claims one job, prepares the workspace exactly like `work`, prints the brief and the workspace path, and exits. Your own agent session does the work. |
 | `trun report done --pr URL --test-cmd CMD [--test-output-file F] [--usage-input N --usage-output N]` | The pull request is ready. The server checks it on GitHub. |
 | `trun report need-help --note "…"` | Stuck: the ticket is blocked with the question. |
@@ -55,6 +55,22 @@ The report commands find the job from the folder you are in (any folder inside i
 
 `propose` goes through the normal write endpoints: a member's change becomes a proposal for the owners, an owner's
 applies directly. trun prints which happened. Inside a job, the proposal names the ticket it came from.
+
+## The unattended-permissions warning
+
+The first `trun work` on a machine (and `trun agent` when it sets an agent) prints a warning and asks you to
+confirm, default no:
+
+- the agent runs unattended with its permission prompts off (`--permission-mode bypassPermissions`, `--force`,
+  `--dangerously-bypass-approvals-and-sandbox`, or the `flags` you set);
+- each job runs in a temporary clone with a private `TMPDIR`, which is a working directory, not a sandbox: the
+  agent runs as you, on the host;
+- it uses your own git and `gh` credentials, so it pushes, opens, approves and merges pull requests as your
+  GitHub account.
+
+Your answer is kept in `config.toml` as `accepted_unattended = true`, so trun asks once per machine. Answering
+no (or no terminal to answer from) stops without running anything. `--yes` skips the question and records the
+same answer: use it in a service unit or a script, after you have read the warning once.
 
 ## `trun work`
 
@@ -114,6 +130,7 @@ agent = "claude"          # claude | cursor | codex
 at_a_time = 1
 quiet_seconds = 300
 max_minutes = 60
+accepted_unattended = true  # you confirmed the unattended-permissions warning (or ran with --yes)
 
 [agents.claude]
 bin = "/opt/homebrew/bin/claude"   # default: found on PATH

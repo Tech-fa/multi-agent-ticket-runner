@@ -271,6 +271,8 @@ def _migrate_jobs(db: sqlite3.Connection) -> None:
     db.execute("CREATE INDEX IF NOT EXISTS job_runs_user ON job_runs (user_id, ended_at)")
     db.execute("CREATE INDEX IF NOT EXISTS job_runs_ticket ON job_runs (ticket_key)")
     add_missing_columns(db, "pr_state", {"comments": "TEXT NOT NULL DEFAULT '[]'"})
+    # A merge job claimed while GitHub had not computed mergeable yet (null): its failure does not count.
+    add_missing_columns(db, "job_runs", {"mergeable_unknown": "INTEGER NOT NULL DEFAULT 0"})
 
 
 def _migrate_proposals(db: sqlite3.Connection) -> None:

@@ -183,3 +183,40 @@ def test_device_start_is_rate_limited_per_address(client):
     codes = [cli.post("/api/device/start", json={"machine": "m"}).status_code for _ in range(11)]
     assert codes[:10] == [200] * 10 and codes[10] == 429
     assert cli.post("/api/device/start", json={"machine": ""}).status_code == 429
+
+
+def _req(peer: str, xff: list[str] | None = None):
+    from starlette.requests import Request
+
+    headers = [(b"x-forwarded-for", v.encode()) for v in (xff or [])]
+    return Request({"type": "http", "method": "POST", "path": "/", "headers": headers, "client": (peer, 1234)})
+
+
+def test_client_address_trusts_only_listed_proxies():
+    from ticket_runner.api.deps import client_address, trusted_proxies
+
+    nets = trusted_proxies("127.0.0.1, 10.0.0.0/8, ::1, not-an-ip")
+    assert len(nets) == 3
+    # No proxies configured: the header is never read.
+    assert client_address(_req("127.0.0.1", ["6.6.6.6"]), proxies=[]) == "127.0.0.1"
+    # An untrusted peer cannot spoof its address.
+    assert client_address(_req("203.0.113.9", ["6.6.6.6"]), proxies=nets) == "203.0.113.9"
+    # Behind a trusted proxy: the right-most untrusted hop; what the client put on the left is ignored.
+    assert client_address(_req("127.0.0.1", ["6.6.6.6, 198.51.100.7"]), proxies=nets) == "198.51.100.7"
+    assert client_address(_req("127.0.0.1", ["6.6.6.6, 198.51.100.7, 10.1.2.3"]), proxies=nets) == "198.51.100.7"
+    assert client_address(_req("::1", ["6.6.6.6", "198.51.100.8 , 10.0.0.2"]), proxies=nets) == "198.51.100.8"
+    # Every hop trusted: the left-most; no header at all: the peer.
+    assert client_address(_req("127.0.0.1", ["10.0.0.5, 10.0.0.6"]), proxies=nets) == "10.0.0.5"
+    assert client_address(_req("127.0.0.1"), proxies=nets) == "127.0.0.1"
+
+
+def test_device_start_limit_per_forwarded_address(client, monkeypatch):
+    monkeypatch.setenv("TRUSTED_PROXIES", "127.0.0.0/8")
+    cli = TestClient(client.app, client=("127.0.0.1", 50000))
+    one = {"X-Forwarded-For": "198.51.100.1"}
+    codes = [cli.post("/api/device/start", json={"machine": "m"}, headers=one).status_code for _ in range(11)]
+    assert codes[:10] == [200] * 10 and codes[10] == 429
+    # Another client behind the same proxy has its own limit; a spoofed left entry does not help the first.
+    assert cli.post("/api/device/start", json={"machine": "m"}, headers={"X-Forwarded-For": "198.51.100.2"}).status_code == 200
+    spoof = {"X-Forwarded-For": "1.2.3.4, 198.51.100.1"}
+    assert cli.post("/api/device/start", json={"machine": "m"}, headers=spoof).status_code == 429

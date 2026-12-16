@@ -12,6 +12,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any, List, Optional
 
+import click
 import typer
 
 from . import adapters, config, gh, jobrun
@@ -64,6 +65,52 @@ def api_from_config(cfg: dict | None = None, server: str = "") -> Api:
 
 def _api_error(e: ApiError) -> None:
     fail(("Error: " if e.status else "") + e.message)
+
+
+# --- the unattended-permissions warning ------------------------------------------------------------------------
+
+UNATTENDED_WARNING = """\
+Before trun runs an agent on this machine, read this once:
+
+  * The agent ({agent}) runs UNATTENDED, with its permission prompts OFF ({flags}).
+    It can run any command and edit any file it can reach, without asking you.
+  * Each job runs inside a fresh temporary clone under {work}, with a private TMPDIR,
+    and the clone is removed afterwards. That is a working directory, not a sandbox:
+    the agent runs as you, on the host, with access to everything your user account can access.
+  * It uses YOUR git and GitHub (gh) credentials: it pushes branches, opens pull requests and, for
+    reviews and merges, approves and merges them as your GitHub account.
+  * The briefs come from the ticket-runner server and from the projects' repositories. Only work for
+    projects and people you trust.
+"""
+
+
+PERMISSION_FLAGS = {"claude": "--permission-mode bypassPermissions", "cursor": "--force",
+                    "codex": "--dangerously-bypass-approvals-and-sandbox"}
+
+
+def _flags_text(name: str, cfg: dict) -> str:
+    if isinstance(config.agent_settings(cfg, name).get("flags"), list):
+        return "the flags you set in config.toml"
+    return PERMISSION_FLAGS.get(name, "its headless flags")
+
+
+def confirm_unattended(cfg: dict, agent_name: str, yes: bool) -> None:
+    """Print the warning and ask, once per machine. The answer is kept as accepted_unattended = true in
+    config.toml. --yes skips the question (service setups) and is remembered the same way."""
+    if cfg.get("accepted_unattended") is True:
+        return
+    say(UNATTENDED_WARNING.format(agent=agent_name, flags=_flags_text(agent_name, cfg), work=config.work_dir()))
+    if not yes:
+        try:
+            agreed = typer.confirm("Run agents this way on this machine?", default=False)
+        except click.exceptions.Abort:
+            agreed = False
+        if not agreed:
+            fail("Not confirmed; nothing was run. Run the command again and answer yes, or pass --yes.")
+    config.update(accepted_unattended=True)
+    cfg["accepted_unattended"] = True
+    say("Confirmed. trun will not ask again on this machine (accepted_unattended = true in "
+        + str(config.config_path()) + ").")
 
 
 # --- login, logout, github, agent ----------------------------------------------------------------------------
@@ -148,8 +195,10 @@ def github(yes: bool = typer.Option(False, "--yes", "-y", help="Run `gh auth set
 @app.command()
 def agent(name: str = typer.Argument(..., help="claude, cursor or codex"),
           bin: str = typer.Option("", "--bin", help="The agent's binary, when it is not on PATH."),
-          show: bool = typer.Option(False, "--show", help="Print how trun starts it.")) -> None:
-    """Choose the coding agent trun runs on this machine."""
+          show: bool = typer.Option(False, "--show", help="Print how trun starts it."),
+          yes: bool = typer.Option(False, "--yes", "-y", help="Accept the unattended-permissions warning without asking.")) -> None:
+    """Choose the coding agent trun runs on this machine. The first time, trun explains that the agent runs with
+    its permission prompts off, and asks you to confirm."""
     if name not in config.AGENTS:
         fail("The agent must be one of: " + ", ".join(config.AGENTS) + ".")
     a = adapters.adapter(name)
@@ -158,6 +207,7 @@ def agent(name: str = typer.Argument(..., help="claude, cursor or codex"),
     found = a.find_bin(str(Path(bin).expanduser()) if bin else "")
     if found is None:
         fail(f"`{'` or `'.join(a.bins)}` was not found on PATH. Install it, or pass --bin /path/to/it.")
+    confirm_unattended(config.load(), name, yes)
     cfg = config.set_agent_setting(name, bin=str(Path(bin).expanduser()) if bin else None)
     cfg["agent"] = name
     config.save(cfg)
@@ -202,8 +252,11 @@ def work(project: Optional[int] = typer.Option(None, "--project", help="Only thi
          reviews_only: bool = typer.Option(False, "--reviews-only", help="Reviews (and merges), no implementations."),
          at_a_time: Optional[int] = typer.Option(None, "--at-a-time", min=1, max=8, help="Jobs in parallel (default: config, 1)."),
          once: bool = typer.Option(False, "--once", help="Take one job (or none), finish it and exit."),
-         keep: bool = typer.Option(False, "--keep", help="Keep each job's workspace (for debugging).")) -> None:
-    """Take jobs one after another and run your agent on them, until Ctrl-C."""
+         keep: bool = typer.Option(False, "--keep", help="Keep each job's workspace (for debugging)."),
+         yes: bool = typer.Option(False, "--yes", "-y", help="Accept the unattended-permissions warning without asking "
+                                                              "(for a service).")) -> None:
+    """Take jobs one after another and run your agent on them, until Ctrl-C. The first time on a machine, trun
+    explains that the agent runs with its permission prompts off, and asks you to confirm."""
     cfg = config.load()
     api = api_from_config(cfg)
     settings = _settings(cfg, keep)
@@ -211,6 +264,7 @@ def work(project: Optional[int] = typer.Option(None, "--project", help="Only thi
         fail(f"The agent `{settings.agent}` is not installed here. Install it or run `trun agent …`.")
     if gh.gh_bin() is None:
         fail("The GitHub CLI `gh` is not installed. See `trun github`.")
+    confirm_unattended(cfg, settings.agent, yes)
     parallel = int(at_a_time or cfg.get("at_a_time") or 1)
     kinds = _kinds(tickets_only, reviews_only)
     stop = threading.Event()
