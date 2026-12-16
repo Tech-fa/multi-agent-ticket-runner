@@ -96,3 +96,32 @@ dialog.modal .modal-body > p { margin: 0; }
 .token-value { display: flex; gap: 0.5rem; align-items: center; }
 .token-value code { flex: 1; padding: 0.45rem 0.55rem; border: 1px solid var(--line); border-radius: 0.25rem; background: var(--column); overflow-wrap: anywhere; }
 .device-code { font-size: 1.25rem; letter-spacing: 0.1em; text-transform: uppercase; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+/* Proposals: the owners' inbox, My proposals, and the badge on the Proposals tab. */
+.tab-badge { display: inline-block; min-width: 1.1rem; margin-left: 0.3rem; padding: 0 0.3rem; border-radius: 0.6rem; background: var(--accent); color: var(--paper); font-size: 0.72rem; font-weight: 650; line-height: 1.1rem; text-align: center; }
+.proposals { display: grid; gap: 0.75rem; }
+.proposal h2 { margin: 0; font-size: 1rem; }
+.proposal-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.proposal-head .grow { flex: 1; min-width: 12rem; }
+.proposal-head .chip { margin-left: 0.35rem; }
+.proposal-reason { padding-left: 0.6rem; border-left: 3px solid var(--line); }
+.proposal-diff { display: grid; gap: 0.4rem; margin: 0; }
+.proposal-diff div { display: grid; grid-template-columns: 10rem 1fr; gap: 0.5rem; }
+.proposal-diff dt { color: var(--muted); }
+.proposal-diff dd { margin: 0; overflow-wrap: anywhere; }
+.proposal-diff del { color: var(--danger, #b42318); }
+.proposal-diff ins { color: var(--success, #067647); text-decoration: none; font-weight: 600; }
+.line-diff { margin: 0; padding: 0.4rem 0.5rem; border: 1px solid var(--line); border-radius: 0.25rem; background: var(--column); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.8125rem; }
+.line-diff .diff-add { display: block; background: rgba(6, 118, 71, 0.12); }
+.line-diff .diff-del { display: block; background: rgba(180, 35, 24, 0.12); text-decoration: line-through; }
+.line-diff .diff-same { display: block; color: var(--muted); }
+.proposal-reject, .proposal-edit { display: grid; gap: 0.5rem; }
+.proposal-decision { color: var(--muted); }
+.why-field { display: grid; gap: 0.25rem; }
+
+/* A card's history. */
+.card-history { margin-top: 0.4rem; font-size: 0.8125rem; }
+.card-history > summary { cursor: pointer; color: var(--muted); }
+.history { display: grid; gap: 0.3rem; margin: 0.4rem 0 0; padding: 0; list-style: none; }
+.history li { display: flex; align-items: flex-start; gap: 0.4rem; }
+.history .avatar { width: 1.1rem; height: 1.1rem; }

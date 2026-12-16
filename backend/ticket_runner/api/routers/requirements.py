@@ -7,8 +7,9 @@ import sqlite3
 from fastapi import APIRouter, Request
 
 from ... import php
-from ..deps import SIGNED_IN, Db, ok, reconcile, require_project_member, require_project_owner
+from ..deps import SIGNED_IN, Db, ok, reconcile, require_project_member, require_project_owner, user_of, via_bearer
 from ..forms import read_body, text
+from .proposals import send_proposal
 
 router = APIRouter(prefix="/api/projects", tags=["requirements"], dependencies=SIGNED_IN)
 
@@ -118,7 +119,14 @@ def requirements_page(project_id: int, request: Request, state: str = "", kind: 
         "has_directory": has_directory,
         "role": role,
         "can_edit": role in ("owner", "admin"),
+        "can_propose": role == "member",
     })
+
+
+def _log(db: sqlite3.Connection, request: Request, project_id: int, kind: str, detail: dict) -> None:
+    from ...services.events import log_event
+
+    log_event(db, project_id, "", user_of(request), kind, {**detail, "via": "agent" if via_bearer(request) else "web"})
 
 
 @router.post("/{project_id}/requirements")
@@ -126,9 +134,13 @@ async def requirement_add(project_id: int, request: Request, db: sqlite3.Connect
     """kind, priority, area, id (empty = next free), text, source."""
     from ...services.reqcatalog import add_requirement
 
-    require_project_owner(db, request, project_id)
+    project, role = require_project_member(db, request, project_id)
     body, _ = await read_body(request)
-    new = add_requirement(db, project_id, {k: text(body, k) for k in ("id", "area", "kind", "priority", "text", "source")})
+    fields = {k: text(body, k) for k in ("id", "area", "kind", "priority", "text", "source")}
+    if role == "member":
+        return send_proposal(db, request, project, "requirement_add", "", fields, body)
+    new = add_requirement(db, project_id, fields)
+    _log(db, request, project_id, "requirement_added", {"id": new})
     return ok({"id": new, "notice": "Added " + new + "."}, 201)
 
 
@@ -136,20 +148,28 @@ async def requirement_add(project_id: int, request: Request, db: sqlite3.Connect
 async def requirement_update(project_id: int, rid: str, request: Request, db: sqlite3.Connection = Db):
     from ...services.reqcatalog import update_requirement
 
-    require_project_owner(db, request, project_id)
+    project, role = require_project_member(db, request, project_id)
     rid = php.upper(php.trim(rid))
     body, _ = await read_body(request)
-    update_requirement(db, project_id, rid, {k: text(body, k) for k in ("kind", "priority", "text", "source")})
+    fields = {k: text(body, k) for k in ("kind", "priority", "text", "source")}
+    if role == "member":
+        return send_proposal(db, request, project, "requirement_edit", rid, fields, body)
+    update_requirement(db, project_id, rid, fields)
+    _log(db, request, project_id, "requirement_edited", {"id": rid})
     return ok({"id": rid, "notice": "Saved " + rid + "."})
 
 
 @router.delete("/{project_id}/requirements/{rid}")
-def requirement_delete(project_id: int, rid: str, request: Request, db: sqlite3.Connection = Db):
+async def requirement_delete(project_id: int, rid: str, request: Request, db: sqlite3.Connection = Db):
     from ...services.reqcatalog import delete_requirement
 
-    require_project_owner(db, request, project_id)
+    project, role = require_project_member(db, request, project_id)
     rid = php.upper(php.trim(rid))
+    if role == "member":
+        body, _ = await read_body(request)
+        return send_proposal(db, request, project, "requirement_delete", rid, {}, body)
     delete_requirement(db, project_id, rid)
+    _log(db, request, project_id, "requirement_deleted", {"id": rid})
     return ok({"id": rid, "notice": "Deleted " + rid + "."})
 
 
@@ -160,9 +180,12 @@ async def draft_queue(project_id: int, request: Request, db: sqlite3.Connection 
     """ids: the ticked requirement ids; note: optional."""
     from ...services.drafts import queue_draft
 
-    require_project_owner(db, request, project_id)
+    project, role = require_project_member(db, request, project_id)
     body, _ = await read_body(request)
+    if role == "member":
+        return send_proposal(db, request, project, "draft_queue", "", {"ids": body.get("ids", []), "note": text(body, "note")}, body)
     queued = queue_draft(db, project_id, body.get("ids", []), text(body, "note"))
+    _log(db, request, project_id, "draft_queued", {"draft_id": queued})
     return ok({"id": queued, "notice": "Draft " + str(queued) + " is queued. The runner starts the agent on its next check."}, 201)
 
 

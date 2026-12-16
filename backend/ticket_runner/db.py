@@ -81,17 +81,34 @@ def sql_int_in(prefix: str, ids: Iterable[Any]) -> tuple[str, dict[str, int]]:
 
 
 class transaction:
-    """`with transaction(db):` runs BEGIN IMMEDIATE, then COMMIT, or ROLLBACK on an exception."""
+    """`with transaction(db):` runs BEGIN IMMEDIATE, then COMMIT, or ROLLBACK on an exception.
+
+    Inside an open transaction it becomes a SAVEPOINT instead, so a caller can run a service's whole change
+    in its own transaction (approving a proposal), or run it and roll it back (checking a proposal)."""
+
+    _depth = 0
 
     def __init__(self, db: sqlite3.Connection, mode: str = "IMMEDIATE") -> None:
         self.db = db
         self.mode = mode
+        self.savepoint = ""
 
     def __enter__(self) -> sqlite3.Connection:
-        self.db.execute("BEGIN " + self.mode)
+        if self.db.in_transaction:
+            transaction._depth += 1
+            self.savepoint = "sp_" + str(transaction._depth)
+            self.db.execute("SAVEPOINT " + self.savepoint)
+        else:
+            self.db.execute("BEGIN " + self.mode)
         return self.db
 
     def __exit__(self, exc_type, exc, tb) -> bool:
+        if self.savepoint != "":
+            if exc_type is not None and self.db.in_transaction:
+                self.db.execute("ROLLBACK TO " + self.savepoint)
+            if self.db.in_transaction:
+                self.db.execute("RELEASE " + self.savepoint)
+            return False
         if exc_type is None:
             self.db.execute("COMMIT")
         elif self.db.in_transaction:
@@ -191,6 +208,48 @@ def migrate(db: sqlite3.Connection) -> None:
     )
     _migrate_users(db)
     _migrate_github(db)
+    _migrate_proposals(db)
+
+
+def _migrate_proposals(db: sqlite3.Connection) -> None:
+    """Phase 2 step 3: a member's change waits as a proposal for an owner; events make the ticket history."""
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS change_requests (
+            id INTEGER PRIMARY KEY,
+            project_id INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            target_key TEXT NOT NULL DEFAULT '',
+            payload TEXT NOT NULL DEFAULT '{}',
+            base_updated_at TEXT NOT NULL DEFAULT '',
+            base_hash TEXT NOT NULL DEFAULT '',
+            files TEXT NOT NULL DEFAULT '[]',
+            proposed_by_user_id INTEGER NOT NULL,
+            via TEXT NOT NULL DEFAULT 'web',
+            from_ticket TEXT NOT NULL DEFAULT '',
+            reason TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            decided_by INTEGER,
+            decided_at TEXT NOT NULL DEFAULT '',
+            decision_note TEXT NOT NULL DEFAULT '',
+            result TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )"""
+    )
+    db.execute("CREATE INDEX IF NOT EXISTS change_requests_project ON change_requests (project_id, status)")
+    db.execute("CREATE INDEX IF NOT EXISTS change_requests_user ON change_requests (proposed_by_user_id, status)")
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS events (
+            id INTEGER PRIMARY KEY,
+            project_id INTEGER NOT NULL DEFAULT 0,
+            ticket_key TEXT NOT NULL DEFAULT '',
+            user_id INTEGER,
+            kind TEXT NOT NULL,
+            detail TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL
+        )"""
+    )
+    db.execute("CREATE INDEX IF NOT EXISTS events_ticket ON events (ticket_key, id)")
 
 
 def _migrate_github(db: sqlite3.Connection) -> None:

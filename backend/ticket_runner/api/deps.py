@@ -86,7 +86,7 @@ def csrf_token(session: dict) -> str:
 
 
 BEARER_PREFIX = "bearer "
-OWNER_ONLY = "Only a project owner can change this. Proposals come in a later step."
+OWNER_ONLY = "Only a project owner can do this."
 
 
 def bearer_token(request: Request) -> str | None:

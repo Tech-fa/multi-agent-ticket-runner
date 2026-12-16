@@ -24,9 +24,11 @@ from ..deps import (
     require_project_member,
     require_project_owner,
     user_of,
+    via_bearer,
 )
 from ..forms import php_files, post_from_ticket_input, read_body, text
 from .projects import project_out
+from .proposals import send_proposal
 
 router = APIRouter(prefix="/api", tags=["tickets"], dependencies=SIGNED_IN)
 
@@ -172,6 +174,15 @@ def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict]
     }
 
 
+def _project_of(db: sqlite3.Connection, ticket: dict) -> dict:
+    from ...services.projects import project_by_id
+
+    project = project_by_id(db, php.to_int(ticket.get("project_id") or 0))
+    if project is None:
+        raise ApiError(404, "That project does not exist.")
+    return project
+
+
 def _ticket_or_404(db: sqlite3.Connection, key: str) -> dict:
     from ...services.tickets import load_ticket
 
@@ -181,15 +192,16 @@ def _ticket_or_404(db: sqlite3.Connection, key: str) -> dict:
         raise ApiError(404, "That ticket does not exist.") from None
 
 
-def _ticket_for(db: sqlite3.Connection, request: Request, key: str, write: bool = False) -> tuple[dict, str]:
+def _ticket_for(db: sqlite3.Connection, request: Request, key: str, write: bool = False, propose: bool = False) -> tuple[dict, str]:
     """(ticket, role). Someone outside the ticket's project gets 404, as if it did not exist. With
-    write=True, a member gets 403: only an owner (or the admin) changes tickets."""
+    write=True, a member gets 403: only an owner (or the admin) does it. With propose=True a member gets
+    through, and the caller turns the change into a proposal."""
     ticket = _ticket_or_404(db, key)
     project_id = php.to_int(ticket.get("project_id") or 0)
     if project_id == 0 and project_role(db, user_of(request), 0) == "admin":
         return ticket, "admin"  # a legacy ticket with no project: only the admin reaches it
     try:
-        if write:
+        if write and not propose:
             _, role = require_project_owner(db, request, project_id)
         else:
             _, role = require_project_member(db, request, project_id)
@@ -198,6 +210,19 @@ def _ticket_for(db: sqlite3.Connection, request: Request, key: str, write: bool 
             raise ApiError(404, "That ticket does not exist.") from None
         raise
     return ticket, role
+
+
+def _pending(db: sqlite3.Connection, project_id: int) -> int:
+    from ...services.proposals import pending_count
+
+    return pending_count(db, project_id)
+
+
+def _log(db: sqlite3.Connection, request: Request, project_id: int, key: str, kind: str, detail: dict | None = None) -> None:
+    """An owner's direct change, for the ticket history."""
+    from ...services.events import log_event
+
+    log_event(db, project_id, key, user_of(request), kind, {**(detail or {}), "via": "agent" if via_bearer(request) else "web"})
 
 
 # --- the board ---------------------------------------------------------------------------------------
@@ -260,6 +285,8 @@ def board(project_id: int, request: Request, epic: str = "", db: sqlite3.Connect
         "project": project_out(project, role),
         "role": role,
         "can_edit": role in ("owner", "admin"),
+        "can_propose": role == "member",
+        "pending_proposals": _pending(db, project_id) if role in ("owner", "admin") else None,
         "runner_error": runner_error,
         "directory_missing": str(project.get("directory") or "") == "",
         "checkout_problems": problems,
@@ -353,6 +380,7 @@ def ticket_get(key: str, request: Request, db: sqlite3.Connection = Db):
         "editable": editable,
         "role": role,
         "can_edit": role in ("owner", "admin"),
+        "can_propose": role == "member",
         "input": input,
         "details_open": input is not None and (spec is not None or ticket_form_has_details(input)),
         "needed_by": needed_by,
@@ -365,13 +393,16 @@ async def ticket_create(project_id: int, request: Request, db: sqlite3.Connectio
     """Create from the full form. JSON (the "input" shape), or multipart with a "data" JSON field and files."""
     from ...services.tickets import create_ticket_from_form, save_uploaded_files, ticket_input_from_post
 
-    project, _ = require_project_owner(db, request, project_id, remember=True)
+    project, role = require_project_member(db, request, project_id, remember=True)
     body, uploads = await read_body(request)
+    if role == "member":
+        return send_proposal(db, request, project, "ticket_create", "", body, body, uploads)
     input = ticket_input_from_post(post_from_ticket_input(body))
     try:
         new_key = create_ticket_from_form(db, input, str(project["key_prefix"]), project_id)
     except sqlite3.Error:
         raise ApiError(500, "Could not save the ticket.") from None
+    _log(db, request, project_id, new_key, "ticket_created")
     if uploads:
         with php_files(uploads) as files:
             try:
@@ -386,13 +417,16 @@ async def ticket_create(project_id: int, request: Request, db: sqlite3.Connectio
 async def ticket_update(key: str, request: Request, db: sqlite3.Connection = Db):
     from ...services.tickets import save_ticket_edit, save_uploaded_files, ticket_input_from_post
 
-    _ticket_for(db, request, key, write=True)
+    ticket, role = _ticket_for(db, request, key, propose=True)
     body, uploads = await read_body(request)
+    if role == "member":
+        return send_proposal(db, request, _project_of(db, ticket), "ticket_edit", key, body, body, uploads)
     input = ticket_input_from_post(post_from_ticket_input(body))
     try:
         save_ticket_edit(db, key, input)
     except sqlite3.Error:
         raise ApiError(500, "Could not save the ticket.") from None
+    _log(db, request, php.to_int(ticket.get("project_id") or 0), key, "ticket_edited")
     if uploads:
         with php_files(uploads) as files:
             try:
@@ -404,13 +438,17 @@ async def ticket_update(key: str, request: Request, db: sqlite3.Connection = Db)
 
 
 @router.delete("/tickets/{key}")
-def ticket_delete(key: str, request: Request, confirm: str = "", db: sqlite3.Connection = Db):
+async def ticket_delete(key: str, request: Request, confirm: str = "", db: sqlite3.Connection = Db):
     from ...services.tickets import delete_ticket
 
-    _ticket_for(db, request, key, write=True)
+    ticket, role = _ticket_for(db, request, key, propose=True)
     if not confirmed(confirm):
         raise ValueError("Tick the box to delete the ticket.")
+    if role == "member":
+        body, _ = await read_body(request)
+        return send_proposal(db, request, _project_of(db, ticket), "ticket_delete", key, {}, body)
     affected = delete_ticket(db, key, attachments_dir())
+    _log(db, request, php.to_int(ticket.get("project_id") or 0), key, "ticket_deleted", {"affected": affected})
     note = "Deleted " + key + "."
     if affected:
         note += " Removed it from the dependencies of " + ", ".join(affected) + "."
@@ -438,9 +476,12 @@ async def ticket_move(key: str, request: Request, db: sqlite3.Connection = Db):
 async def ticket_requeue(key: str, request: Request, db: sqlite3.Connection = Db):
     from ...services.tickets import requeue_ticket
 
-    _ticket_for(db, request, key, write=True)
+    ticket, role = _ticket_for(db, request, key, propose=True)
     body, _ = await read_body(request)
+    if role == "member":
+        return send_proposal(db, request, _project_of(db, ticket), "ticket_requeue", key, {"answer": text(body, "answer")}, body)
     requeue_ticket(db, key, text(body, "answer"))
+    _log(db, request, php.to_int(ticket.get("project_id") or 0), key, "ticket_requeued", {"answer": text(body, "answer").strip()})
     return ok({"key": key})
 
 

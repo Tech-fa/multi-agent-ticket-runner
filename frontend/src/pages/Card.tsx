@@ -2,9 +2,13 @@
 // and the collapsed details (spec, requirements, criteria, files, review comments, test output).
 
 import { useRef, useState, type ReactNode } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { api, seg } from '../api'
-import type { Card, FileInfo } from '../types'
+import { api, messageOf, seg } from '../api'
+import { Avatar } from '../components/Shell'
+import { WhyField } from '../components/WhyField'
+import { SENT, age, withReason } from '../proposing'
+import type { Card, FileInfo, HistoryEvent } from '../types'
 import { useRun } from '../useRun'
 
 const PR_HOST = /(https:\/\/(?:github\.com|bitbucket\.org)\/[^\s<]+)/
@@ -35,13 +39,16 @@ interface CardProps {
   glossary: Record<string, string>
   onEdit: (key: string) => void
   onStop: (key: string) => void
-  /** Owner or admin: the edit, move, stop, answer and file controls. A member only reads. */
+  /** Owner or admin: the edit, move, stop, answer and file controls. */
   canEdit: boolean
+  /** Member: edit, delete and answer are proposed to the owners. */
+  canPropose?: boolean
 }
 
-export function CardView({ card, projectId, columnSize, statusByKey, glossary, onEdit, onStop, canEdit }: CardProps) {
+export function CardView({ card, projectId, columnSize, statusByKey, glossary, onEdit, onStop, canEdit, canPropose = false }: CardProps) {
   const { run, busy } = useRun()
   const [answer, setAnswer] = useState('')
+  const [why, setWhy] = useState('')
   const [position, setPosition] = useState(String(card.position ?? 1))
   const [positionFor, setPositionFor] = useState(card.position)
   if (positionFor !== card.position) {
@@ -55,6 +62,7 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
   const ctx = spec && typeof spec.context === 'object' && spec.context !== null && !Array.isArray(spec.context) ? spec.context : null
   const inProgress = card.status === 'in_progress'
   const editable = canEdit && !inProgress
+  const openable = (canEdit || canPropose) && !inProgress
   const movable = canEdit && card.movable
   const hasMore = card.description !== '' || spec !== null || card.files.length > 0 || card.pr_comments.length > 0 || card.evidence !== ''
   let moreLabel = 'Details'
@@ -70,9 +78,12 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
     run(() => api.post(`/api/tickets/${seg(card.key)}/move`, pos === undefined ? { direction } : { direction, position: pos }))
 
   async function requeue() {
-    const done = await run(() => api.post(`/api/tickets/${seg(card.key)}/requeue`, { answer }), card.key + ' is back in to do.')
+    const done = canEdit
+      ? await run(() => api.post(`/api/tickets/${seg(card.key)}/requeue`, { answer }), card.key + ' is back in to do.')
+      : await run(() => api.post(`/api/tickets/${seg(card.key)}/requeue`, withReason({ answer }, why)), SENT)
     if (done !== undefined) {
       setAnswer('')
+      setWhy('')
     }
   }
 
@@ -109,7 +120,7 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
   return (
     <article className="card" id={'card-' + card.key}>
       {card.review_first && <span className="chip chip-priority" title="Review comments sent this ticket to the front of the queue">Review first</span>}
-      {!editable
+      {!openable
         ? <span className="summary">{card.summary}</span>
         : <a className="summary" href={'?edit=' + encodeURIComponent(card.key)} onClick={(e) => { e.preventDefault(); onEdit(card.key) }}>{card.summary}</a>}
       {hasMeta && (
@@ -143,15 +154,16 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
           <button type="button" className="danger" onClick={() => onStop(card.key)}>Stop and return to to do</button>
         </div>
       )}
-      {canEdit && card.status === 'need_help' && (
+      {(canEdit || canPropose) && card.status === 'need_help' && (
         <form className="requeue" onSubmit={(e) => { e.preventDefault(); void requeue() }}>
           <textarea rows={2} placeholder="Answer for the agent (optional)" aria-label="Answer for the agent" value={answer} onChange={(e) => setAnswer(e.target.value)} />
-          <button type="submit" disabled={busy}>Move to to do</button>
+          {!canEdit && <WhyField id={'requeue-why-' + card.key} value={why} onChange={setWhy} />}
+          <button type="submit" disabled={busy}>{canEdit ? 'Move to to do' : 'Propose'}</button>
         </form>
       )}
       <div className="card-foot">
         <span className="key">
-          {!editable ? card.key : <a href={'?edit=' + encodeURIComponent(card.key)} onClick={(e) => { e.preventDefault(); onEdit(card.key) }}>{card.key}</a>}
+          {!openable ? card.key : <a href={'?edit=' + encodeURIComponent(card.key)} onClick={(e) => { e.preventDefault(); onEdit(card.key) }}>{card.key}</a>}
         </span>
         <span className="card-foot-end">
           {card.has_chat && <Link className="chat-link" to={`/tickets/${encodeURIComponent(card.key)}/chat`}>Chat</Link>}
@@ -304,6 +316,41 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
           )}
         </details>
       )}
+      <HistorySection ticketKey={card.key} />
     </article>
+  )
+}
+
+/** Who did what to this ticket: proposals, decisions and owners' changes. Loaded when opened. */
+function HistorySection({ ticketKey }: { ticketKey: string }) {
+  const [open, setOpen] = useState(false)
+  const history = useQuery({
+    queryKey: ['history', ticketKey],
+    queryFn: () => api.get<{ events: HistoryEvent[] }>(`/api/tickets/${seg(ticketKey)}/history`),
+    enabled: open,
+  })
+  const events = history.data?.events ?? []
+  return (
+    <details className="card-history" onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      <summary>History</summary>
+      {history.isPending && open && <p className="hint">Loading…</p>}
+      {history.isError && <p className="error">{messageOf(history.error)}</p>}
+      {history.isSuccess && events.length === 0 && <p className="hint">Nothing recorded yet.</p>}
+      {events.length > 0 && (
+        <ul className="history">
+          {events.map((ev) => (
+            <li key={ev.id}>
+              {ev.user && <Avatar user={ev.user} />}
+              <span>
+                <strong>{ev.user?.login ?? 'The runner'}</strong> {ev.label.charAt(0).toLowerCase() + ev.label.slice(1)}
+                {typeof ev.detail.proposal === 'number' && <> (proposal {ev.detail.proposal})</>}
+                {ev.detail.via === 'agent' && <> via agent</>}
+                {' '}<time className="hint" dateTime={ev.created_at} title={ev.created_at}>{age(ev.created_at)}</time>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </details>
   )
 }

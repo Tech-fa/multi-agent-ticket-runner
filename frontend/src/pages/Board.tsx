@@ -70,12 +70,18 @@ export function BoardPage() {
     }
   }
 
-  const actions = project ? (
-    data?.can_edit
-      ? <RunnerControls project={project} onImport={() => setImportOpen(true)} onAdd={() => setQuery({ new: '1' })} />
-      : <div className="runner"><p title="You are a member. The project's owners start and stop it and change its tickets.">{project.runner === 'on' ? 'Running' : project.runner === 'stopping' ? 'Stopping' : 'Stopped'}</p></div>
-  ) : undefined
   const canEdit = data?.can_edit ?? false
+  const canPropose = data?.can_propose ?? false
+  const actions = project ? (
+    canEdit
+      ? <RunnerControls project={project} onImport={() => setImportOpen(true)} onAdd={() => setQuery({ new: '1' })} />
+      : (
+        <>
+          <div className="runner"><p title="You are a member. The project's owners start and stop it; your ticket changes go to them for approval.">{project.runner === 'on' ? 'Running' : project.runner === 'stopping' ? 'Stopping' : 'Stopped'}</p></div>
+          {canPropose && <MemberControls onImport={() => setImportOpen(true)} onAdd={() => setQuery({ new: '1' })} />}
+        </>
+      )
+  ) : undefined
 
   return (
     <Shell projectId={projectId} section="board" actions={actions}>
@@ -118,7 +124,10 @@ export function BoardPage() {
               ))}
             </nav>
           )}
-          {data.total === 0 && <p className="lede">{canEdit ? 'No tickets yet. Use the plus button to add one, or import a work items file.' : 'No tickets yet.'}</p>}
+          {canEdit && (data.pending_proposals ?? 0) > 0 && (
+            <p className="notice" role="status">{data.pending_proposals === 1 ? 'One proposal waits' : data.pending_proposals + ' proposals wait'} for an owner. <Link to={`/projects/${projectId}/proposals`}>Open the proposals</Link>.</p>
+          )}
+          {data.total === 0 && <p className="lede">{canEdit ? 'No tickets yet. Use the plus button to add one, or import a work items file.' : canPropose ? 'No tickets yet. Use the plus button to propose one.' : 'No tickets yet.'}</p>}
           <div className={data.epic_filter !== '' ? 'board has-epic' : 'board'}>
             {data.columns.map((col) => (
               <section key={col.status} className={'column column-' + col.status} aria-label={col.label}>
@@ -142,6 +151,7 @@ export function BoardPage() {
                     onEdit={(key) => setQuery({ edit: key })}
                     onStop={setStopKey}
                     canEdit={canEdit}
+                    canPropose={canPropose}
                   />
                 ))}
               </section>
@@ -149,7 +159,7 @@ export function BoardPage() {
           </div>
         </>
       )}
-      {canEdit && (editKey !== '' || isNew) && projectId > 0 && (
+      {(canEdit || canPropose) && (editKey !== '' || isNew) && projectId > 0 && (
         <TicketDialog
           key={editKey + '|' + (isNew ? 'new' : '') + '|' + bugOf}
           projectId={projectId}
@@ -158,9 +168,10 @@ export function BoardPage() {
           bugOf={isNew ? bugOf : ''}
           onClose={(saved) => setQuery({}, saved ?? editKey)}
           onReportBug={(key) => setQuery({ new: '1', bug_of: key })}
+          mode={canEdit ? 'direct' : 'propose'}
         />
       )}
-      {canEdit && importOpen && <ImportDialog projectId={projectId} onClose={() => setImportOpen(false)} />}
+      {(canEdit || canPropose) && importOpen && <ImportDialog projectId={projectId} propose={!canEdit} onClose={() => setImportOpen(false)} />}
       {stopKey !== '' && <StopDialog ticketKey={stopKey} onClose={() => setStopKey('')} />}
     </Shell>
   )
@@ -222,6 +233,18 @@ function RunnerControls({ project, onImport, onAdd }: { project: Project; onImpo
       </form>
       <button type="button" className="secondary" onClick={onImport}>Import</button>
       <button type="button" className="create-btn" aria-label="Add ticket" title="Add ticket" onClick={onAdd}>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" /></svg>
+      </button>
+    </>
+  )
+}
+
+/** A member's buttons: propose a ticket or an import. */
+function MemberControls({ onImport, onAdd }: { onImport: () => void; onAdd: () => void }) {
+  return (
+    <>
+      <button type="button" className="secondary" onClick={onImport} title="Propose an import. An owner approves it.">Import</button>
+      <button type="button" className="create-btn" aria-label="Propose a ticket" title="Propose a ticket" onClick={onAdd}>
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" /></svg>
       </button>
     </>

@@ -96,7 +96,9 @@ def test_bearer_follows_the_users_roles(client, monkeypatch):
     cli = bare(client)
     auth = {"Authorization": "Bearer " + token}
     assert cli.get(f"/api/projects/{pid}/board", headers=auth).json()["role"] == "member"
-    assert cli.post(f"/api/projects/{pid}/tickets", json={"summary": "x"}, headers=auth).status_code == 403
+    r = cli.post(f"/api/projects/{pid}/tickets", json={"summary": "x"}, headers=auth)
+    assert r.status_code == 202 and r.json()["proposal"]["via"] == "agent"
+    assert cli.post(f"/api/projects/{pid}/start", headers=auth).status_code == 403
     assert cli.get("/api/admin/requests", headers=auth).status_code == 403
 
 

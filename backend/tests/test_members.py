@@ -19,7 +19,7 @@ from _api_fixtures import (  # noqa: F401 (fixtures)
 )
 from _core_fixtures import sample_work_items
 
-OWNER_ONLY = "Only a project owner can change this. Proposals come in a later step."
+OWNER_ONLY = "Only a project owner can do this."
 
 
 @pytest.fixture
@@ -71,7 +71,7 @@ def test_visibility_member_sees_only_their_project_admin_sees_all(team):
     assert directory == [{"id": alpha, "name": "Alpha"}, {"id": beta, "name": "Beta"}]
 
 
-def test_member_writes_are_refused_and_owner_writes_are_allowed(team):
+def test_member_writes_become_proposals_or_are_refused_and_owner_writes_are_allowed(team):
     alice, alh = team["alice"]
     bob, boh = team["bob"]
     alpha, beta = team["alpha"], team["beta"]
@@ -105,15 +105,23 @@ def test_member_writes_are_refused_and_owner_writes_are_allowed(team):
             return c.delete(path, headers=h)
         return getattr(c, method)(path, json=body, headers=h)
 
+    # Ticket and requirement changes become proposals (or fail on their own rules); the rest stay owner-only.
+    proposable = {f"/api/projects/{alpha}/tickets", f"/api/tickets/{a_key}", f"/api/tickets/{a_key}/requeue",
+                  f"/api/projects/{alpha}/requirements", f"/api/projects/{alpha}/requirements/FR-01",
+                  f"/api/projects/{alpha}/drafts", f"/api/tickets/{a_key}?confirm=yes"}
     for method, path, body in writes(alpha, a_key):
         r = call(alice, alh, method, path, body)
-        assert r.status_code == 403 and r.json()["error"] == OWNER_ONLY, (method, path, r.text)
+        if path in proposable:
+            assert r.status_code in (202, 400), (method, path, r.text)
+        else:
+            assert r.status_code == 403 and r.json()["error"] == OWNER_ONLY, (method, path, r.text)
     r = alice.post(f"/api/projects/{alpha}/import", files={"work_items": ("w.json", sample, "application/json")}, headers=alh)
-    assert r.status_code == 403
+    assert r.status_code == 202, r.text
     r = alice.post(f"/api/tickets/{a_key}/files", files=[("files", ("a.txt", b"hi", "text/plain"))], headers=alh)
     assert r.status_code == 403
     # Nothing changed.
     assert alice.get(f"/api/tickets/{a_key}").json()["ticket"]["summary"] == "Alpha one"
+    assert alice.get(f"/api/projects/{alpha}/board").json()["total"] == 1
     assert alice.get(f"/api/projects/{alpha}").json()["project"]["name"] == "Alpha"
 
     # Bob owns Beta: the same writes are not refused for permission (some fail on their own rules).

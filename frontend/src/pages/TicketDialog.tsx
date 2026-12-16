@@ -1,12 +1,18 @@
 // The full ticket form (index.php ?new=1 / ?edit=KEY), in a dialog: add, edit, report a bug, delete.
+// An owner saves directly; a member proposes (mode "propose"); an owner can edit a proposal then approve it
+// (mode "approve").
 
 import { useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { ApiError, api, messageOf, seg } from '../api'
 import { Dialog } from '../components/Dialog'
+import { WhyField } from '../components/WhyField'
 import { useFlash } from '../flashContext'
-import type { CriterionRow, FormOptions, MetricRow, NewTicketForm, TicketDetail, TicketInput } from '../types'
+import { SENT, isProposed, withReason } from '../proposing'
+import type { CriterionRow, FormOptions, MetricRow, NewTicketForm, Proposal, Proposed, TicketDetail, TicketInput } from '../types'
+
+export type TicketMode = 'direct' | 'propose' | 'approve'
 
 const BLANK_CRITERION: CriterionRow = { id: '', criterion: '', verification: '', threshold: '', covers: '' }
 const BLANK_METRIC: MetricRow = { name: '', target: '', how: '' }
@@ -32,9 +38,13 @@ interface TicketDialogProps {
   bugOf: string
   onClose: (savedKey?: string) => void
   onReportBug: (key: string) => void
+  /** direct (owner, the default), propose (member) or approve (owner, editing a proposal). */
+  mode?: TicketMode
+  /** The proposal being edited, in approve mode. */
+  proposal?: Proposal
 }
 
-export function TicketDialog({ projectId, editKey, epic, bugOf, onClose, onReportBug }: TicketDialogProps) {
+export function TicketDialog({ projectId, editKey, epic, bugOf, onClose, onReportBug, mode = 'direct', proposal }: TicketDialogProps) {
   const isNew = editKey === ''
   const detail = useQuery({
     queryKey: ['ticket', editKey],
@@ -50,7 +60,12 @@ export function TicketDialog({ projectId, editKey, epic, bugOf, onClose, onRepor
     refetchOnWindowFocus: false,
   })
   const query = isNew ? blank : detail
-  const title = isNew ? (bugOf !== '' ? 'Report a bug in ' + bugOf : 'Add ticket') : 'Edit ' + editKey
+  let title = isNew ? (bugOf !== '' ? 'Report a bug in ' + bugOf : 'Add ticket') : 'Edit ' + editKey
+  if (mode === 'propose') {
+    title = isNew ? (bugOf !== '' ? 'Propose a bug in ' + bugOf : 'Propose a ticket') : 'Propose changes to ' + editKey
+  } else if (mode === 'approve') {
+    title = 'Edit then approve: ' + (isNew ? 'new ticket' : editKey)
+  }
 
   let body
   if (query.isPending) {
@@ -62,11 +77,12 @@ export function TicketDialog({ projectId, editKey, epic, bugOf, onClose, onRepor
       <div className="modal-body">
         <p className="issue-summary">{detail.data.ticket.summary}</p>
         <p>{editKey} is in progress. It cannot be edited, reordered, or deleted until it finishes or needs help.</p>
-        <p><button type="button" className="secondary" onClick={() => onReportBug(editKey)}>Report a bug in this ticket</button></p>
+        {mode !== 'approve' && <p><button type="button" className="secondary" onClick={() => onReportBug(editKey)}>Report a bug in this ticket</button></p>}
       </div>
     )
   } else {
-    const input = isNew ? blank.data!.input : detail.data!.input!
+    const loaded = isNew ? blank.data!.input : detail.data!.input!
+    const input = mode === 'approve' && proposal ? { ...loaded, ...(proposal.payload as Partial<TicketInput>) } : loaded
     const options = isNew ? blank.data!.options : detail.data!.options!
     const detailsOpen = isNew ? blank.data!.details_open : detail.data!.details_open
     body = (
@@ -80,6 +96,8 @@ export function TicketDialog({ projectId, editKey, epic, bugOf, onClose, onRepor
         neededBy={isNew ? [] : detail.data!.needed_by}
         onClose={onClose}
         onReportBug={onReportBug}
+        mode={mode}
+        proposal={proposal}
       />
     )
   }
@@ -100,9 +118,11 @@ interface TicketFormProps {
   neededBy: { id: string; title: string }[]
   onClose: (savedKey?: string) => void
   onReportBug: (key: string) => void
+  mode: TicketMode
+  proposal?: Proposal
 }
 
-function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededBy, onClose, onReportBug }: TicketFormProps) {
+function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededBy, onClose, onReportBug, mode, proposal }: TicketFormProps) {
   const isNew = editKey === ''
   const [input, setInput] = useState<TicketInput>(() => ({
     ...initial,
@@ -116,6 +136,9 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
   const flash = useFlash()
   const client = useQueryClient()
   const [deleting, setDeleting] = useState(false)
+  const [why, setWhy] = useState('')
+  const proposing = mode === 'propose'
+  const approving = mode === 'approve'
 
   const set = <K extends keyof TicketInput>(field: K, value: TicketInput[K]) => setInput((prev) => ({ ...prev, [field]: value }))
   const text = (field: keyof TicketInput) => ({
@@ -157,6 +180,23 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
       criteria: input.criteria.filter((row) => !blankRow(row)),
       metrics: input.metrics.filter((row) => !blankRow(row)),
     }
+    if (approving && proposal) {
+      try {
+        // The owner has seen the proposal as it is now, so a stale one is approved anyway.
+        const result = await api.post<{ proposal: Proposal; notice: string }>(`/api/proposals/${proposal.id}/approve`, { payload, force: proposal.stale })
+        flash.showNotice(result.notice)
+        await client.invalidateQueries()
+        const key = result.proposal.result?.key
+        onClose(typeof key === 'string' ? key : undefined)
+      } catch (e) {
+        setError(messageOf(e))
+        const dialog = (event.target as HTMLElement).closest('dialog')
+        dialog?.scrollTo({ top: 0 })
+      } finally {
+        setSaving(false)
+      }
+      return
+    }
     let body: unknown = payload
     if (files && files.length > 0) {
       const form = new FormData()
@@ -166,10 +206,19 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
       }
       body = form
     }
+    if (proposing) {
+      body = withReason(body, why)
+    }
     try {
       const result = isNew
-        ? await api.post<{ key: string; notice: string }>(`/api/projects/${projectId}/tickets`, body)
-        : await api.put<{ key: string; notice: string }>(`/api/tickets/${seg(editKey)}`, body)
+        ? await api.post<{ key: string; notice: string } | Proposed>(`/api/projects/${projectId}/tickets`, body)
+        : await api.put<{ key: string; notice: string } | Proposed>(`/api/tickets/${seg(editKey)}`, body)
+      if (isProposed(result)) {
+        flash.showNotice(SENT)
+        await client.invalidateQueries()
+        onClose()
+        return
+      }
       flash.showNotice(result.notice)
       await client.invalidateQueries()
       onClose(result.key)
@@ -192,7 +241,13 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
   async function remove() {
     setDeleting(true)
     try {
-      const result = await api.del<{ notice: string }>(`/api/tickets/${seg(editKey)}`, { confirm: 'yes' })
+      const result = await api.del<{ notice: string } | Proposed>(`/api/tickets/${seg(editKey)}`, { confirm: 'yes', reason: proposing ? why.trim() : '' })
+      if (isProposed(result)) {
+        flash.showNotice(SENT)
+        onClose()
+        await client.invalidateQueries()
+        return
+      }
       flash.showNotice(result.notice)
       onClose()
       // The ticket is gone: drop its query rather than refetch it.
@@ -207,7 +262,8 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
   return (
     <div className="modal-body">
       {error !== '' && <p className="error" role="alert">{error}</p>}
-      {!isNew && <p><button type="button" className="secondary" onClick={() => onReportBug(editKey)}>Report a bug in this ticket</button></p>}
+      {approving && proposal?.stale && <p className="banner" role="alert">This ticket changed after the proposal was made. The form shows the proposal; approving it replaces the current version.</p>}
+      {!isNew && !approving && <p><button type="button" className="secondary" onClick={() => onReportBug(editKey)}>Report a bug in this ticket</button></p>}
       <form className="edit editor-form" onSubmit={(e) => void submit(e)}>
         <div className="editor-grid">
           <label className="span-2" htmlFor="edit-summary">Title
@@ -363,24 +419,33 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
             ))}
           </fieldset>
         </details>
-        <label htmlFor="edit-files">Add files</label>
-        <input id="edit-files" type="file" multiple onChange={(e) => setFiles(e.target.files)} />
+        {approving ? (
+          proposal && proposal.files.length > 0 && <p className="hint">Files sent with the proposal: {proposal.files.map((f) => f.filename).join(', ')}. They are added to the ticket.</p>
+        ) : (
+          <>
+            <label htmlFor="edit-files">Add files</label>
+            <input id="edit-files" type="file" multiple onChange={(e) => setFiles(e.target.files)} />
+          </>
+        )}
         <p className="hint">
-          {isNew
-            ? 'The ticket goes to To do and runs once its dependencies are done. Everything here is what the agent reads.'
-            : 'Files already on the card can be removed there. Saving changes what the agent reads the next time this ticket runs. Importing the work items file again replaces a to-do or blocked work item.'}
+          {proposing
+            ? 'Nothing changes on the board until a project owner approves this.'
+            : isNew
+              ? 'The ticket goes to To do and runs once its dependencies are done. Everything here is what the agent reads.'
+              : 'Files already on the card can be removed there. Saving changes what the agent reads the next time this ticket runs. Importing the work items file again replaces a to-do or blocked work item.'}
         </p>
+        {proposing && <WhyField id="edit-why-proposal" value={why} onChange={setWhy} />}
         <div className="modal-actions">
           <button type="button" className="ghost" onClick={() => onClose()}>Cancel</button>
-          <button type="submit" disabled={saving}>{isNew ? 'Add ticket' : 'Save'}</button>
+          <button type="submit" disabled={saving}>{approving ? 'Approve' : proposing ? 'Propose' : isNew ? 'Add ticket' : 'Save'}</button>
         </div>
       </form>
-      {!isNew && (
+      {!isNew && !approving && (
         <form className="delete" onSubmit={(e) => { e.preventDefault(); void remove() }}>
           <label className="check">
             <input type="checkbox" required checked={confirmDelete} onChange={(e) => setConfirmDelete(e.target.checked)} /> Delete {editKey}
           </label>
-          <button type="submit" className="danger" disabled={deleting}>Delete ticket</button>
+          <button type="submit" className="danger" disabled={deleting}>{proposing ? 'Propose deleting it' : 'Delete ticket'}</button>
         </form>
       )}
     </div>

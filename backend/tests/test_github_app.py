@@ -27,7 +27,7 @@ from _github_fixtures import (  # noqa: F401
 )
 from ticket_runner.services.github_app import GitHubAppError, clean_github_repo
 
-OWNER_ONLY = "Only a project owner can change this. Proposals come in a later step."
+OWNER_ONLY = "Only a project owner can do this."
 
 
 # --- auth -------------------------------------------------------------------------------------------------

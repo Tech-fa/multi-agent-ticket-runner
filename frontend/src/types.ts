@@ -88,6 +88,9 @@ export interface Project {
   updated_at: string
   role: Role | null
   can_edit: boolean
+  can_propose: boolean
+  /** Owners (and the admin) in GET /api/projects: proposals waiting in the inbox. */
+  pending_proposals?: number | null
 }
 
 export interface ProjectList {
@@ -255,6 +258,8 @@ export interface Board {
   project: Project
   role: Role
   can_edit: boolean
+  can_propose: boolean
+  pending_proposals: number | null
   runner_error: string
   directory_missing: boolean
   checkout_problems: { field: string; label: string; problem: string; message: string }[]
@@ -329,6 +334,7 @@ export interface TicketDetail {
   editable: boolean
   role: Role
   can_edit: boolean
+  can_propose: boolean
   input: TicketInput | null
   details_open: boolean
   needed_by: { id: string; title: string }[]
@@ -424,6 +430,7 @@ export interface RequirementsPage {
   has_directory: boolean
   role: Role
   can_edit: boolean
+  can_propose: boolean
 }
 
 export interface MapItem {
@@ -481,4 +488,71 @@ export interface MapData {
   critical_days_label: string
   phase_titles: Record<string, string>
   phase_numbers: number[]
+}
+
+export type ProposalKind =
+  | 'ticket_create' | 'ticket_edit' | 'ticket_delete' | 'ticket_requeue'
+  | 'requirement_add' | 'requirement_edit' | 'requirement_delete'
+  | 'import' | 'draft_queue'
+
+export type ProposalStatus = 'pending' | 'approved' | 'rejected' | 'withdrawn'
+
+export interface UserBrief {
+  id: number
+  login: string
+  avatar_url: string
+}
+
+/** A member's change waiting for (or decided by) a project owner. */
+export interface Proposal {
+  id: number
+  project_id: number
+  project_name: string
+  kind: ProposalKind
+  kind_label: string
+  target_key: string
+  payload: Record<string, unknown>
+  files: { filename: string; size: number }[]
+  base_updated_at: string
+  proposer: UserBrief | null
+  via: 'web' | 'agent'
+  from_ticket: string
+  reason: string
+  status: ProposalStatus
+  decided_by: UserBrief | null
+  decided_at: string
+  decision_note: string
+  result: Record<string, unknown> | null
+  created_at: string
+  updated_at: string
+  stale: boolean
+  current: Record<string, unknown> | null
+  diff: { field: string; label: string; old: string; new: string }[]
+  fields: { field: string; label: string; value: string }[]
+  editable: boolean
+}
+
+export interface ProjectProposals {
+  project_id: number
+  role: Role
+  can_decide: boolean
+  pending: number | null
+  proposals: Proposal[]
+}
+
+/** What a member's write returns: 202 with the stored proposal. */
+export interface Proposed {
+  proposal: Proposal
+  notice: string
+}
+
+export interface HistoryEvent {
+  id: number
+  project_id: number
+  ticket_key: string
+  kind: string
+  label: string
+  detail: Record<string, unknown>
+  user: UserBrief | null
+  created_at: string
 }

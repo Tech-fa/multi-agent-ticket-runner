@@ -9,7 +9,7 @@ import { FlashMessages } from '../flash'
 import { useFlash } from '../flashContext'
 import type { Project, User } from '../types'
 
-type Section = 'board' | 'map' | 'requirements' | 'project' | 'new' | 'join' | 'profile' | 'admin' | 'device' | ''
+type Section = 'board' | 'map' | 'requirements' | 'proposals' | 'project' | 'new' | 'join' | 'profile' | 'my-proposals' | 'admin' | 'device' | ''
 
 interface ShellProps {
   projectId?: number
@@ -46,11 +46,13 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
     navigate('/login')
   }
 
+  const pending = project?.pending_proposals ?? 0
   const tabs: [Section, string, string][] = projectId > 0
     ? [
         ['board', 'Board', `/projects/${projectId}/board`],
         ['map', 'Map', `/projects/${projectId}/map`],
         ['requirements', 'Requirements', `/projects/${projectId}/requirements`],
+        ...(project?.can_edit ? [['proposals', 'Proposals', `/projects/${projectId}/proposals`] as [Section, string, string]] : []),
         ['project', 'Project', `/projects/${projectId}/settings`],
       ]
     : []
@@ -96,6 +98,7 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
             </div>
           )}
           <Link className="sidenav-link" to="/profile" aria-current={section === 'profile' ? 'page' : undefined}>Profile</Link>
+          <Link className="sidenav-link" to="/me/proposals" aria-current={section === 'my-proposals' ? 'page' : undefined}>My proposals</Link>
           {isAdmin && <Link className="sidenav-link" to="/admin" aria-current={section === 'admin' ? 'page' : undefined}>Admin</Link>}
           <button type="button" className="text" onClick={() => void signOut()}>Sign out</button>
         </div>
@@ -107,7 +110,10 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
             {tabs.length > 0 && (
               <nav className="tabs" aria-label="Project">
                 {tabs.map(([key, label, to]) => (
-                  <Link key={key} to={to} aria-current={section === key ? 'page' : undefined}>{label}</Link>
+                  <Link key={key} to={to} aria-current={section === key ? 'page' : undefined}>
+                    {label}
+                    {key === 'proposals' && pending > 0 && <span className="tab-badge" aria-label={pending + ' pending'}>{pending}</span>}
+                  </Link>
                 ))}
               </nav>
             )}

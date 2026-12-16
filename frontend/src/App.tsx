@@ -11,6 +11,7 @@ import { HomePage } from './pages/Home'
 import { JoinPage } from './pages/Join'
 import { LoginPage } from './pages/Login'
 import { ProfilePage } from './pages/Profile'
+import { MyProposalsPage, ProposalsPage } from './pages/Proposals'
 import { MapPage } from './pages/Map'
 import { RequirementsPage } from './pages/Requirements'
 import { SettingsPage } from './pages/Settings'
@@ -53,6 +54,7 @@ export default function App() {
             <Route path="/" element={<HomePage />} />
             <Route path="/join" element={<JoinPage />} />
             <Route path="/profile" element={<ProfilePage />} />
+            <Route path="/me/proposals" element={<MyProposalsPage />} />
             <Route path="/admin" element={<AdminPage />} />
             <Route path="/device" element={<DevicePage />} />
             <Route path="/projects/new" element={<SettingsPage />} />
@@ -61,6 +63,7 @@ export default function App() {
             <Route path="/projects/:id/settings" element={<SettingsPage />} />
             <Route path="/projects/:id/requirements" element={<RequirementsPage />} />
             <Route path="/projects/:id/map" element={<MapPage />} />
+            <Route path="/projects/:id/proposals" element={<ProposalsPage />} />
             <Route path="/tickets/:key/chat" element={<ChatPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

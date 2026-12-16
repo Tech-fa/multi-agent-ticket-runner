@@ -5,8 +5,10 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { api, messageOf, seg } from '../api'
 import { Shell } from '../components/Shell'
+import { WhyField } from '../components/WhyField'
 import { useTitle } from '../hooks'
 import { useFlash } from '../flashContext'
+import { SENT, withReason } from '../proposing'
 import type { Draft, RequirementRow, RequirementsPage as Data } from '../types'
 import { useRun } from '../useRun'
 
@@ -34,6 +36,7 @@ export function RequirementsPage() {
   })
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [note, setNote] = useState('')
+  const [draftWhy, setDraftWhy] = useState('')
   const { run, busy } = useRun()
   const { notice, error } = useFlash()
   useTitle('Requirements')
@@ -55,13 +58,19 @@ export function RequirementsPage() {
     return `/projects/${projectId}/requirements` + (qs === '' ? '' : '?' + qs)
   }
   const kindLabel = (k: string) => data?.kinds[k] ?? k
+  const proposing = data !== undefined && !data.can_edit && data.can_propose
+  const canWrite = data !== undefined && (data.can_edit || data.can_propose)
 
   async function queueDraft(event: FormEvent) {
     event.preventDefault()
-    const result = await run(() => api.post(`/api/projects/${projectId}/drafts`, { ids: Array.from(picked), note }))
+    const body = { ids: Array.from(picked), note }
+    const result = proposing
+      ? await run(() => api.post(`/api/projects/${projectId}/drafts`, withReason(body, draftWhy)), SENT)
+      : await run(() => api.post(`/api/projects/${projectId}/drafts`, body))
     if (result !== undefined) {
       setPicked(new Set())
       setNote('')
+      setDraftWhy('')
     }
   }
 
@@ -88,7 +97,7 @@ export function RequirementsPage() {
         {data && (
           <>
             <p className="lede">Every requirement of the project, the tickets that deliver it and the acceptance criteria that prove it. A requirement is done when every ticket that delivers it is done. Tick requirements and ask the agent to draft tickets for them; you accept or discard what it proposes.</p>
-            {data.can_edit && <AddRequirement key={data.total} projectId={projectId} data={data} open={data.total === 0} />}
+            {canWrite && <AddRequirement key={data.total} projectId={projectId} data={data} open={data.total === 0} propose={proposing} />}
             {data.drafts.length > 0 && (
               <section className="drafts" aria-labelledby="drafts-title">
                 <h2 id="drafts-title">Agent drafts</h2>
@@ -97,7 +106,7 @@ export function RequirementsPage() {
               </section>
             )}
             {data.total === 0 ? (
-              <p className="lede">{data.can_edit ? <>No requirements yet. Add one above, or import a work items file with a <code>requirements</code> list.</> : 'No requirements yet.'}</p>
+              <p className="lede">{canWrite ? <>No requirements yet. Add one above, or import a work items file with a <code>requirements</code> list.</> : 'No requirements yet.'}</p>
             ) : (
               <>
                 <nav className="req-filters" aria-label="Filter requirements">
@@ -117,14 +126,17 @@ export function RequirementsPage() {
                     ))}
                   </nav>
                 )}
-                {data.can_edit && <form id="draft-form" className="draft-form" onSubmit={(e) => void queueDraft(e)}>
+                {canWrite && <form id="draft-form" className="draft-form" onSubmit={(e) => void queueDraft(e)}>
                   <label>Note for the agent <span className="hint">optional: grouping, priorities, what to avoid</span>
                     <textarea rows={2} maxLength={4000} value={note} onChange={(e) => setNote(e.target.value)} />
                   </label>
+                  {proposing && <WhyField id="draft-why" value={draftWhy} onChange={setDraftWhy} />}
                   <button type="submit" disabled={busy || !data.has_directory || picked.size === 0} title={data.has_directory ? undefined : 'Set the project directory first'}>
-                    Draft tickets for the ticked requirements{picked.size > 0 ? ' (' + picked.size + ')' : ''}
+                    {proposing ? 'Propose a draft' : 'Draft tickets'} for the ticked requirements{picked.size > 0 ? ' (' + picked.size + ')' : ''}
                   </button>
-                  <span className="hint">The agent links them to existing tickets or drafts new ones. Nothing reaches the board until you accept.</span>
+                  <span className="hint">{proposing
+                    ? 'An owner approves queuing the draft. The agent then links the requirements to existing tickets or drafts new ones.'
+                    : 'The agent links them to existing tickets or drafts new ones. Nothing reaches the board until you accept.'}</span>
                 </form>}
                 <table className="req-table">
                   <thead>
@@ -146,7 +158,8 @@ export function RequirementsPage() {
                         data={data}
                         picked={picked.has(row.id)}
                         onPick={(on) => toggle(row.id, on)}
-                        canEdit={data.can_edit}
+                        canEdit={canWrite}
+                        propose={proposing}
                       />
                     ))}
                   </tbody>
@@ -160,22 +173,26 @@ export function RequirementsPage() {
   )
 }
 
-function AddRequirement({ projectId, data, open }: { projectId: number; data: Data; open: boolean }) {
+function AddRequirement({ projectId, data, open, propose }: { projectId: number; data: Data; open: boolean; propose: boolean }) {
   const [fields, setFields] = useState({ kind: 'functional', priority: '', area: '', id: '', text: '', source: '' })
+  const [why, setWhy] = useState('')
   const { run, busy } = useRun()
   const set = (name: keyof typeof fields) => (e: { target: { value: string } }) => setFields((f) => ({ ...f, [name]: e.target.value }))
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    const result = await run(() => api.post(`/api/projects/${projectId}/requirements`, fields))
+    const result = propose
+      ? await run(() => api.post(`/api/projects/${projectId}/requirements`, withReason(fields, why)), SENT)
+      : await run(() => api.post(`/api/projects/${projectId}/requirements`, fields))
     if (result !== undefined) {
       setFields((f) => ({ ...f, id: '', text: '', source: '' }))
+      setWhy('')
     }
   }
 
   return (
     <details className="req-add" open={open}>
-      <summary>Add a requirement</summary>
+      <summary>{propose ? 'Propose a requirement' : 'Add a requirement'}</summary>
       <form className="req-form" onSubmit={(e) => void submit(e)}>
         <label>Type
           <select required value={fields.kind} onChange={set('kind')}><Options choices={data.kinds} /></select>
@@ -195,7 +212,8 @@ function AddRequirement({ projectId, data, open }: { projectId: number; data: Da
         <label className="span-all">Source <span className="hint">optional: document, section, person</span>
           <input maxLength={200} value={fields.source} onChange={set('source')} />
         </label>
-        <div className="span-all"><button type="submit" disabled={busy}>Add requirement</button></div>
+        {propose && <div className="span-all"><WhyField id="req-add-why" value={why} onChange={setWhy} /></div>}
+        <div className="span-all"><button type="submit" disabled={busy}>{propose ? 'Propose' : 'Add requirement'}</button></div>
       </form>
     </details>
   )
@@ -208,12 +226,18 @@ interface LineProps {
   picked: boolean
   onPick: (on: boolean) => void
   canEdit: boolean
+  /** A member: the edit and the delete are proposed. */
+  propose: boolean
 }
 
-function RequirementLine({ projectId, row, data, picked, onPick, canEdit }: LineProps) {
+function RequirementLine({ projectId, row, data, picked, onPick, canEdit, propose }: LineProps) {
   const req = row.requirement
   const [fields, setFields] = useState({ kind: req.kind ?? '', priority: req.priority ?? '', text: req.text ?? '', source: req.source ?? '' })
+  const [why, setWhy] = useState('')
   const { run, busy } = useRun()
+  const path = `/api/projects/${projectId}/requirements/${seg(row.id)}`
+  const save = () => (propose ? run(() => api.put(path, withReason(fields, why)), SENT) : run(() => api.put(path, fields)))
+  const remove = () => (propose ? run(() => api.del(path, { reason: why.trim() }), SENT) : run(() => api.del(path)))
   const set = (name: keyof typeof fields) => (e: { target: { value: string } }) => setFields((f) => ({ ...f, [name]: e.target.value }))
   const board = `/projects/${projectId}/board`
   const kindChoices = fields.kind !== '' && !(fields.kind in data.kinds) ? { ...data.kinds, [fields.kind]: fields.kind } : data.kinds
@@ -235,17 +259,18 @@ function RequirementLine({ projectId, row, data, picked, onPick, canEdit }: Line
             <summary>Edit</summary>
             <form
               className="req-form"
-              onSubmit={(e) => { e.preventDefault(); void run(() => api.put(`/api/projects/${projectId}/requirements/${seg(row.id)}`, fields)) }}
+              onSubmit={(e) => { e.preventDefault(); void save() }}
             >
               <label>Type <select value={fields.kind} onChange={set('kind')}><Options choices={kindChoices} /></select></label>
               <label>Priority <select value={fields.priority} onChange={set('priority')}><Options choices={data.priorities} blank="None" /></select></label>
               <label className="span-all">Requirement <textarea rows={3} maxLength={2000} required value={fields.text} onChange={set('text')} /></label>
               <label className="span-all">Source <input maxLength={200} value={fields.source} onChange={set('source')} /></label>
-              <div className="span-all"><button type="submit" disabled={busy}>Save</button></div>
+              {propose && <div className="span-all"><WhyField id={'req-why-' + row.id} value={why} onChange={setWhy} /></div>}
+              <div className="span-all"><button type="submit" disabled={busy}>{propose ? 'Propose' : 'Save'}</button></div>
             </form>
             {row.can_delete && (
-              <form className="req-delete" onSubmit={(e) => { e.preventDefault(); void run(() => api.del(`/api/projects/${projectId}/requirements/${seg(row.id)}`)) }}>
-                <button type="submit" className="danger" disabled={busy}>Delete {row.id}</button>
+              <form className="req-delete" onSubmit={(e) => { e.preventDefault(); void remove() }}>
+                <button type="submit" className="danger" disabled={busy}>{propose ? 'Propose deleting ' + row.id : 'Delete ' + row.id}</button>
               </form>
             )}
           </details>

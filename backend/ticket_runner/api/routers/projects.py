@@ -51,6 +51,7 @@ def project_out(project: dict, role: str | None = None) -> dict:
         "updated_at": str(project.get("updated_at") or ""),
         "role": role,
         "can_edit": role in ("owner", "admin"),
+        "can_propose": role == "member",
     }
 
 
@@ -113,6 +114,14 @@ def checkouts(project: dict) -> list[dict]:
     return out
 
 
+def _with_pending(db: sqlite3.Connection, out: dict) -> dict:
+    """The owner's badge: how many proposals wait in the project's inbox (None for a member)."""
+    from ...services.proposals import pending_count
+
+    out["pending_proposals"] = pending_count(db, out["id"]) if out["can_edit"] else None
+    return out
+
+
 @router.get("")
 def projects_list(request: Request, db: sqlite3.Connection = Db):
     from ..deps import visible_projects
@@ -120,7 +129,7 @@ def projects_list(request: Request, db: sqlite3.Connection = Db):
     user = user_of(request)
     current = current_project(db, request.session, 0, user)
     return ok({
-        "projects": [project_out(p, project_role(db, user, int(p["id"]))) for p in visible_projects(db, user)],
+        "projects": [_with_pending(db, project_out(p, project_role(db, user, int(p["id"])))) for p in visible_projects(db, user)],
         "current_id": int(current["id"]) if current else None,
     })
 

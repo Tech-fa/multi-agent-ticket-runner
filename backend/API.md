@@ -19,8 +19,8 @@ under `/api/` is JSON. OpenAPI: `/api/docs`.
   - 400: validation, with the service message, e.g. "Tick the box to delete the ticket.".
   - 401: signed out ("Sign in first."), a wrong login ("Invalid login."), or a bad API token.
   - 403: a bad or missing CSRF token ("The form expired. Try again."); an admin-only route ("Only the admin
-    can do this."); a member who tries a write ("Only a project owner can change this. Proposals come in a
-    later step.").
+    can do this."); a member who tries an owner-only write ("Only a project owner can do this.").
+  - 409: approving a stale proposal without `force` (see Proposals).
   - 404: missing, or a project (or its tickets and files) that the user is not in.
   - 429: too many device logins from one address.
   - 500: a runtime failure, with its message (e.g. "The runner did not start.").
@@ -38,21 +38,23 @@ under `/api/` is JSON. OpenAPI: `/api/docs`.
   requests and sets roles.
 - **owner** of a project: an approved member with role owner. The creator of a project is its first owner.
   Changes the project and its tickets, requirements, drafts, imports, documents and style page.
-- **member** of a project: an approved member. Reads the board, map, requirements, chat and files. Every write
-  gets 403. (Proposals come in a later step.)
+- **member** of a project: an approved member. Reads the board, map, requirements, chat and files. A ticket or
+  requirement change (create, edit, delete, answer a blocked ticket, requirement add/edit/delete, import, queue
+  a draft) becomes a **proposal** for the owners: same URL, 202 `{proposal, notice: "Sent to the project owners
+  for approval."}`, and nothing on the board changes. Every other write gets 403.
 - Anyone else gets **404** for the project, its tickets and its files, as if they did not exist.
 - A signed-in user with no project sees only `/api/projects/directory` (names) and can ask to join one
   project at a time.
 
-Project-scoped responses carry the caller's `role` (`admin`|`owner`|`member`) and `can_edit` (owner or admin):
-on `Project`, on the board, on `GET /api/tickets/{key}` and on the requirements page.
+Project-scoped responses carry the caller's `role` (`admin`|`owner`|`member`), `can_edit` (owner or admin) and
+`can_propose` (member): on `Project`, on the board, on `GET /api/tickets/{key}` and on the requirements page.
 
 | Who | Routes |
 |---|---|
 | anyone | `GET /api/session`, `POST /api/session/login\|logout`, `GET /api/auth/github/*`, `POST /api/device/start\|token`, `POST /api/github/webhook` (HMAC) |
 | signed in | `GET /api/projects` (only visible ones), `GET /api/projects/directory`, `POST /api/projects/{id}/join\|leave`, `/api/tokens*`, `GET /api/device`, `POST /api/device/approve` |
-| member+ | `GET` board, ticket-form, ticket, chat, map, requirements, project detail, style, style-page, members, file download, github, skills |
-| owner+ | `PUT /api/projects/{id}` and parallel/auto-approve/cypress-directory, start/stop, documents, style writes, `POST github/refresh`, `GET export`, ticket create/edit/delete/move/requeue/stop, file upload/delete, import, requirement writes, drafts queue/accept/discard/retry |
+| member+ | `GET` board, ticket-form, ticket, ticket history, chat, map, requirements, project detail, style, style-page, members, file download, github, skills, proposals (members: their own); propose ticket create/edit/delete/requeue, requirement writes, import, drafts queue; withdraw their own proposal; `GET /api/me/proposals` |
+| owner+ | `PUT /api/projects/{id}` and parallel/auto-approve/cypress-directory, start/stop, documents, style writes, `POST github/refresh`, `GET export`, ticket create/edit/delete/move/requeue/stop directly, file upload/delete, import, requirement writes, drafts queue/accept/discard/retry, approve/reject proposals |
 | admin | `POST /api/projects`, `DELETE /api/projects/{id}`, `/api/admin/requests*`, `PUT\|DELETE /api/projects/{id}/members/{user_id}` |
 
 ## Session and sign-in
@@ -109,7 +111,8 @@ The device code is stored hashed.
 
 `Project` = `{id, name, directory, base_branch, checkout_skill, key_prefix, cypress_directory, auto_approve: bool,
 parallel: int, github_repo: "owner/name"|"", installed: bool, review_threshold: int, runner: "on"|"stopping"|"off",
-hue: 0-7, initials, created_at, updated_at, role, can_edit}`
+hue: 0-7, initials, created_at, updated_at, role, can_edit, can_propose}`. In `GET /api/projects` each project also
+has `pending_proposals` (a count for owners and the admin, null for a member).
 
 | Method | Path | Body | Response |
 |---|---|---|---|
@@ -227,7 +230,7 @@ when a project is on but no worker is running.
 It returns:
 
 ```
-{project: Project, role, can_edit, runner_error: "", directory_missing: bool,
+{project: Project, role, can_edit, can_propose, pending_proposals: int|null (owners), runner_error: "", directory_missing: bool,
  checkout_problems: [{field, label, problem, message}],
  epic_filter: "" | "E01",              // unknown epics are ignored
  epics: [{id, name, description, hue, done, total}],
@@ -265,13 +268,22 @@ dod, requirements, criteria: [{id, criterion, verification, threshold, covers}],
 | GET | `/api/projects/{id}/board?epic=` | | see above |
 | GET | `/api/projects/{id}/ticket-form?epic=&bug_of=KEY` | | `{input: TicketInput, details_open, options}`. `bug_of` pre-fills "Report a bug" |
 | POST | `/api/projects/{id}/tickets` | `TicketInput` (JSON), or multipart with field `data` = TicketInput JSON plus `files` | 201 `{key, notice}`. If the files fail, you get 400 `{error, key}` and the ticket stays |
-| GET | `/api/tickets/{key}` | | `{ticket: Card, editable, role, can_edit, input: TicketInput\|null, details_open, needed_by: [{id, title}], options\|null}`. `input` is null while the ticket is in progress |
+| GET | `/api/tickets/{key}` | | `{ticket: Card, editable, role, can_edit, can_propose, input: TicketInput\|null, details_open, needed_by: [{id, title}], options\|null}`. `input` is null while the ticket is in progress |
 | PUT | `/api/tickets/{key}` | `TicketInput` (JSON or multipart like create) | `{key, notice}` |
 | DELETE | `/api/tickets/{key}?confirm=yes` | | `{notice, affected: [keys that lost the dependency]}` |
 | POST | `/api/tickets/{key}/move` | `{direction: "up"\|"down"\|"place", position?: 1-based}` | `{key}` |
 | POST | `/api/tickets/{key}/requeue` | `{answer?}` (need_help only) | `{key}` |
 | POST | `/api/tickets/{key}/stop` | | `{key}`. Stops the agent and returns the ticket to to-do. 400 when it is not running |
+| GET | `/api/tickets/{key}/history` | | `{key, events: Event[]}`, oldest first. Members+ |
 | GET | `/api/tickets/{key}/chat` | | `{ticket: {key, summary, status, project_id}, entries: [{role: agent\|you\|tool\|note, text}]}` |
+
+For a member, create, edit, delete and requeue return 202 `{proposal, notice}` instead (see Proposals).
+
+`Event` = `{id, project_id, ticket_key, kind, label, detail: object, user: {id, login, avatar_url}|null, created_at}`.
+Kinds: `proposal_created|proposal_approved|proposal_rejected|proposal_withdrawn`, and the changes themselves,
+made by an owner directly or by an approved proposal (`detail.proposal` then names it): `ticket_created`,
+`ticket_edited`, `ticket_deleted`, `ticket_requeued`, `requirement_added|edited|deleted`, `import`, `draft_queued`.
+Events with no ticket (requirements, imports, drafts) have `ticket_key: ""`.
 
 `options` = `{epics: [{id, name, description}], dependency_groups: [{group, label, tickets: [{key, summary,
 status}]}], missing_dependencies: [], priorities: [], requirements: {id: text}, max_minutes_default}`
@@ -291,6 +303,9 @@ status}]}], missing_dependencies: [], priorities: [], requirements: {id: text}, 
 | POST | `/api/projects/{id}/import?check=1` | multipart, `work_items` = the JSON file (≤ 4 MB) | `{checked: true, work_items, epics, notice: "OK: ... Nothing imported."}` |
 | POST | `/api/projects/{id}/import` | same | `{checked: false, result: {created, updated, unchanged, skipped, missing, epics}, notice}` |
 
+For a member, a real import (not `check=1`) returns 202 `{proposal, notice}`; the form may carry `reason` and
+`from_ticket` fields.
+
 `created`, `updated`, `unchanged` and `missing` are lists of keys. `skipped` is an object `{key: status}` (the item was left alone because the ticket is in that status).
 
 ## Requirements and drafts (requirements.php)
@@ -306,6 +321,9 @@ status}]}], missing_dependencies: [], priorities: [], requirements: {id: text}, 
 | POST | `/api/projects/{id}/drafts/{draft}/discard` | | `{id, notice}` |
 | POST | `/api/projects/{id}/drafts/{draft}/retry` | | `{id, notice}` |
 
+For a member, requirement add/edit/delete and draft queue return 202 `{proposal, notice}`. Draft
+accept/discard/retry stay owner-only.
+
 The GET response:
 
 ```
@@ -317,8 +335,57 @@ The GET response:
          tickets: [{key, status, criteria: []}], state, state_label, unproved, can_delete}],
  drafts: [{id, status, status_label, requirement_ids, note, error, created_at, created_keys,
            plan|null, can_accept, can_retry, can_discard}],
- runner_on, stopped_with_open_drafts, has_directory, role, can_edit}
+ runner_on, stopped_with_open_drafts, has_directory, role, can_edit, can_propose}
 ```
+
+## Proposals
+
+A member's change, or their agent's (bearer token), is stored as a proposal (`change_requests`) for an owner to
+approve. Every write body above may carry `reason` (≤ 2000 characters) and `from_ticket` (a ticket key of the same
+project the agent was working on). For `DELETE`, pass them as query parameters.
+
+- **Checked twice.** On submit the change is run with the direct path's own code inside a transaction that is then
+  rolled back, so an invalid proposal gets the same 400 message as an owner would. Approval runs the change again,
+  for real, in one transaction with the decision: everything applies or nothing does.
+- **Kinds:** `ticket_create`, `ticket_edit`, `ticket_delete`, `ticket_requeue`, `requirement_add`,
+  `requirement_edit`, `requirement_delete`, `import`, `draft_queue`.
+- **Payloads:** `TicketInput` for ticket create/edit; `{answer}` for requeue; `{kind, priority, area?, id?, text,
+  source}` for requirements; `{ids, note}` for drafts; the work items document for import (shown as
+  `{summary: {project, work_items, epics, requirements}}`); `{}` for deletes.
+- **In progress.** Proposing an edit, delete or requeue of an in-progress ticket is refused, and so is approving
+  one while the ticket is in progress (400 "A ticket that is in progress cannot be changed by a proposal. …").
+- **Stale.** An edit, delete or requeue records its target's `updated_at` (tickets) or a hash of the stored
+  requirement. When the target changed (or is gone), the proposal is `stale`; approving it then gives 409
+  `{error, stale: true, current}` unless the body has `force: true`.
+- **Files.** A member's ticket create or edit may carry files (multipart, like the direct path, same limits:
+  8 MB each, 10 per ticket). They wait in `DATA_DIR/proposals/<id>/`, move into the ticket's attachments on
+  approval, and are deleted on reject or withdraw.
+
+`Proposal`:
+
+```
+{id, project_id, project_name, kind, kind_label, target_key ("" for creates, import, drafts), payload,
+ files: [{filename, size}], base_updated_at,
+ proposer: {id, login, avatar_url}, via: "web"|"agent", from_ticket, reason,
+ status: "pending"|"approved"|"rejected"|"withdrawn",
+ decided_by: {id, login, avatar_url}|null, decided_at, decision_note,
+ result: object|null,        // e.g. {key: "A-7", files: 2, edited: true}, {id: "FR-03"}, {draft_id}, {import: {...}}
+ created_at, updated_at,
+ stale: bool,                 // pending only
+ current: object|null,        // pending edits/deletes/requeues: the target now ({key, status, updated_at, help_note, input} or the requirement)
+ diff: [{field, label, old, new}],   // pending edits: fields that differ between the target now and the proposal
+ fields: [{field, label, value}],    // creates, requeue and drafts: the filled-in fields
+ editable: bool}              // pending, and an owner can edit then approve it
+```
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/api/projects/{id}/proposals?status=` | | `{project_id, role, can_decide, pending: int\|null, proposals: Proposal[]}`, newest first. Owners see all, members only their own |
+| GET | `/api/me/proposals?status=` | | `{proposals: Proposal[]}`: the caller's own, across projects |
+| GET | `/api/proposals/{id}` | | `{proposal, can_decide}`. The proposer, or an owner of its project; anyone else 404 |
+| POST | `/api/proposals/{id}/approve` | `{payload?, note?, force?}` | `{proposal, notice}`. Owner+ (a member 403). `payload` replaces the proposal's (edit then approve) and is checked the same way. 400 with the service message when it no longer applies; 409 when stale |
+| POST | `/api/proposals/{id}/reject` | `{note?}` | `{proposal, notice}`. Owner+ |
+| POST | `/api/proposals/{id}/withdraw` | | `{proposal, notice}`. The proposer only (others 403), while pending |
 
 ## Map (map.php)
 
