@@ -8,7 +8,7 @@ from fastapi import APIRouter, Request
 from starlette.datastructures import UploadFile
 
 from ... import php
-from ..deps import SIGNED_IN, ApiError, Db, confirmed, ok, project_or_404
+from ..deps import SIGNED_IN, ApiError, Db, confirmed, ok, require_project_owner
 
 router = APIRouter(prefix="/api/projects", tags=["imports"], dependencies=SIGNED_IN)
 
@@ -20,7 +20,7 @@ async def import_items(project_id: int, request: Request, check: str = "", db: s
     """multipart/form-data with the file in "work_items". check=1 (query or form field) only validates."""
     from ...services.workitems import import_summary, import_work_items, parse_work_items_json
 
-    project_or_404(db, project_id, request.session)
+    require_project_owner(db, request, project_id, remember=True)
     upload = None
     check_only = confirmed(check)
     if request.headers.get("content-type", "").startswith("multipart/form-data"):

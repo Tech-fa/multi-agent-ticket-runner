@@ -17,11 +17,11 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..config import boot
 from .deps import ApiError, frontend_dist, ok
-from .routers import files, imports, map as map_router, projects, requirements, session, style, tickets
+from .routers import auth, files, imports, map as map_router, members, projects, requirements, session, style, tickets, tokens
 from .session import SessionMiddleware, secret_key
 
-# web_start()'s CSP, plus data: images and no plugins. The SPA has no inline script or style.
-SPA_CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; form-action 'self'; base-uri 'none'; "
+# web_start()'s CSP, plus data: images, GitHub avatars and no plugins. The SPA has no inline script or style.
+SPA_CSP = ("default-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; style-src 'self'; form-action 'self'; base-uri 'none'; "
            "object-src 'none'; frame-ancestors 'none'")
 
 
@@ -91,8 +91,10 @@ def create_app() -> FastAPI:
         # RuntimeException: the runner did not start, a file could not be stored, ...
         return _error(500, str(exc) or "That did not work. Nothing was changed.")
 
-    for module in (session, projects, style, tickets, files, imports, requirements, map_router):
+    # members first: its /api/projects/directory must win over /api/projects/{project_id}.
+    for module in (session, auth, members, tokens, projects, style, tickets, files, imports, requirements, map_router):
         app.include_router(module.router)
+    app.include_router(tokens.device_router)
 
     @app.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
     async def api_not_found(rest: str):

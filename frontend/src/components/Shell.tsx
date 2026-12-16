@@ -4,12 +4,12 @@ import { useEffect, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
 import { logout } from '../api'
-import { useProjects } from '../hooks'
+import { useProjects, useSession } from '../hooks'
 import { FlashMessages } from '../flash'
 import { useFlash } from '../flashContext'
-import type { Project } from '../types'
+import type { Project, User } from '../types'
 
-type Section = 'board' | 'map' | 'requirements' | 'project' | 'new' | ''
+type Section = 'board' | 'map' | 'requirements' | 'project' | 'new' | 'join' | 'profile' | 'admin' | 'device' | ''
 
 interface ShellProps {
   projectId?: number
@@ -22,6 +22,9 @@ interface ShellProps {
 
 export function Shell({ projectId = 0, section, actions, children, ownFlash = false }: ShellProps) {
   const projects = useProjects()
+  const session = useSession()
+  const user = session.data?.user ?? null
+  const isAdmin = user?.role === 'admin'
   const list = projects.data?.projects ?? []
   const project: Project | undefined = list.find((p) => p.id === projectId)
   const navigate = useNavigate()
@@ -58,7 +61,7 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
         <Link className="sidenav-brand" to="/">Ticket runner</Link>
         <p className="sidenav-kicker" id="projects-label">Projects</p>
         <nav className="sidenav-scroll" aria-labelledby="projects-label">
-          {projects.isSuccess && list.length === 0 && <p className="sidenav-empty">No projects yet</p>}
+          {projects.isSuccess && list.length === 0 && <p className="sidenav-empty">{isAdmin || !user ? 'No projects yet' : 'No project yet'}</p>}
           {list.map((item) => (
             <Link
               key={item.id}
@@ -73,13 +76,28 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
               {item.runner === 'stopping' && <span className="project-run project-run-stopping" title="Stopping"></span>}
             </Link>
           ))}
-          <Link className="project-item" to="/projects/new" aria-current={section === 'new' ? 'page' : undefined}>
-            <span className="project-mark project-mark-add" aria-hidden="true">+</span>
-            <span className="project-label">Create project</span>
-          </Link>
+          {isAdmin ? (
+            <Link className="project-item" to="/projects/new" aria-current={section === 'new' ? 'page' : undefined}>
+              <span className="project-mark project-mark-add" aria-hidden="true">+</span>
+              <span className="project-label">Create project</span>
+            </Link>
+          ) : user && (
+            <Link className="project-item" to="/join" aria-current={section === 'join' ? 'page' : undefined}>
+              <span className="project-mark project-mark-add" aria-hidden="true">+</span>
+              <span className="project-label">{list.length === 0 ? 'Join a project' : 'Your project'}</span>
+            </Link>
+          )}
         </nav>
         <div className="sidenav-foot">
-          <button type="button" className="text" onClick={() => void signOut()}>Log out</button>
+          {user && (
+            <div className="sidenav-user" title={user.name !== '' ? user.name : user.login}>
+              <Avatar user={user} />
+              <span className="who">{user.login}</span>
+            </div>
+          )}
+          <Link className="sidenav-link" to="/profile" aria-current={section === 'profile' ? 'page' : undefined}>Profile</Link>
+          {isAdmin && <Link className="sidenav-link" to="/admin" aria-current={section === 'admin' ? 'page' : undefined}>Admin</Link>}
+          <button type="button" className="text" onClick={() => void signOut()}>Sign out</button>
         </div>
       </aside>
       <div className="workspace">
@@ -103,4 +121,12 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
       </div>
     </div>
   )
+}
+
+/** The GitHub avatar, or the first letter when there is none (the break-glass login). */
+export function Avatar({ user }: { user: Pick<User, 'login' | 'avatar_url'> }) {
+  if (user.avatar_url.startsWith('https://avatars.githubusercontent.com/')) {
+    return <img className="avatar" src={user.avatar_url} alt="" width={24} height={24} />
+  }
+  return <span className="avatar avatar-fallback" aria-hidden="true">{user.login.slice(0, 1).toUpperCase()}</span>
 }

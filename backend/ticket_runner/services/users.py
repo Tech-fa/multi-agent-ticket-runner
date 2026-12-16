@@ -1,0 +1,191 @@
+"""People: GitHub sign-in (identity only) and the break-glass password login.
+
+A user is a row in `users`. GitHub users are matched by their numeric GitHub id, so a renamed account keeps
+its row. The break-glass login is a local admin with no GitHub id. Admins are the GitHub logins in
+ADMIN_GITHUB_LOGINS, checked again at every sign-in.
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx
+
+from ..config import now_iso
+from ..db import fetch_one, transaction
+
+GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
+GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
+GITHUB_USER_URL = "https://api.github.com/user"
+GITHUB_SCOPE = "read:user"
+LOCAL_SUFFIX = "~local"
+
+
+# --- configuration -----------------------------------------------------------------------------------
+
+def github_client_id() -> str:
+    return os.environ.get("GITHUB_CLIENT_ID", "").strip()
+
+
+def github_client_secret() -> str:
+    return os.environ.get("GITHUB_CLIENT_SECRET", "").strip()
+
+
+def github_enabled() -> bool:
+    return github_client_id() != "" and github_client_secret() != ""
+
+
+def password_login() -> tuple[str, str] | None:
+    """(APP_USERNAME, APP_PASSWORD) when both are set; else the break-glass login is off."""
+    username = os.environ.get("APP_USERNAME", "")
+    password = os.environ.get("APP_PASSWORD", "")
+    if username == "" or password == "":
+        return None
+    return username, password
+
+
+def admin_logins() -> set[str]:
+    return {p.strip().lower() for p in os.environ.get("ADMIN_GITHUB_LOGINS", "").split(",") if p.strip() != ""}
+
+
+def public_url() -> str:
+    """PUBLIC_URL without a trailing slash, or "" when it is not set."""
+    return os.environ.get("PUBLIC_URL", "").strip().rstrip("/")
+
+
+# --- rows --------------------------------------------------------------------------------------------
+
+def user_by_id(db: sqlite3.Connection, user_id: int) -> dict | None:
+    return fetch_one(db, "SELECT * FROM users WHERE id = :id", {"id": user_id})
+
+
+def user_out(user: dict) -> dict:
+    return {
+        "id": int(user["id"]),
+        "login": str(user["login"]),
+        "name": str(user.get("name") or ""),
+        "avatar_url": str(user.get("avatar_url") or ""),
+        "role": "admin" if user.get("role") == "admin" else "user",
+    }
+
+
+def is_admin(user: dict | None) -> bool:
+    return user is not None and user.get("role") == "admin"
+
+
+def _free_login(db: sqlite3.Connection, login: str, keep_id: int | None) -> None:
+    """A login is unique. When another row holds it (a GitHub account that was renamed, or the local
+    break-glass user), that row is renamed so the new owner of the name gets it."""
+    other = fetch_one(db, "SELECT id, github_id, login FROM users WHERE login = :login", {"login": login})
+    if other is None or (keep_id is not None and int(other["id"]) == keep_id):
+        return
+    suffix = LOCAL_SUFFIX if other["github_id"] is None else "~" + str(other["github_id"])
+    db.execute("UPDATE users SET login = :new WHERE id = :id", {"new": str(other["login"]) + suffix, "id": int(other["id"])})
+
+
+def upsert_github_user(db: sqlite3.Connection, identity: dict[str, Any]) -> dict:
+    """Create or update the user for a GitHub identity ({id, login, name, avatar_url}). Sets the role from
+    ADMIN_GITHUB_LOGINS and the last login time."""
+    try:
+        github_id = int(identity.get("id") or 0)
+    except (TypeError, ValueError):
+        github_id = 0
+    login = str(identity.get("login") or "").strip()
+    if github_id <= 0 or login == "":
+        raise ValueError("GitHub did not say who you are.")
+    name = str(identity.get("name") or "").strip()
+    avatar = str(identity.get("avatar_url") or "").strip()
+    role = "admin" if login.lower() in admin_logins() else "user"
+    now = now_iso()
+    with transaction(db):
+        existing = fetch_one(db, "SELECT id FROM users WHERE github_id = :gid", {"gid": github_id})
+        _free_login(db, login, int(existing["id"]) if existing else None)
+        if existing:
+            db.execute(
+                """UPDATE users SET login = :login, name = :name, avatar_url = :avatar, role = :role, last_login_at = :now
+                   WHERE id = :id""",
+                {"login": login, "name": name, "avatar": avatar, "role": role, "now": now, "id": int(existing["id"])},
+            )
+            user_id = int(existing["id"])
+        else:
+            cur = db.execute(
+                """INSERT INTO users (github_id, login, name, avatar_url, role, created_at, last_login_at)
+                   VALUES (:gid, :login, :name, :avatar, :role, :now, :now)""",
+                {"gid": github_id, "login": login, "name": name, "avatar": avatar, "role": role, "now": now},
+            )
+            user_id = int(cur.lastrowid or 0)
+    found = user_by_id(db, user_id)
+    assert found is not None
+    return found
+
+
+def local_admin_user(db: sqlite3.Connection, username: str) -> dict:
+    """The break-glass admin (no GitHub id) for APP_USERNAME, created on first use."""
+    now = now_iso()
+    with transaction(db):
+        row = fetch_one(
+            db,
+            "SELECT id FROM users WHERE github_id IS NULL AND login IN (:a, :b) ORDER BY id LIMIT 1",
+            {"a": username, "b": username + LOCAL_SUFFIX},
+        )
+        if row:
+            user_id = int(row["id"])
+            db.execute("UPDATE users SET role = 'admin', last_login_at = :now WHERE id = :id", {"now": now, "id": user_id})
+        else:
+            taken = fetch_one(db, "SELECT id FROM users WHERE login = :login", {"login": username})
+            login = username + LOCAL_SUFFIX if taken else username
+            cur = db.execute(
+                """INSERT INTO users (github_id, login, name, avatar_url, role, created_at, last_login_at)
+                   VALUES (NULL, :login, :name, '', 'admin', :now, :now)""",
+                {"login": login, "name": username, "now": now},
+            )
+            user_id = int(cur.lastrowid or 0)
+    found = user_by_id(db, user_id)
+    assert found is not None
+    return found
+
+
+# --- GitHub OAuth (web flow) ---------------------------------------------------------------------------
+
+def github_authorize_url(state: str, redirect_uri: str) -> str:
+    return GITHUB_AUTHORIZE_URL + "?" + urlencode({
+        "client_id": github_client_id(),
+        "redirect_uri": redirect_uri,
+        "scope": GITHUB_SCOPE,
+        "state": state,
+    })
+
+
+def github_identity(code: str, redirect_uri: str, transport: httpx.BaseTransport | None = None) -> dict:
+    """Exchange the OAuth code for a token, then read /user with it. The token is used once and dropped:
+    the server keeps no GitHub credential. Tests pass an httpx.MockTransport (or monkeypatch this)."""
+    with httpx.Client(transport=transport, timeout=15.0) as client:
+        try:
+            res = client.post(GITHUB_TOKEN_URL, headers={"Accept": "application/json"}, data={
+                "client_id": github_client_id(),
+                "client_secret": github_client_secret(),
+                "code": code,
+                "redirect_uri": redirect_uri,
+            })
+            data = res.json() if res.status_code == 200 else {}
+        except (httpx.HTTPError, ValueError):
+            raise RuntimeError("GitHub could not be reached. Try again.") from None
+        token = data.get("access_token") if isinstance(data, dict) else None
+        if not isinstance(token, str) or token == "":
+            raise ValueError("GitHub refused the sign-in. Try again.")
+        try:
+            res = client.get(GITHUB_USER_URL, headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": "Bearer " + token,
+                "X-GitHub-Api-Version": "2022-11-28",
+            })
+            user = res.json() if res.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            raise RuntimeError("GitHub could not be reached. Try again.") from None
+    if not isinstance(user, dict):
+        raise ValueError("GitHub did not say who you are.")
+    return {"id": user.get("id"), "login": user.get("login"), "name": user.get("name"), "avatar_url": user.get("avatar_url")}
+

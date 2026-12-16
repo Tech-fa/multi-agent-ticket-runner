@@ -71,8 +71,11 @@ export function BoardPage() {
   }
 
   const actions = project ? (
-    <RunnerControls project={project} onImport={() => setImportOpen(true)} onAdd={() => setQuery({ new: '1' })} />
+    data?.can_edit
+      ? <RunnerControls project={project} onImport={() => setImportOpen(true)} onAdd={() => setQuery({ new: '1' })} />
+      : <div className="runner"><p title="You are a member. The project's owners start and stop it and change its tickets.">{project.runner === 'on' ? 'Running' : project.runner === 'stopping' ? 'Stopping' : 'Stopped'}</p></div>
   ) : undefined
+  const canEdit = data?.can_edit ?? false
 
   return (
     <Shell projectId={projectId} section="board" actions={actions}>
@@ -115,7 +118,7 @@ export function BoardPage() {
               ))}
             </nav>
           )}
-          {data.total === 0 && <p className="lede">No tickets yet. Use the plus button to add one, or import a work items file.</p>}
+          {data.total === 0 && <p className="lede">{canEdit ? 'No tickets yet. Use the plus button to add one, or import a work items file.' : 'No tickets yet.'}</p>}
           <div className={data.epic_filter !== '' ? 'board has-epic' : 'board'}>
             {data.columns.map((col) => (
               <section key={col.status} className={'column column-' + col.status} aria-label={col.label}>
@@ -138,6 +141,7 @@ export function BoardPage() {
                     glossary={data.glossary}
                     onEdit={(key) => setQuery({ edit: key })}
                     onStop={setStopKey}
+                    canEdit={canEdit}
                   />
                 ))}
               </section>
@@ -145,7 +149,7 @@ export function BoardPage() {
           </div>
         </>
       )}
-      {(editKey !== '' || isNew) && projectId > 0 && (
+      {canEdit && (editKey !== '' || isNew) && projectId > 0 && (
         <TicketDialog
           key={editKey + '|' + (isNew ? 'new' : '') + '|' + bugOf}
           projectId={projectId}
@@ -156,7 +160,7 @@ export function BoardPage() {
           onReportBug={(key) => setQuery({ new: '1', bug_of: key })}
         />
       )}
-      {importOpen && <ImportDialog projectId={projectId} onClose={() => setImportOpen(false)} />}
+      {canEdit && importOpen && <ImportDialog projectId={projectId} onClose={() => setImportOpen(false)} />}
       {stopKey !== '' && <StopDialog ticketKey={stopKey} onClose={() => setStopKey('')} />}
     </Shell>
   )

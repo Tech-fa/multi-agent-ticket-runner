@@ -3,11 +3,69 @@
 export type Status = 'todo' | 'in_progress' | 'in_review' | 'need_help' | 'done'
 export type RunnerState = 'on' | 'stopping' | 'off'
 
+export type Role = 'admin' | 'owner' | 'member'
+
+export interface User {
+  id: number
+  login: string
+  name: string
+  avatar_url: string
+  role: 'admin' | 'user'
+}
+
+export interface Membership {
+  id: number
+  project_id: number
+  project_name: string
+  role: 'owner' | 'member'
+  status: 'pending' | 'approved' | 'rejected'
+  note: string
+  decision_note: string
+  requested_at: string
+  decided_at: string
+}
+
 export interface Session {
   signed_in: boolean
   csrf: string
   configured: boolean
-  username?: string
+  github_enabled: boolean
+  password_enabled: boolean
+  user: User | null
+  memberships: Membership[]
+}
+
+export interface UserSummary {
+  id: number
+  login: string
+  name: string
+  avatar_url: string
+}
+
+export interface JoinRequest extends Membership {
+  user: UserSummary
+}
+
+export interface Member {
+  user: UserSummary
+  role: 'owner' | 'member'
+  since: string
+}
+
+export interface ApiToken {
+  id: number
+  machine: string
+  prefix: string
+  created_at: string
+  last_used_at: string
+  revoked_at: string
+}
+
+export interface DeviceInfo {
+  user_code: string
+  machine: string
+  expires_at: string
+  approved: boolean
 }
 
 export interface Project {
@@ -25,6 +83,8 @@ export interface Project {
   initials: string
   created_at: string
   updated_at: string
+  role: Role | null
+  can_edit: boolean
 }
 
 export interface ProjectList {
@@ -155,6 +215,8 @@ export interface Column {
 
 export interface Board {
   project: Project
+  role: Role
+  can_edit: boolean
   runner_error: string
   directory_missing: boolean
   checkout_problems: { field: string; label: string; problem: string; message: string }[]
@@ -227,6 +289,8 @@ export interface NewTicketForm {
 export interface TicketDetail {
   ticket: Card
   editable: boolean
+  role: Role
+  can_edit: boolean
   input: TicketInput | null
   details_open: boolean
   needed_by: { id: string; title: string }[]
@@ -320,6 +384,8 @@ export interface RequirementsPage {
   runner_on: boolean
   stopped_with_open_drafts: boolean
   has_directory: boolean
+  role: Role
+  can_edit: boolean
 }
 
 export interface MapItem {

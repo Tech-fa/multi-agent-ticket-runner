@@ -1,24 +1,26 @@
-"""Download an attachment (file.php). Login only; uploads and removal are in tickets.py."""
+"""Download an attachment (file.php). For the members of the ticket's project; uploads and removal are in tickets.py."""
 
 from __future__ import annotations
 
 import re
 import sqlite3
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse
 
-from ..deps import ApiError, Db, attachments_dir, require_user
+from ..deps import SIGNED_IN, ApiError, Db, attachments_dir, project_role, user_of
 
-router = APIRouter(prefix="/api/files", tags=["files"], dependencies=[Depends(require_user)])
+router = APIRouter(prefix="/api/files", tags=["files"], dependencies=SIGNED_IN)
 
 
 @router.get("/{file_id}")
-def file_download(file_id: int, db: sqlite3.Connection = Db):
+def file_download(file_id: int, request: Request, db: sqlite3.Connection = Db):
+    from ...db import fetch_value
     from ...services.tickets import attachment_is_image, find_attachment
 
     row = find_attachment(db, file_id, attachments_dir()) if file_id > 0 else None
-    if row is None:
+    project_id = fetch_value(db, "SELECT project_id FROM tickets WHERE ticket_key = :k", {"k": row["ticket_key"]}) if row else None
+    if row is None or project_id is None or project_role(db, user_of(request), int(project_id)) is None:
         raise ApiError(404, "Not found.")
     image = attachment_is_image(str(row["mime"]))
     mime = str(row["mime"]) if image else "application/octet-stream"

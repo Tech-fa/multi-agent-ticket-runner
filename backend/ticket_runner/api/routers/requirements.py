@@ -7,7 +7,7 @@ import sqlite3
 from fastapi import APIRouter, Request
 
 from ... import php
-from ..deps import SIGNED_IN, Db, ok, project_or_404, reconcile
+from ..deps import SIGNED_IN, Db, ok, reconcile, require_project_member, require_project_owner
 from ..forms import read_body, text
 
 router = APIRouter(prefix="/api/projects", tags=["requirements"], dependencies=SIGNED_IN)
@@ -58,7 +58,7 @@ def requirements_page(project_id: int, request: Request, state: str = "", kind: 
     from ...services.reqcatalog import requirement_catalogue, requirement_kinds, requirement_priorities
     from ...services.workitems import requirement_coverage
 
-    project = project_or_404(db, project_id, request.session)
+    project, role = require_project_member(db, request, project_id, remember=True)
     reconcile(db)  # A start failure shows on the board. This page still lists the catalogue.
     catalogue = requirement_catalogue(db, project_id)
     rows = db.execute("SELECT ticket_key, status, spec FROM tickets WHERE project_id = :project", {"project": project_id}).fetchall()
@@ -116,6 +116,8 @@ def requirements_page(project_id: int, request: Request, state: str = "", kind: 
         "runner_on": runner_on,
         "stopped_with_open_drafts": open_drafts and not runner_on,
         "has_directory": has_directory,
+        "role": role,
+        "can_edit": role in ("owner", "admin"),
     })
 
 
@@ -124,7 +126,7 @@ async def requirement_add(project_id: int, request: Request, db: sqlite3.Connect
     """kind, priority, area, id (empty = next free), text, source."""
     from ...services.reqcatalog import add_requirement
 
-    project_or_404(db, project_id)
+    require_project_owner(db, request, project_id)
     body, _ = await read_body(request)
     new = add_requirement(db, project_id, {k: text(body, k) for k in ("id", "area", "kind", "priority", "text", "source")})
     return ok({"id": new, "notice": "Added " + new + "."}, 201)
@@ -134,7 +136,7 @@ async def requirement_add(project_id: int, request: Request, db: sqlite3.Connect
 async def requirement_update(project_id: int, rid: str, request: Request, db: sqlite3.Connection = Db):
     from ...services.reqcatalog import update_requirement
 
-    project_or_404(db, project_id)
+    require_project_owner(db, request, project_id)
     rid = php.upper(php.trim(rid))
     body, _ = await read_body(request)
     update_requirement(db, project_id, rid, {k: text(body, k) for k in ("kind", "priority", "text", "source")})
@@ -142,10 +144,10 @@ async def requirement_update(project_id: int, rid: str, request: Request, db: sq
 
 
 @router.delete("/{project_id}/requirements/{rid}")
-def requirement_delete(project_id: int, rid: str, db: sqlite3.Connection = Db):
+def requirement_delete(project_id: int, rid: str, request: Request, db: sqlite3.Connection = Db):
     from ...services.reqcatalog import delete_requirement
 
-    project_or_404(db, project_id)
+    require_project_owner(db, request, project_id)
     rid = php.upper(php.trim(rid))
     delete_requirement(db, project_id, rid)
     return ok({"id": rid, "notice": "Deleted " + rid + "."})
@@ -158,17 +160,17 @@ async def draft_queue(project_id: int, request: Request, db: sqlite3.Connection 
     """ids: the ticked requirement ids; note: optional."""
     from ...services.drafts import queue_draft
 
-    project_or_404(db, project_id)
+    require_project_owner(db, request, project_id)
     body, _ = await read_body(request)
     queued = queue_draft(db, project_id, body.get("ids", []), text(body, "note"))
     return ok({"id": queued, "notice": "Draft " + str(queued) + " is queued. The runner starts the agent on its next check."}, 201)
 
 
 @router.post("/{project_id}/drafts/{draft_id}/accept")
-def draft_accept(project_id: int, draft_id: int, db: sqlite3.Connection = Db):
+def draft_accept(project_id: int, draft_id: int, request: Request, db: sqlite3.Connection = Db):
     from ...services.drafts import accept_draft
 
-    project_or_404(db, project_id)
+    require_project_owner(db, request, project_id)
     created = accept_draft(db, draft_id, project_id)
     notice = "Draft " + str(draft_id) + " accepted."
     if created:
@@ -177,18 +179,18 @@ def draft_accept(project_id: int, draft_id: int, db: sqlite3.Connection = Db):
 
 
 @router.post("/{project_id}/drafts/{draft_id}/discard")
-def draft_discard(project_id: int, draft_id: int, db: sqlite3.Connection = Db):
+def draft_discard(project_id: int, draft_id: int, request: Request, db: sqlite3.Connection = Db):
     from ...services.drafts import discard_draft
 
-    project_or_404(db, project_id)
+    require_project_owner(db, request, project_id)
     discard_draft(db, draft_id, project_id)
     return ok({"id": draft_id, "notice": "Draft " + str(draft_id) + " discarded."})
 
 
 @router.post("/{project_id}/drafts/{draft_id}/retry")
-def draft_retry(project_id: int, draft_id: int, db: sqlite3.Connection = Db):
+def draft_retry(project_id: int, draft_id: int, request: Request, db: sqlite3.Connection = Db):
     from ...services.drafts import retry_draft
 
-    project_or_404(db, project_id)
+    require_project_owner(db, request, project_id)
     retry_draft(db, draft_id, project_id)
     return ok({"id": draft_id, "notice": "Draft " + str(draft_id) + " is queued again."})

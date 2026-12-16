@@ -15,7 +15,7 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from .. import php
-from ..config import app_root, data_dir, env_value
+from ..config import app_root, data_dir
 from ..db import open_database
 
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
@@ -85,27 +85,49 @@ def csrf_token(session: dict) -> str:
     return token
 
 
-def configured_username() -> str | None:
-    try:
-        return env_value("APP_USERNAME")
-    except RuntimeError:
+BEARER_PREFIX = "bearer "
+OWNER_ONLY = "Only a project owner can change this. Proposals come in a later step."
+
+
+def bearer_token(request: Request) -> str | None:
+    """The token of an `Authorization: Bearer ...` header, or None when there is no bearer header."""
+    header = request.headers.get("authorization", "")
+    if header[:len(BEARER_PREFIX)].lower() != BEARER_PREFIX:
         return None
+    return header[len(BEARER_PREFIX):].strip()
 
 
-def signed_in(session: dict) -> bool:
-    username = configured_username()
-    user = session.get("user")
-    return username is not None and isinstance(user, str) and same(username, user)
+def session_user(db: sqlite3.Connection, request: Request) -> dict | None:
+    """The signed-in user: the bearer token's user, else the cookie session's. Cached on the request.
+    An unknown or revoked bearer token is a 401, even when a cookie is also sent."""
+    if hasattr(request.state, "user"):
+        return request.state.user
+    from ..services.tokens import user_for_token
+    from ..services.users import user_by_id
+
+    token = bearer_token(request)
+    user = None
+    if token is not None:
+        user = user_for_token(db, token)
+        if user is None:
+            raise ApiError(401, "That API token is not valid. Run tr login again.")
+        request.state.via_bearer = True
+    else:
+        user_id = request.session.get("user_id")
+        if isinstance(user_id, int) and user_id > 0:
+            user = user_by_id(db, user_id)
+    request.state.user = user
+    return user
 
 
-def require_user(request: Request) -> None:
-    if not signed_in(request.session):
-        raise ApiError(401, "Sign in first.")
+def via_bearer(request: Request) -> bool:
+    return bool(getattr(request.state, "via_bearer", False))
 
 
 def require_csrf(request: Request) -> None:
-    """Every request that changes something sends X-CSRF-Token matching the session token."""
-    if request.method in SAFE_METHODS:
+    """Every cookie request that changes something sends X-CSRF-Token matching the session token. A bearer
+    request carries no cookie, so it needs none."""
+    if request.method in SAFE_METHODS or bearer_token(request) is not None:
         return
     known = request.session.get("csrf", "")
     sent = request.headers.get("x-csrf-token", "")
@@ -113,7 +135,66 @@ def require_csrf(request: Request) -> None:
         raise ApiError(403, "The form expired. Try again.")
 
 
-SIGNED_IN = [Depends(require_user), Depends(require_csrf)]
+def current_user(request: Request, db: sqlite3.Connection = Db) -> dict:
+    """The dependency of every signed-in route: the user (401 when signed out), then the CSRF check."""
+    user = session_user(db, request)
+    if user is None:
+        raise ApiError(401, "Sign in first.")
+    require_csrf(request)
+    return user
+
+
+CurrentUser = Depends(current_user)
+SIGNED_IN = [CurrentUser]
+
+
+def require_admin(request: Request, db: sqlite3.Connection = Db) -> dict:
+    from ..services.users import is_admin
+
+    user = current_user(request, db)
+    if not is_admin(user):
+        raise ApiError(403, "Only the admin can do this.")
+    return user
+
+
+AdminUser = Depends(require_admin)
+
+
+def user_of(request: Request) -> dict:
+    """The user current_user put on the request (routers depend on it at the router level)."""
+    user = getattr(request.state, "user", None)
+    if user is None:
+        raise ApiError(401, "Sign in first.")
+    return user
+
+
+def project_role(db: sqlite3.Connection, user: dict | None, project_id: int) -> str | None:
+    """'admin', 'owner', 'member', or None (cannot see the project)."""
+    from ..services.members import project_role as role_of
+
+    return role_of(db, user, project_id)
+
+
+def require_project_member(db: sqlite3.Connection, request: Request, project_id: int, remember: bool = False) -> tuple[dict, str]:
+    """(project, role) for a project the user can see. Someone outside the project gets the same 404 as for
+    a project that does not exist. remember=True makes it the session's current project."""
+    role = project_role(db, user_of(request), project_id) if project_id > 0 else None
+    if role is None:
+        raise ApiError(404, "That project does not exist.")
+    project = project_or_404(db, project_id, request.session if remember and not via_bearer(request) else None)
+    return project, role
+
+
+def require_project_owner(db: sqlite3.Connection, request: Request, project_id: int, remember: bool = False) -> tuple[dict, str]:
+    """(project, role) when the user may change the project: an owner or the admin. A member gets 403."""
+    project, role = require_project_member(db, request, project_id, remember)
+    if role not in ("owner", "admin"):
+        raise ApiError(403, OWNER_ONLY)
+    return project, role
+
+
+def can_write(role: str | None) -> bool:
+    return role in ("owner", "admin")
 
 
 # --- the runner -------------------------------------------------------------------------------------
@@ -132,11 +213,12 @@ def reconcile(db: sqlite3.Connection) -> str:
 
 # --- projects ---------------------------------------------------------------------------------------
 
-def current_project(db: sqlite3.Connection, session: dict, requested: int = 0) -> dict | None:
-    """projects.php current_project(): the requested project, else the session's, else the first one."""
+def current_project(db: sqlite3.Connection, session: dict, requested: int = 0, user: dict | None = None) -> dict | None:
+    """projects.php current_project(): the requested project, else the session's, else the first one.
+    With a user, only the projects that user can see count."""
     from ..services.projects import list_projects
 
-    projects = list_projects(db)
+    projects = visible_projects(db, user) if user is not None else list_projects(db)
     if not projects:
         return None
     if requested < 1:
@@ -147,6 +229,15 @@ def current_project(db: sqlite3.Connection, session: dict, requested: int = 0) -
             return project
     session["project_id"] = int(projects[0]["id"])
     return projects[0]
+
+
+def visible_projects(db: sqlite3.Connection, user: dict) -> list[dict]:
+    """Every project for the admin; the approved projects for anyone else."""
+    from ..services.members import visible_project_ids
+    from ..services.projects import list_projects
+
+    ids = visible_project_ids(db, user)
+    return [p for p in list_projects(db) if ids is None or int(p["id"]) in ids]
 
 
 def project_or_404(db: sqlite3.Connection, project_id: int, session: dict | None = None) -> dict:

@@ -143,6 +143,11 @@ export async function logout(): Promise<Session> {
   return rememberSession(await api.post<Session>('/api/session/logout'))
 }
 
+/** Where the "Sign in with GitHub" link goes. The server sends the browser back to `next` afterwards. */
+export function githubStartUrl(next: string): string {
+  return '/api/auth/github/start?' + new URLSearchParams({ next }).toString()
+}
+
 export function messageOf(error: unknown): string {
   if (error instanceof Error) {
     return error.message

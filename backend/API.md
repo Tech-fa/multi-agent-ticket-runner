@@ -10,40 +10,113 @@ under `/api/` is JSON. OpenAPI: `/api/docs`.
 - **Session:** the cookie `os_ticket_runner` is HttpOnly and SameSite=Lax. It is Secure on HTTPS or with
   `X-Forwarded-Proto: https`. It is signed with `SECRET_KEY`, or with `data/secret.key` (created once, mode
   0600). A session expires 14 days after login.
-- **CSRF:** call `GET /api/session` first. Every POST/PUT/PATCH/DELETE must send the header
+- **CSRF:** call `GET /api/session` first. Every cookie POST/PUT/PATCH/DELETE must send the header
   `X-CSRF-Token: <csrf>`. The token changes on login and on logout. Use the `csrf` in the response.
+- **API tokens (the `tr` CLI):** `Authorization: Bearer tr_…` authenticates any `/api` route as the token's
+  user. A bearer request needs no CSRF header, and it neither reads nor sets the session cookie. An unknown or
+  revoked token gets 401, even when a cookie is also sent.
 - **Errors:** always `{"error": "message for the person"}`.
   - 400: validation, with the service message, e.g. "Tick the box to delete the ticket.".
-  - 401: signed out ("Sign in first.") or a wrong login ("Invalid login.").
-  - 403: a bad or missing CSRF token ("The form expired. Try again.").
-  - 404: missing.
+  - 401: signed out ("Sign in first."), a wrong login ("Invalid login."), or a bad API token.
+  - 403: a bad or missing CSRF token ("The form expired. Try again."); an admin-only route ("Only the admin
+    can do this."); a member who tries a write ("Only a project owner can change this. Proposals come in a
+    later step.").
+  - 404: missing, or a project (or its tickets and files) that the user is not in.
+  - 429: too many device logins from one address.
   - 500: a runtime failure, with its message (e.g. "The runner did not start.").
   - 503: the endpoint needs a service module that is not ported yet.
 - **Notices:** a successful change often returns `notice`, the text the PHP page flashed.
 - **Bodies:** JSON, unless an endpoint says multipart. `confirm` is a query parameter: `?confirm=yes`
   (or `1`/`true`).
-- Every route except `/api/session*` needs a login.
+- Every route needs a login except `/api/session*`, `/api/auth/*`, `POST /api/device/start` and
+  `POST /api/device/token`.
 
-## Session
+## Roles
+
+- **admin**: the GitHub logins in `ADMIN_GITHUB_LOGINS` (checked at every sign-in), and the break-glass
+  password user. Sees and changes every project. The only one who creates or deletes projects, decides join
+  requests and sets roles.
+- **owner** of a project: an approved member with role owner. The creator of a project is its first owner.
+  Changes the project and its tickets, requirements, drafts, imports, documents and style page.
+- **member** of a project: an approved member. Reads the board, map, requirements, chat and files. Every write
+  gets 403. (Proposals come in a later step.)
+- Anyone else gets **404** for the project, its tickets and its files, as if they did not exist.
+- A signed-in user with no project sees only `/api/projects/directory` (names) and can ask to join one
+  project at a time.
+
+Project-scoped responses carry the caller's `role` (`admin`|`owner`|`member`) and `can_edit` (owner or admin):
+on `Project`, on the board, on `GET /api/tickets/{key}` and on the requirements page.
+
+| Who | Routes |
+|---|---|
+| anyone | `GET /api/session`, `POST /api/session/login\|logout`, `GET /api/auth/github/*`, `POST /api/device/start\|token` |
+| signed in | `GET /api/projects` (only visible ones), `GET /api/projects/directory`, `POST /api/projects/{id}/join\|leave`, `/api/tokens*`, `GET /api/device`, `POST /api/device/approve` |
+| member+ | `GET` board, ticket-form, ticket, chat, map, requirements, project detail, style, style-page, members, file download |
+| owner+ | `PUT /api/projects/{id}` and parallel/auto-approve/cypress-directory, start/stop, documents, style writes, ticket create/edit/delete/move/requeue/stop, file upload/delete, import, requirement writes, drafts queue/accept/discard/retry |
+| admin | `POST /api/projects`, `DELETE /api/projects/{id}`, `/api/admin/requests*`, `PUT\|DELETE /api/projects/{id}/members/{user_id}` |
+
+## Session and sign-in
+
+`User` = `{id, login, name, avatar_url, role: "admin"|"user"}`.
+`Membership` = `{id, project_id, project_name, role: "owner"|"member", status: "pending"|"approved"|"rejected", note,
+decision_note, requested_at, decided_at}` (memberships the user left are not listed).
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/session` | | `{signed_in, csrf, configured, username?}` |
-| POST | `/api/session/login` | `{username, password}` | same as GET. 401 `Invalid login.` |
+| GET | `/api/session` | | `{signed_in, csrf, configured, github_enabled, password_enabled, user: User\|null, memberships: Membership[]}` |
+| POST | `/api/session/login` | `{username, password}` | Break-glass login, only when `APP_USERNAME` and `APP_PASSWORD` are both set (else 404). Signs in as a local admin (no GitHub id). Same as GET. 401 `Invalid login.` |
 | POST | `/api/session/logout` | | same as GET, signed out with a new csrf |
+| GET | `/api/auth/github/start?next=/path` | | 303 to GitHub (`scope=read:user`, a random `state` kept in the session). 404 when `GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET` are not set |
+| GET | `/api/auth/github/callback?code=&state=` | | Checks the state, exchanges the code, reads `/user`, creates or updates the user (by GitHub id), signs in, 303 to `next` (a same-site path only, else `/`). Any failure: 303 to `/login?error=<message>` |
+
+The callback URL is `PUBLIC_URL + /api/auth/github/callback` (or the request's own address when `PUBLIC_URL` is
+not set). The GitHub token is used once to read `/user` and is not kept.
+
+## Join requests and members
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/api/projects/directory` | | `{projects: [{id, name}]}`: every project, names only |
+| POST | `/api/projects/{id}/join` | `{note?}` | 201 `{membership, notice}`. 400 while the user has a pending or approved membership anywhere ("One project at a time: …"), or for the admin |
+| POST | `/api/projects/{id}/leave` | | `{notice}`. Leaves the project, or cancels a pending request |
+| GET | `/api/projects/{id}/members` | | `{project_id, members: [{user: {id, login, name, avatar_url}, role, since}]}`, owners first. Members+ |
+| PUT | `/api/projects/{id}/members/{user_id}` | `{role: "owner"\|"member"}` | `{members, notice}`. Admin |
+| DELETE | `/api/projects/{id}/members/{user_id}` | | `{members, notice}`. Admin |
+| GET | `/api/admin/requests` | | `{requests: [Membership + {user}]}`, the pending ones, oldest first. Admin |
+| POST | `/api/admin/requests/{id}/approve` | `{note?}` | `{id, notice}`. Admin |
+| POST | `/api/admin/requests/{id}/reject` | `{note?}` | `{id, notice}`. Admin. The note is shown to the person |
+
+## API tokens and device login (`tr login`)
+
+`ApiToken` = `{id, machine, prefix, created_at, last_used_at, revoked_at}`. A token is `tr_` + 40 URL-safe
+characters. Only its SHA-256 and its first 8 characters (`prefix`) are stored. `last_used_at` is updated at
+most once a minute.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/api/tokens` | | `{tokens: ApiToken[]}`, the user's working tokens |
+| POST | `/api/tokens` | `{machine}` | 201 `{token, api_token: ApiToken, notice}`. The token is in this response only |
+| DELETE | `/api/tokens/{id}` | | `{id, notice}`. Revokes it: the next request with it gets 401 |
+| POST | `/api/device/start` | `{machine}` | No login. At most 10 per address per 10 minutes (429). `{device_code, user_code: "ABCD-EFGH", verification_url: PUBLIC_URL + "/device", interval: 5, expires_in: 600}` |
+| GET | `/api/device?user_code=` | | `{user_code, machine, expires_at, approved}`. 400 when the code is wrong, expired or used |
+| POST | `/api/device/approve` | `{user_code}` | `{machine, notice}`. The signed-in user approves the code |
+| POST | `/api/device/token` | `{device_code}` | No login; the CLI polls every `interval` seconds. `{status: "pending"}`, then once `{status: "ok", token, token_id, user: User}` (a new API token named after the machine), then `{status: "expired"}`. An expired or unknown code is `expired` |
+
+User codes use `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (no 0/O, 1/I/L), are case-insensitive, and the dash is optional.
+The device code is stored hashed.
 
 ## Projects (project.php, side nav, runner controls)
 
 `Project` = `{id, name, directory, base_branch, checkout_skill, key_prefix, cypress_directory, auto_approve: bool,
-parallel: int, runner: "on"|"stopping"|"off", hue: 0-7, initials, created_at, updated_at}`
+parallel: int, runner: "on"|"stopping"|"off", hue: 0-7, initials, created_at, updated_at, role, can_edit}`
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/projects` | | `{projects: Project[], current_id}`. current_id is the session's project, else the first, else null |
-| POST | `/api/projects` | `{name, directory, base_branch="main", checkout_skill, key_prefix="T", cypress_directory, auto_approve?, parallel?}` | 201 `{project, notice}` |
+| GET | `/api/projects` | | `{projects: Project[], current_id}`: the projects the user can see. current_id is the session's project, else the first, else null |
+| POST | `/api/projects` | `{name, directory, base_branch="main", checkout_skill, key_prefix="T", cypress_directory, auto_approve?, parallel?}` | 201 `{project, notice}`. Admin; the creator becomes an owner |
 | GET | `/api/projects/{id}` | | `{project, checkouts: [{field, label, path, problem, host}], documents: [{id, role, title, body, updated_at}], style, style_page_url}` |
 | PUT | `/api/projects/{id}` | any of the create fields. A field you leave out keeps its value. | `{project, notice}` |
-| DELETE | `/api/projects/{id}?confirm=yes` | | `{notice}`. 400 while it has tickets |
+| DELETE | `/api/projects/{id}?confirm=yes` | | `{notice}`. Admin. 400 while it has tickets |
 | PUT | `/api/projects/{id}/parallel` | `{parallel: 1-8}` | `{project}` |
 | PUT | `/api/projects/{id}/auto-approve` | `{auto_approve: bool}` | `{project}` |
 | PUT | `/api/projects/{id}/cypress-directory` | `{cypress_directory}` (`""` clears it) | `{project}` |
@@ -64,7 +137,7 @@ when a project is on but no worker is running.
 It returns:
 
 ```
-{project: Project, runner_error: "", directory_missing: bool,
+{project: Project, role, can_edit, runner_error: "", directory_missing: bool,
  checkout_problems: [{field, label, problem, message}],
  epic_filter: "" | "E01",              // unknown epics are ignored
  epics: [{id, name, description, hue, done, total}],
@@ -102,7 +175,7 @@ dod, requirements, criteria: [{id, criterion, verification, threshold, covers}],
 | GET | `/api/projects/{id}/board?epic=` | | see above |
 | GET | `/api/projects/{id}/ticket-form?epic=&bug_of=KEY` | | `{input: TicketInput, details_open, options}`. `bug_of` pre-fills "Report a bug" |
 | POST | `/api/projects/{id}/tickets` | `TicketInput` (JSON), or multipart with field `data` = TicketInput JSON plus `files` | 201 `{key, notice}`. If the files fail, you get 400 `{error, key}` and the ticket stays |
-| GET | `/api/tickets/{key}` | | `{ticket: Card, editable, input: TicketInput\|null, details_open, needed_by: [{id, title}], options\|null}`. `input` is null while the ticket is in progress |
+| GET | `/api/tickets/{key}` | | `{ticket: Card, editable, role, can_edit, input: TicketInput\|null, details_open, needed_by: [{id, title}], options\|null}`. `input` is null while the ticket is in progress |
 | PUT | `/api/tickets/{key}` | `TicketInput` (JSON or multipart like create) | `{key, notice}` |
 | DELETE | `/api/tickets/{key}?confirm=yes` | | `{notice, affected: [keys that lost the dependency]}` |
 | POST | `/api/tickets/{key}/move` | `{direction: "up"\|"down"\|"place", position?: 1-based}` | `{key}` |
@@ -119,7 +192,7 @@ status}]}], missing_dependencies: [], priorities: [], requirements: {id: text}, 
 |---|---|---|---|
 | POST | `/api/tickets/{key}/files` | multipart, one or more `files` | 201 `{files: File[]}`. At most 10 per ticket, 8 MB each |
 | DELETE | `/api/files/{id}` | | `{id}` |
-| GET | `/api/files/{id}` | | the bytes. Images are inline with their mime type. Any other file is `application/octet-stream` with `Content-Disposition: attachment`. Login only |
+| GET | `/api/files/{id}` | | the bytes. Images are inline with their mime type. Any other file is `application/octet-stream` with `Content-Disposition: attachment`. Members of the ticket's project |
 
 ## Import
 
@@ -154,7 +227,7 @@ The GET response:
          tickets: [{key, status, criteria: []}], state, state_label, unproved, can_delete}],
  drafts: [{id, status, status_label, requirement_ids, note, error, created_at, created_keys,
            plan|null, can_accept, can_retry, can_discard}],
- runner_on, stopped_with_open_drafts, has_directory}
+ runner_on, stopped_with_open_drafts, has_directory, role, can_edit}
 ```
 
 ## Map (map.php)
@@ -179,7 +252,7 @@ Every response has `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` an
 `Referrer-Policy: same-origin`, plus this CSP:
 
 ```
-default-src 'self'; img-src 'self' data:; style-src 'self'; form-action 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'
+default-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; style-src 'self'; form-action 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'
 ```
 
 The SPA must have no inline script or style. `/api/*` responses also send `Cache-Control: no-store`.

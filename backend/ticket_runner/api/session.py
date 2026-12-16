@@ -1,4 +1,4 @@
-"""Signed cookie session (replaces PHP's file session for the one login).
+"""Signed cookie session (replaces PHP's file session). It holds the user id, the CSRF token and the current project.
 
 The cookie holds base64url(JSON) + "." + base64url(HMAC-SHA256). It is HttpOnly, SameSite=Lax, path /,
 a browser-session cookie, and Secure when the request came over HTTPS (or X-Forwarded-Proto: https),
@@ -108,6 +108,11 @@ class SessionMiddleware:
             await self.app(scope, receive, send)
             return
         conn = HTTPConnection(scope)
+        if conn.headers.get("authorization", "")[:7].lower() == "bearer ":
+            # A bearer (API token) request is stateless: it neither reads nor writes the cookie session.
+            scope["session"] = {}
+            await self.app(scope, receive, send)
+            return
         raw = conn.cookies.get(COOKIE_NAME, "")
         session = decode_session(raw, self.key()) if raw else {}
         had_cookie = raw != ""

@@ -35,9 +35,11 @@ interface CardProps {
   glossary: Record<string, string>
   onEdit: (key: string) => void
   onStop: (key: string) => void
+  /** Owner or admin: the edit, move, stop, answer and file controls. A member only reads. */
+  canEdit: boolean
 }
 
-export function CardView({ card, projectId, columnSize, statusByKey, glossary, onEdit, onStop }: CardProps) {
+export function CardView({ card, projectId, columnSize, statusByKey, glossary, onEdit, onStop, canEdit }: CardProps) {
   const { run, busy } = useRun()
   const [answer, setAnswer] = useState('')
   const [position, setPosition] = useState(String(card.position ?? 1))
@@ -52,6 +54,8 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
   const spec = card.spec
   const ctx = spec && typeof spec.context === 'object' && spec.context !== null && !Array.isArray(spec.context) ? spec.context : null
   const inProgress = card.status === 'in_progress'
+  const editable = canEdit && !inProgress
+  const movable = canEdit && card.movable
   const hasMore = card.description !== '' || spec !== null || card.files.length > 0 || card.pr_comments.length > 0 || card.evidence !== ''
   let moreLabel = 'Details'
   if (card.pr_comments.length > 0 && card.evidence !== '') {
@@ -105,7 +109,7 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
   return (
     <article className="card" id={'card-' + card.key}>
       {card.review_first && <span className="chip chip-priority" title="Review comments sent this ticket to the front of the queue">Review first</span>}
-      {inProgress
+      {!editable
         ? <span className="summary">{card.summary}</span>
         : <a className="summary" href={'?edit=' + encodeURIComponent(card.key)} onClick={(e) => { e.preventDefault(); onEdit(card.key) }}>{card.summary}</a>}
       {hasMeta && (
@@ -134,12 +138,12 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
       )}
       {card.bug_of !== '' && <p className="deps">Bug in <Link to={`${board}#card-${encodeURIComponent(card.bug_of)}`}>{card.bug_of}</Link></p>}
       {card.help_note !== '' && <p className="note"><Linkified text={card.help_note} /></p>}
-      {inProgress && (
+      {canEdit && inProgress && (
         <div className="requeue">
           <button type="button" className="danger" onClick={() => onStop(card.key)}>Stop and return to to do</button>
         </div>
       )}
-      {card.status === 'need_help' && (
+      {canEdit && card.status === 'need_help' && (
         <form className="requeue" onSubmit={(e) => { e.preventDefault(); void requeue() }}>
           <textarea rows={2} placeholder="Answer for the agent (optional)" aria-label="Answer for the agent" value={answer} onChange={(e) => setAnswer(e.target.value)} />
           <button type="submit" disabled={busy}>Move to to do</button>
@@ -147,7 +151,7 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
       )}
       <div className="card-foot">
         <span className="key">
-          {inProgress ? card.key : <a href={'?edit=' + encodeURIComponent(card.key)} onClick={(e) => { e.preventDefault(); onEdit(card.key) }}>{card.key}</a>}
+          {!editable ? card.key : <a href={'?edit=' + encodeURIComponent(card.key)} onClick={(e) => { e.preventDefault(); onEdit(card.key) }}>{card.key}</a>}
         </span>
         <span className="card-foot-end">
           {card.has_chat && <Link className="chat-link" to={`/tickets/${encodeURIComponent(card.key)}/chat`}>Chat</Link>}
@@ -161,9 +165,9 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
           <time className="meta" dateTime={card.updated_at}>{card.updated_at.slice(0, 10)}</time>
         </span>
       </div>
-      {(card.movable || !inProgress) && (
+      {(movable || editable) && (
         <div className="card-actions">
-          {card.movable && (
+          {movable && (
             <>
               <div className="move">
                 <button type="button" className="text" disabled={busy || !card.can_move_up} onClick={() => void move('up')}>Up</button>
@@ -176,7 +180,7 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
               </form>
             </>
           )}
-          {!inProgress && (
+          {editable && (
             <label className="text-button">
               <input ref={fileInput} type="file" multiple className="visually-hidden" onChange={(e) => void addFiles(e.target.files)} disabled={busy} />
               Add files
@@ -273,7 +277,7 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
                   {file.is_image && <img src={file.url} alt={file.filename} />}
                   <div className="file-row">
                     <a href={file.url} download={file.is_image ? undefined : file.filename}>{file.filename}</a>
-                    {!inProgress && <button type="button" className="text" disabled={busy} onClick={() => void removeFile(file)}>Remove</button>}
+                    {editable && <button type="button" className="text" disabled={busy} onClick={() => void removeFile(file)}>Remove</button>}
                   </div>
                 </li>
               ))}

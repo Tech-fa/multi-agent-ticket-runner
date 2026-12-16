@@ -1,52 +1,73 @@
-"""Login, logout and the CSRF token (the login form and the logout action of index.php)."""
+"""The session: who is signed in, the CSRF token, the break-glass password login, and logout."""
 
 from __future__ import annotations
 
+import sqlite3
+
 from fastapi import APIRouter, Depends, Request
 
-from ...config import env_value
-from ..deps import ApiError, configured_username, csrf_token, ok, require_csrf, same, signed_in
+from ..deps import ApiError, Db, csrf_token, ok, require_csrf, same, session_user
 from ..forms import read_body, text
 
 router = APIRouter(prefix="/api/session", tags=["session"])
 
 
-def _state(request: Request) -> dict:
-    session = request.session
-    state = {"signed_in": signed_in(session), "csrf": csrf_token(session), "configured": configured_username() is not None}
-    if state["signed_in"]:
-        state["username"] = session["user"]
-    return state
+def session_state(db: sqlite3.Connection, request: Request) -> dict:
+    from ...services.members import user_memberships
+    from ...services.users import github_enabled, password_login, user_out
+
+    try:
+        user = session_user(db, request)
+    except ApiError:
+        user = None
+    github = github_enabled()
+    password = password_login() is not None
+    return {
+        "signed_in": user is not None,
+        "csrf": csrf_token(request.session),
+        "configured": github or password,
+        "github_enabled": github,
+        "password_enabled": password,
+        "user": user_out(user) if user else None,
+        "memberships": user_memberships(db, int(user["id"])) if user else [],
+    }
+
+
+def start_user_session(request: Request, user_id: int) -> None:
+    """A new session (session_regenerate_id) for this user, with a new CSRF token."""
+    request.session.clear()
+    request.session["user_id"] = user_id
+    if hasattr(request.state, "user"):
+        del request.state.user  # session_user() looks the new user up again
 
 
 @router.get("")
-def session_state(request: Request):
-    return ok(_state(request))
+def session_get(request: Request, db: sqlite3.Connection = Db):
+    return ok(session_state(db, request))
 
 
 @router.post("/login", dependencies=[Depends(require_csrf)])
-async def login(request: Request):
+async def login(request: Request, db: sqlite3.Connection = Db):
+    """The break-glass login: APP_USERNAME / APP_PASSWORD, only when both are set. Signs in as a local admin."""
+    from ...services.users import local_admin_user, password_login
+
+    login_pair = password_login()
+    if login_pair is None:
+        raise ApiError(404, "The password login is off. Sign in with GitHub.")
+    username, password = login_pair
     body, _ = await read_body(request)
-    try:
-        username = env_value("APP_USERNAME")
-        password = env_value("APP_PASSWORD")
-    except RuntimeError:
-        raise ApiError(500, "This app is not configured. Copy .env.example to .env and set the login.") from None
     # Both compares always run, so the time does not tell which one failed.
     user_ok = same(username, text(body, "username"))
     pass_ok = same(password, text(body, "password"))
     if not (user_ok and pass_ok):
         raise ApiError(401, "Invalid login.")
-    # A new session (session_regenerate_id) with a new CSRF token. The chosen project is kept.
-    project_id = request.session.get("project_id")
-    request.session.clear()
-    request.session["user"] = username
-    if project_id is not None:
-        request.session["project_id"] = project_id
-    return ok(_state(request))
+    user = local_admin_user(db, username)
+    start_user_session(request, int(user["id"]))
+    return ok(session_state(db, request))
 
 
 @router.post("/logout", dependencies=[Depends(require_csrf)])
-def logout(request: Request):
+def logout(request: Request, db: sqlite3.Connection = Db):
     request.session.clear()
-    return ok(_state(request))
+    request.state.user = None
+    return ok(session_state(db, request))

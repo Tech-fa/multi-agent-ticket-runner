@@ -10,65 +10,12 @@ from fastapi.testclient import TestClient
 
 from ticket_runner.db import open_database
 
+from _api_fixtures import client, csrf, env, make_project, sign_in  # noqa: F401 (fixtures)
 from _core_fixtures import sample_with_requirements, sample_work_items
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
        b"\x00\x00\x00\rIDATx\x9cc\xf8\x0f\x00\x00\x01\x01\x00\x05\x18\xd8N\x00\x00\x00\x00IEND\xaeB`\x82")
-
-
-@pytest.fixture
-def env(tmp_path, monkeypatch):
-    """A temp app root, database and data folders. Nothing touches the checkout's data/ or its runner."""
-    root = tmp_path / "root"
-    (root / "data").mkdir(parents=True)
-    values = {
-        "TICKET_RUNNER_ROOT": str(root),
-        "APP_USERNAME": "u",
-        "APP_PASSWORD": "p",
-        "SECRET_KEY": "test-secret-" + "x" * 32,
-        "SQLITE_PATH": str(tmp_path / "db.sqlite"),
-        "PROJECT_STORAGE": str(tmp_path / "storage"),
-        "DRAFTS_DIR": str(tmp_path / "drafts"),
-        "RUNNER_PID_PATH": str(tmp_path / "runner.pid"),
-        "RUNNER_LOG_PATH": str(tmp_path / "runner.log"),
-        "RUNNER_STAMP_PATH": str(tmp_path / "runner.stamp"),
-        "UNSTICK_PID_PATH": str(tmp_path / "unstick.pid"),
-        "UNSTICK_LOG_PATH": str(tmp_path / "unstick.log"),
-        "SERVER_SESSION_PATH": str(tmp_path / "server.session"),
-    }
-    for key, value in values.items():
-        monkeypatch.setenv(key, value)
-    return tmp_path
-
-
-@pytest.fixture
-def client(env):
-    from ticket_runner.api.app import create_app
-
-    with TestClient(create_app()) as c:
-        yield c
-
-
-def csrf(client: TestClient) -> str:
-    return client.get("/api/session").json()["csrf"]
-
-
-def sign_in(client: TestClient) -> dict:
-    """Sign in and return the headers for later mutating requests."""
-    token = csrf(client)
-    r = client.post("/api/session/login", json={"username": "u", "password": "p"}, headers={"X-CSRF-Token": token})
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["signed_in"] is True
-    return {"X-CSRF-Token": body["csrf"]}
-
-
-def make_project(client: TestClient, h: dict, **fields) -> int:
-    body = {"name": "Alpha", "directory": "", "base_branch": "main", "key_prefix": "A", **fields}
-    r = client.post("/api/projects", json=body, headers=h)
-    assert r.status_code == 201, r.text
-    return r.json()["project"]["id"]
 
 
 def test_login_is_required(client):

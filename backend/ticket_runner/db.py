@@ -189,6 +189,62 @@ def migrate(db: sqlite3.Connection) -> None:
             cleaned_at TEXT NOT NULL DEFAULT ''
         )"""
     )
+    _migrate_users(db)
+
+
+def _migrate_users(db: sqlite3.Connection) -> None:
+    """Phase 2: people (GitHub sign-in or the break-glass login), project membership, API tokens, device login."""
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY,
+            github_id INTEGER UNIQUE,
+            login TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            name TEXT NOT NULL DEFAULT '',
+            avatar_url TEXT NOT NULL DEFAULT '',
+            role TEXT NOT NULL DEFAULT 'user',
+            created_at TEXT NOT NULL,
+            last_login_at TEXT NOT NULL DEFAULT ''
+        )"""
+    )
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS project_members (
+            id INTEGER PRIMARY KEY,
+            project_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            role TEXT NOT NULL DEFAULT 'member',
+            status TEXT NOT NULL DEFAULT 'pending',
+            requested_at TEXT NOT NULL,
+            decided_by INTEGER,
+            decided_at TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            decision_note TEXT NOT NULL DEFAULT '',
+            UNIQUE (project_id, user_id)
+        )"""
+    )
+    db.execute("CREATE INDEX IF NOT EXISTS project_members_user ON project_members (user_id, status)")
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS api_tokens (
+            id INTEGER PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            machine TEXT NOT NULL DEFAULT '',
+            token_hash TEXT NOT NULL UNIQUE,
+            prefix TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            last_used_at TEXT NOT NULL DEFAULT '',
+            revoked_at TEXT NOT NULL DEFAULT ''
+        )"""
+    )
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS device_codes (
+            device_code_hash TEXT PRIMARY KEY,
+            user_code TEXT NOT NULL UNIQUE,
+            machine TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            approved_user_id INTEGER,
+            token_issued INTEGER NOT NULL DEFAULT 0
+        )"""
+    )
 
 
 def _migrate_work_items(db: sqlite3.Connection) -> None:

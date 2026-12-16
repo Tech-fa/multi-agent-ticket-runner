@@ -7,7 +7,7 @@ import sqlite3
 from fastapi import APIRouter, Request
 from fastapi.responses import PlainTextResponse, Response
 
-from ..deps import SIGNED_IN, Db, ok, project_or_404
+from ..deps import SIGNED_IN, Db, ok, require_project_member, require_project_owner
 from ..forms import read_body, text
 
 router = APIRouter(prefix="/api/projects", tags=["style"], dependencies=SIGNED_IN)
@@ -21,10 +21,10 @@ STYLE_PAGE_CSP = (
 
 
 @router.get("/{project_id}/style")
-def style_get(project_id: int, db: sqlite3.Connection = Db):
+def style_get(project_id: int, request: Request, db: sqlite3.Connection = Db):
     from ...services.projects import project_style
 
-    project_or_404(db, project_id)
+    require_project_member(db, request, project_id)
     return ok({"style": project_style(db, project_id)})
 
 
@@ -33,7 +33,7 @@ async def style_save(project_id: int, request: Request, db: sqlite3.Connection =
     """Saving it empty, or with remove: "yes"/true, deletes it."""
     from ...services.projects import save_project_style
 
-    project_or_404(db, project_id)
+    require_project_owner(db, request, project_id)
     body, _ = await read_body(request)
     remove = body.get("remove") in ("yes", True)
     save_project_style(db, project_id, "" if remove else text(body, "style"))
@@ -41,19 +41,20 @@ async def style_save(project_id: int, request: Request, db: sqlite3.Connection =
 
 
 @router.delete("/{project_id}/style")
-def style_remove(project_id: int, db: sqlite3.Connection = Db):
+def style_remove(project_id: int, request: Request, db: sqlite3.Connection = Db):
     from ...services.projects import save_project_style
 
-    project_or_404(db, project_id)
+    require_project_owner(db, request, project_id)
     save_project_style(db, project_id, "")
     return ok({"notice": "Removed the style page."})
 
 
 @router.get("/{project_id}/style-page")
-def style_page(project_id: int, db: sqlite3.Connection = Db):
+def style_page(project_id: int, request: Request, db: sqlite3.Connection = Db):
     from ...services.projects import project_style
 
-    body = project_style(db, project_id) if project_id > 0 else ""
+    require_project_member(db, request, project_id)
+    body = project_style(db, project_id)
     if body == "":
         return PlainTextResponse("This project has no style page.", status_code=404,
                                  headers={"Cache-Control": "private, no-store"})

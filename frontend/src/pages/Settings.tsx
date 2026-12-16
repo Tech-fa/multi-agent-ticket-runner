@@ -2,10 +2,10 @@
 
 import { useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate, useParams } from 'react-router-dom'
+import { Navigate, useNavigate, useParams } from 'react-router-dom'
 import { api, messageOf } from '../api'
 import { Shell } from '../components/Shell'
-import { useTitle } from '../hooks'
+import { useSession, useTitle } from '../hooks'
 import { useFlash } from '../flashContext'
 import type { Project, ProjectDetail, ProjectDocument } from '../types'
 import { useRun } from '../useRun'
@@ -19,7 +19,15 @@ export function SettingsPage() {
     enabled: !isNew,
     refetchOnWindowFocus: false,
   })
+  const session = useSession()
   useTitle(isNew ? 'New project' : detail.data?.project.name ?? '')
+  const canEdit = detail.data?.project.can_edit ?? false
+  const isAdmin = session.data?.user?.role === 'admin'
+
+  if (isNew && session.data && !isAdmin) {
+    // Only the admin creates projects.
+    return <Navigate to="/" replace />
+  }
 
   return (
     <Shell projectId={isNew ? 0 : projectId} section={isNew ? 'new' : 'project'} ownFlash>
@@ -27,15 +35,16 @@ export function SettingsPage() {
         <h1>{isNew ? 'New project' : 'Project settings'}</h1>
         <PageFlash />
         <p className="lede">A project is one directory and one board. Skills are instructions the agent follows. The knowledge hub is what the agent reads so it understands the project. Both are saved with the project and handed to the agent as files.</p>
+        {detail.data && !canEdit && <p className="hint">You are a member of this project. Its owners change these settings.</p>}
         {!isNew && detail.isPending && <p className="hint">Loading…</p>}
         {!isNew && detail.isError && <p className="error" role="alert">{messageOf(detail.error)}</p>}
         {isNew && <ProjectForm key="new" />}
         {detail.data && (
           <>
-            <ProjectForm key={'p' + detail.data.project.id + detail.data.project.updated_at} project={detail.data.project} checkouts={detail.data.checkouts} />
-            <Documents projectId={projectId} documents={detail.data.documents} />
-            <StylePage key={'s' + detail.data.style.length} projectId={projectId} style={detail.data.style} url={detail.data.style_page_url} />
-            <DeleteProject projectId={projectId} />
+            <ProjectForm key={'p' + detail.data.project.id + detail.data.project.updated_at} project={detail.data.project} checkouts={detail.data.checkouts} readOnly={!canEdit} />
+            <Documents projectId={projectId} documents={detail.data.documents} readOnly={!canEdit} />
+            <StylePage key={'s' + detail.data.style.length} projectId={projectId} style={detail.data.style} url={detail.data.style_page_url} readOnly={!canEdit} />
+            {isAdmin && <DeleteProject projectId={projectId} />}
           </>
         )}
       </main>
@@ -53,7 +62,7 @@ function PageFlash() {
   )
 }
 
-function ProjectForm({ project, checkouts = [] }: { project?: Project; checkouts?: ProjectDetail['checkouts'] }) {
+function ProjectForm({ project, checkouts = [], readOnly = false }: { project?: Project; checkouts?: ProjectDetail['checkouts']; readOnly?: boolean }) {
   const [fields, setFields] = useState({
     name: project?.name ?? '',
     key_prefix: project?.key_prefix ?? 'T',
@@ -87,6 +96,7 @@ function ProjectForm({ project, checkouts = [] }: { project?: Project; checkouts
     <section className="editor" id="settings">
       <h2>{project === undefined ? 'Create' : 'Directory and board'}</h2>
       <form className="edit" onSubmit={(e) => void submit(e)}>
+        <fieldset className="plain" disabled={readOnly}>
         <div className="editor-grid">
           <label htmlFor="name">Name
             <input id="name" maxLength={80} required value={fields.name} onChange={set('name')} />
@@ -114,6 +124,7 @@ function ProjectForm({ project, checkouts = [] }: { project?: Project; checkouts
             Auto-approve finished tickets
           </label>
         </div>
+        </fieldset>
         <p className="hint">The directory is the checkout the agent edits. The checkout skill is a path inside that directory. Leave it empty to skip the check that the branch changes it. The agent still reads the skills and knowledge below.</p>
         <p className="hint">Auto-approve merges a ticket's pull request as soon as its checks pass, and marks the ticket done. Leave it off and the ticket waits in review until the pull request is approved.</p>
         <p className="hint">Tickets at a time is how many of this project's tickets can run together. Each one works in its own worktree. When the ticket is done, that branch is merged into the project directory and the worktree is removed. A ticket still waits until every dependency is done.</p>
@@ -124,20 +135,31 @@ function ProjectForm({ project, checkouts = [] }: { project?: Project; checkouts
         ))}
         <p className="hint">Pull requests go to the host of each checkout's origin remote, GitHub or Bitbucket, with the token that origin URL carries. Set it with <code>git remote set-url origin https://x-token-auth:TOKEN@bitbucket.org/WORKSPACE/REPO.git</code> or <code>https://x-access-token:TOKEN@github.com/OWNER/REPO.git</code>.</p>
         <p className="hint">The Cypress tests directory is a separate checkout, outside the project directory. When it is set, every ticket that can be fully tested in a browser gets Cypress specs written from its requirements, and the report runs them before the ticket can go to review. Leave it empty to skip Cypress for this project.</p>
-        <button type="submit" disabled={busy}>{project === undefined ? 'Create project' : 'Save'}</button>
+        {!readOnly && <button type="submit" disabled={busy}>{project === undefined ? 'Create project' : 'Save'}</button>}
       </form>
     </section>
   )
 }
 
-function Documents({ projectId, documents }: { projectId: number; documents: ProjectDocument[] }) {
+function Documents({ projectId, documents, readOnly }: { projectId: number; documents: ProjectDocument[]; readOnly: boolean }) {
   return (
     <section className="editor" id="documents">
       <h2>Skills and knowledge</h2>
       {documents.length === 0 && <p className="hint">No documents yet.</p>}
-      {documents.map((doc) => <DocumentForm key={doc.id + doc.updated_at} projectId={projectId} doc={doc} />)}
-      <h2>Add a document</h2>
-      <DocumentForm key={'new' + documents.length} projectId={projectId} />
+      {readOnly
+        ? documents.map((doc) => (
+            <details key={doc.id} className="spec">
+              <summary>{doc.title} <span className="hint">({doc.role === 'skill' ? 'Skill' : 'Knowledge'})</span></summary>
+              <pre className="evidence">{doc.body}</pre>
+            </details>
+          ))
+        : documents.map((doc) => <DocumentForm key={doc.id + doc.updated_at} projectId={projectId} doc={doc} />)}
+      {!readOnly && (
+        <>
+          <h2>Add a document</h2>
+          <DocumentForm key={'new' + documents.length} projectId={projectId} />
+        </>
+      )}
     </section>
   )
 }
@@ -188,7 +210,7 @@ function DocumentForm({ projectId, doc }: { projectId: number; doc?: ProjectDocu
   )
 }
 
-function StylePage({ projectId, style, url }: { projectId: number; style: string; url: string }) {
+function StylePage({ projectId, style, url, readOnly }: { projectId: number; style: string; url: string; readOnly: boolean }) {
   const [text, setText] = useState(style)
   const [confirm, setConfirm] = useState(false)
   const { run, busy } = useRun()
@@ -204,13 +226,14 @@ function StylePage({ projectId, style, url }: { projectId: number; style: string
           <iframe className="style-preview" title="Style page preview" src={url} sandbox="allow-scripts"></iframe>
         </>
       )}
-      <form className="edit" onSubmit={(e) => { e.preventDefault(); void run(() => api.put(`/api/projects/${projectId}/style`, { style: text })) }}>
+      {readOnly && style === '' && <p className="hint">This project has no style page.</p>}
+      {!readOnly && <form className="edit" onSubmit={(e) => { e.preventDefault(); void run(() => api.put(`/api/projects/${projectId}/style`, { style: text })) }}>
         <label htmlFor="style-body">HTML
           <textarea id="style-body" rows={16} spellCheck={false} className="code" value={text} onChange={(e) => setText(e.target.value)} />
         </label>
         <button type="submit" disabled={busy}>Save style page</button>
-      </form>
-      {style !== '' && (
+      </form>}
+      {!readOnly && style !== '' && (
         <form className="delete" onSubmit={(e) => { e.preventDefault(); void run(() => api.del(`/api/projects/${projectId}/style`)) }}>
           <label className="check"><input type="checkbox" required checked={confirm} onChange={(e) => setConfirm(e.target.checked)} /> Remove the style page</label>
           <button type="submit" className="danger" disabled={busy}>Remove style page</button>

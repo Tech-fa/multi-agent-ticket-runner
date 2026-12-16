@@ -7,7 +7,7 @@ import sqlite3
 from fastapi import APIRouter, Request
 
 from ... import php
-from ..deps import SIGNED_IN, Db, ok, project_or_404
+from ..deps import SIGNED_IN, Db, ok, require_project_member
 
 router = APIRouter(prefix="/api/projects", tags=["map"], dependencies=SIGNED_IN)
 
@@ -17,7 +17,7 @@ def map_data(project_id: int, request: Request, db: sqlite3.Connection = Db):
     """map_view_data() plus the figures map.php computed on the page."""
     from ...services.map import days_label, map_view_data
 
-    project_or_404(db, project_id, request.session)
+    require_project_member(db, request, project_id, remember=True)
     data = map_view_data(db, project_id)
     counts = {"todo": 0, "in_progress": 0, "in_review": 0, "need_help": 0, "done": 0}
     days = 0.0

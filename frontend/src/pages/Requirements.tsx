@@ -88,16 +88,16 @@ export function RequirementsPage() {
         {data && (
           <>
             <p className="lede">Every requirement of the project, the tickets that deliver it and the acceptance criteria that prove it. A requirement is done when every ticket that delivers it is done. Tick requirements and ask the agent to draft tickets for them; you accept or discard what it proposes.</p>
-            <AddRequirement key={data.total} projectId={projectId} data={data} open={data.total === 0} />
+            {data.can_edit && <AddRequirement key={data.total} projectId={projectId} data={data} open={data.total === 0} />}
             {data.drafts.length > 0 && (
               <section className="drafts" aria-labelledby="drafts-title">
                 <h2 id="drafts-title">Agent drafts</h2>
                 {data.stopped_with_open_drafts && <p className="error">This project is stopped. Start it on the board; that starts the agent for queued drafts.</p>}
-                {data.drafts.map((d) => <DraftView key={d.id} projectId={projectId} draft={d} />)}
+                {data.drafts.map((d) => <DraftView key={d.id} projectId={projectId} draft={d} canEdit={data.can_edit} />)}
               </section>
             )}
             {data.total === 0 ? (
-              <p className="lede">No requirements yet. Add one above, or import a work items file with a <code>requirements</code> list.</p>
+              <p className="lede">{data.can_edit ? <>No requirements yet. Add one above, or import a work items file with a <code>requirements</code> list.</> : 'No requirements yet.'}</p>
             ) : (
               <>
                 <nav className="req-filters" aria-label="Filter requirements">
@@ -117,7 +117,7 @@ export function RequirementsPage() {
                     ))}
                   </nav>
                 )}
-                <form id="draft-form" className="draft-form" onSubmit={(e) => void queueDraft(e)}>
+                {data.can_edit && <form id="draft-form" className="draft-form" onSubmit={(e) => void queueDraft(e)}>
                   <label>Note for the agent <span className="hint">optional: grouping, priorities, what to avoid</span>
                     <textarea rows={2} maxLength={4000} value={note} onChange={(e) => setNote(e.target.value)} />
                   </label>
@@ -125,7 +125,7 @@ export function RequirementsPage() {
                     Draft tickets for the ticked requirements{picked.size > 0 ? ' (' + picked.size + ')' : ''}
                   </button>
                   <span className="hint">The agent links them to existing tickets or drafts new ones. Nothing reaches the board until you accept.</span>
-                </form>
+                </form>}
                 <table className="req-table">
                   <thead>
                     <tr>
@@ -146,6 +146,7 @@ export function RequirementsPage() {
                         data={data}
                         picked={picked.has(row.id)}
                         onPick={(on) => toggle(row.id, on)}
+                        canEdit={data.can_edit}
                       />
                     ))}
                   </tbody>
@@ -206,9 +207,10 @@ interface LineProps {
   data: Data
   picked: boolean
   onPick: (on: boolean) => void
+  canEdit: boolean
 }
 
-function RequirementLine({ projectId, row, data, picked, onPick }: LineProps) {
+function RequirementLine({ projectId, row, data, picked, onPick, canEdit }: LineProps) {
   const req = row.requirement
   const [fields, setFields] = useState({ kind: req.kind ?? '', priority: req.priority ?? '', text: req.text ?? '', source: req.source ?? '' })
   const { run, busy } = useRun()
@@ -218,7 +220,7 @@ function RequirementLine({ projectId, row, data, picked, onPick }: LineProps) {
 
   return (
     <tr id={'req-' + row.id}>
-      <td>{row.in_catalogue && <input type="checkbox" form="draft-form" aria-label={'Pick ' + row.id} checked={picked} onChange={(e) => onPick(e.target.checked)} />}</td>
+      <td>{canEdit && row.in_catalogue && <input type="checkbox" form="draft-form" aria-label={'Pick ' + row.id} checked={picked} onChange={(e) => onPick(e.target.checked)} />}</td>
       <th scope="row">
         {row.id}
         {req.kind && <><br /><span className="chip">{data.kinds[req.kind] ?? req.kind}</span></>}
@@ -228,7 +230,7 @@ function RequirementLine({ projectId, row, data, picked, onPick }: LineProps) {
       <td>
         {req.text}
         {req.source && <><br /><span className="hint">{req.source}</span></>}
-        {row.in_catalogue && (
+        {canEdit && row.in_catalogue && (
           <details className="req-edit">
             <summary>Edit</summary>
             <form
@@ -266,7 +268,7 @@ function RequirementLine({ projectId, row, data, picked, onPick }: LineProps) {
   )
 }
 
-function DraftView({ projectId, draft }: { projectId: number; draft: Draft }) {
+function DraftView({ projectId, draft, canEdit }: { projectId: number; draft: Draft; canEdit: boolean }) {
   const { run, busy } = useRun()
   const board = `/projects/${projectId}/board`
   const base = `/api/projects/${projectId}/drafts/${draft.id}`
@@ -325,7 +327,7 @@ function DraftView({ projectId, draft }: { projectId: number; draft: Draft }) {
           ))}
         </>
       )}
-      {(draft.can_accept || draft.can_retry || draft.can_discard) && (
+      {canEdit && (draft.can_accept || draft.can_retry || draft.can_discard) && (
         <div className="draft-actions">
           {draft.can_accept && <button type="button" disabled={busy} onClick={() => void run(() => api.post(`${base}/accept`))}>Accept: add to the board</button>}
           {draft.can_retry && <button type="button" className="secondary" disabled={busy} onClick={() => void run(() => api.post(`${base}/retry`))}>Retry</button>}

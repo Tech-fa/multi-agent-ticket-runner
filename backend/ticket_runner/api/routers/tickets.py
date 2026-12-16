@@ -19,8 +19,11 @@ from ..deps import (
     confirmed,
     natural_key,
     ok,
-    project_or_404,
+    project_role,
     reconcile,
+    require_project_member,
+    require_project_owner,
+    user_of,
 )
 from ..forms import php_files, post_from_ticket_input, read_body, text
 from .projects import project_out
@@ -178,6 +181,25 @@ def _ticket_or_404(db: sqlite3.Connection, key: str) -> dict:
         raise ApiError(404, "That ticket does not exist.") from None
 
 
+def _ticket_for(db: sqlite3.Connection, request: Request, key: str, write: bool = False) -> tuple[dict, str]:
+    """(ticket, role). Someone outside the ticket's project gets 404, as if it did not exist. With
+    write=True, a member gets 403: only an owner (or the admin) changes tickets."""
+    ticket = _ticket_or_404(db, key)
+    project_id = php.to_int(ticket.get("project_id") or 0)
+    if project_id == 0 and project_role(db, user_of(request), 0) == "admin":
+        return ticket, "admin"  # a legacy ticket with no project: only the admin reaches it
+    try:
+        if write:
+            _, role = require_project_owner(db, request, project_id)
+        else:
+            _, role = require_project_member(db, request, project_id)
+    except ApiError as e:
+        if e.status_code == 404:
+            raise ApiError(404, "That ticket does not exist.") from None
+        raise
+    return ticket, role
+
+
 # --- the board ---------------------------------------------------------------------------------------
 
 @router.get("/projects/{project_id}/board")
@@ -187,7 +209,7 @@ def board(project_id: int, request: Request, epic: str = "", db: sqlite3.Connect
     from ...services.tickets import attachments_by_ticket, list_tickets, order_column, ticket_columns
     from ...services.workitems import list_epics
 
-    project_or_404(db, project_id, request.session)
+    _, role = require_project_member(db, request, project_id, remember=True)
     runner_error = reconcile(db)
     project = project_by_id(db, project_id)
     assert project is not None
@@ -235,7 +257,9 @@ def board(project_id: int, request: Request, epic: str = "", db: sqlite3.Connect
             problems.append({"field": field, "label": label, "problem": problem,
                              "message": "Pull requests cannot be opened: the " + label + " " + problem + "."})
     return ok({
-        "project": project_out(project),
+        "project": project_out(project, role),
+        "role": role,
+        "can_edit": role in ("owner", "admin"),
         "runner_error": runner_error,
         "directory_missing": str(project.get("directory") or "") == "",
         "checkout_problems": problems,
@@ -294,7 +318,7 @@ def new_ticket_form(project_id: int, request: Request, epic: str = "", bug_of: s
     from ...services.tickets import list_tickets, ticket_input_from_row
     from ...services.workitems import list_epics
 
-    project_or_404(db, project_id, request.session)
+    require_project_member(db, request, project_id, remember=True)
     epic_filter = epic if epic != "" and epic in list_epics(db, project_id) else ""
     blank = {"ticket_key": "", "status": "todo", "summary": "", "description": "", "epic": epic_filter, "priority": "",
              "phase": None, "estimate_days": None, "depends_on": "", "spec": ""}
@@ -307,12 +331,12 @@ def new_ticket_form(project_id: int, request: Request, epic: str = "", bug_of: s
 
 
 @router.get("/tickets/{key}")
-def ticket_get(key: str, db: sqlite3.Connection = Db):
+def ticket_get(key: str, request: Request, db: sqlite3.Connection = Db):
     """One ticket with its edit form. input is null while it is in progress (it cannot be edited)."""
     from ...services.tickets import list_ticket_attachments, ticket_form_has_details, ticket_input_from_row
     from ...services.workitems import list_epics, ticket_spec, ticket_status_map
 
-    ticket = _ticket_or_404(db, key)
+    ticket, role = _ticket_for(db, request, key)
     project_id = php.to_int(ticket.get("project_id") or 0)
     card = ticket_out(ticket, status_by_key=ticket_status_map(db), files=list_ticket_attachments(db, key),
                       epics=list_epics(db, project_id), req_text=requirement_text(db, project_id))
@@ -327,6 +351,8 @@ def ticket_get(key: str, db: sqlite3.Connection = Db):
     return ok({
         "ticket": card,
         "editable": editable,
+        "role": role,
+        "can_edit": role in ("owner", "admin"),
         "input": input,
         "details_open": input is not None and (spec is not None or ticket_form_has_details(input)),
         "needed_by": needed_by,
@@ -339,7 +365,7 @@ async def ticket_create(project_id: int, request: Request, db: sqlite3.Connectio
     """Create from the full form. JSON (the "input" shape), or multipart with a "data" JSON field and files."""
     from ...services.tickets import create_ticket_from_form, save_uploaded_files, ticket_input_from_post
 
-    project = project_or_404(db, project_id, request.session)
+    project, _ = require_project_owner(db, request, project_id, remember=True)
     body, uploads = await read_body(request)
     input = ticket_input_from_post(post_from_ticket_input(body))
     try:
@@ -360,7 +386,7 @@ async def ticket_create(project_id: int, request: Request, db: sqlite3.Connectio
 async def ticket_update(key: str, request: Request, db: sqlite3.Connection = Db):
     from ...services.tickets import save_ticket_edit, save_uploaded_files, ticket_input_from_post
 
-    _ticket_or_404(db, key)
+    _ticket_for(db, request, key, write=True)
     body, uploads = await read_body(request)
     input = ticket_input_from_post(post_from_ticket_input(body))
     try:
@@ -378,10 +404,10 @@ async def ticket_update(key: str, request: Request, db: sqlite3.Connection = Db)
 
 
 @router.delete("/tickets/{key}")
-def ticket_delete(key: str, confirm: str = "", db: sqlite3.Connection = Db):
+def ticket_delete(key: str, request: Request, confirm: str = "", db: sqlite3.Connection = Db):
     from ...services.tickets import delete_ticket
 
-    _ticket_or_404(db, key)
+    _ticket_for(db, request, key, write=True)
     if not confirmed(confirm):
         raise ValueError("Tick the box to delete the ticket.")
     affected = delete_ticket(db, key, attachments_dir())
@@ -396,7 +422,7 @@ async def ticket_move(key: str, request: Request, db: sqlite3.Connection = Db):
     """direction: up, down or place (with position, 1-based)."""
     from ...services.tickets import move_ticket
 
-    _ticket_or_404(db, key)
+    _ticket_for(db, request, key, write=True)
     body, _ = await read_body(request)
     position = None
     raw = text(body, "position") if body.get("position") is not None else ""
@@ -412,17 +438,17 @@ async def ticket_move(key: str, request: Request, db: sqlite3.Connection = Db):
 async def ticket_requeue(key: str, request: Request, db: sqlite3.Connection = Db):
     from ...services.tickets import requeue_ticket
 
-    _ticket_or_404(db, key)
+    _ticket_for(db, request, key, write=True)
     body, _ = await read_body(request)
     requeue_ticket(db, key, text(body, "answer"))
     return ok({"key": key})
 
 
 @router.post("/tickets/{key}/stop")
-def ticket_stop(key: str, db: sqlite3.Connection = Db):
+def ticket_stop(key: str, request: Request, db: sqlite3.Connection = Db):
     from ...services.tickets import stop_running_ticket
 
-    _ticket_or_404(db, key)
+    _ticket_for(db, request, key, write=True)
     stop_running_ticket(db, key)
     return ok({"key": key})
 
@@ -433,7 +459,7 @@ def ticket_stop(key: str, db: sqlite3.Connection = Db):
 async def files_upload(key: str, request: Request, db: sqlite3.Connection = Db):
     from ...services.tickets import list_ticket_attachments, save_uploaded_files
 
-    _ticket_or_404(db, key)
+    _ticket_for(db, request, key, write=True)
     _, uploads = await read_body(request)
     if not uploads:
         raise ValueError("Choose a file.")
@@ -443,9 +469,13 @@ async def files_upload(key: str, request: Request, db: sqlite3.Connection = Db):
 
 
 @router.delete("/files/{file_id}")
-def file_remove(file_id: int, db: sqlite3.Connection = Db):
+def file_remove(file_id: int, request: Request, db: sqlite3.Connection = Db):
+    from ...db import fetch_value
     from ...services.tickets import delete_attachment
 
+    ticket_key = fetch_value(db, "SELECT ticket_key FROM attachments WHERE id = :id", {"id": file_id})
+    if ticket_key is not None:
+        _ticket_for(db, request, str(ticket_key), write=True)
     delete_attachment(db, file_id, attachments_dir())
     return ok({"id": file_id})
 
@@ -453,10 +483,10 @@ def file_remove(file_id: int, db: sqlite3.Connection = Db):
 # --- chat --------------------------------------------------------------------------------------------
 
 @router.get("/tickets/{key}/chat")
-def ticket_chat(key: str, db: sqlite3.Connection = Db):
+def ticket_chat(key: str, request: Request, db: sqlite3.Connection = Db):
     from ...services.runner import ticket_agent_file, ticket_chat_entries
 
-    ticket = _ticket_or_404(db, key)
+    ticket, _ = _ticket_for(db, request, key)
     path = ticket_agent_file(key, "log")
     raw = ""
     if os.path.isfile(path):

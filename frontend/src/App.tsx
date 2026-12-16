@@ -3,10 +3,14 @@ import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/reac
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { ApiError, setUnauthorizedHandler } from './api'
 import { FlashProvider } from './flash'
+import { AdminPage } from './pages/Admin'
 import { BoardPage } from './pages/Board'
 import { ChatPage } from './pages/Chat'
+import { DevicePage } from './pages/Device'
 import { HomePage } from './pages/Home'
+import { JoinPage } from './pages/Join'
 import { LoginPage } from './pages/Login'
+import { ProfilePage } from './pages/Profile'
 import { MapPage } from './pages/Map'
 import { RequirementsPage } from './pages/Requirements'
 import { SettingsPage } from './pages/Settings'
@@ -47,6 +51,10 @@ export default function App() {
           <Routes>
             <Route path="/login" element={<LoginPage />} />
             <Route path="/" element={<HomePage />} />
+            <Route path="/join" element={<JoinPage />} />
+            <Route path="/profile" element={<ProfilePage />} />
+            <Route path="/admin" element={<AdminPage />} />
+            <Route path="/device" element={<DevicePage />} />
             <Route path="/projects/new" element={<SettingsPage />} />
             <Route path="/projects/:id" element={<ProjectRedirect />} />
             <Route path="/projects/:id/board" element={<BoardPage />} />
