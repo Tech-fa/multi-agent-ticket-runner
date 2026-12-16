@@ -355,18 +355,25 @@ def upsert_pr(db: sqlite3.Connection, repo: str, pr: dict) -> dict:
     head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
     user = pr.get("user") if isinstance(pr.get("user"), dict) else {}
     sha = str(head.get("sha") or "")
+    gh_updated = str(pr.get("updated_at") or "")
     old = pr_state_row(db, repo, number)
+    if old is not None and gh_updated != "" and str(old.get("gh_updated_at") or "") > gh_updated:
+        return old  # an older snapshot delivered late: keep the newer state (GitHub's timestamps are ISO, UTC, Z)
     checks = old["checks"] if old is not None and old["head_sha"] == sha else summarize_checks({})
     reviews = old["reviews"] if old is not None else summarize_reviews({})
     db.execute(
-        """INSERT INTO pr_state (repo, number, head_ref, head_sha, state, merged, mergeable, author_login, reviews, checks, updated_at)
-         VALUES (:repo, :n, :ref, :sha, :state, :merged, :mergeable, :author, :reviews, :checks, :now)
+        """INSERT INTO pr_state (repo, number, head_ref, head_sha, state, merged, mergeable, author_login, reviews, checks,
+                                 updated_at, gh_updated_at)
+         VALUES (:repo, :n, :ref, :sha, :state, :merged, :mergeable, :author, :reviews, :checks, :now, :gh)
          ON CONFLICT(repo, number) DO UPDATE SET head_ref = excluded.head_ref, head_sha = excluded.head_sha,
             state = excluded.state, merged = excluded.merged, mergeable = excluded.mergeable,
-            author_login = excluded.author_login, checks = excluded.checks, updated_at = excluded.updated_at""",
+            author_login = excluded.author_login, checks = excluded.checks, updated_at = excluded.updated_at,
+            gh_updated_at = CASE WHEN excluded.gh_updated_at = '' THEN pr_state.gh_updated_at
+                                 ELSE excluded.gh_updated_at END""",
         {"repo": repo, "n": number, "ref": str(head.get("ref") or ""), "sha": sha, "state": str(pr.get("state") or ""),
          "merged": 1 if pr.get("merged") or pr.get("merged_at") else 0, "mergeable": _mergeable(pr.get("mergeable")),
-         "author": str(user.get("login") or ""), "reviews": json.dumps(reviews), "checks": json.dumps(checks), "now": now_iso()},
+         "author": str(user.get("login") or ""), "reviews": json.dumps(reviews), "checks": json.dumps(checks), "now": now_iso(),
+         "gh": gh_updated},
     )
     return pr_state_row(db, repo, number) or {}
 
@@ -390,17 +397,19 @@ def _on_pull_request(db: sqlite3.Connection, event: str, payload: dict) -> str:
     pr = payload.get("pull_request")
     if repo == "" or not isinstance(pr, dict) or not projects_for_repo(db, repo):
         return "ignored"
-    row = upsert_pr(db, repo, pr)
-    if event == "pull_request_review" and isinstance(payload.get("review"), dict):
-        by_user = dict((row.get("reviews") or {}).get("by_user") or {})
-        review = dict(payload["review"])
-        if str(payload.get("action") or "") == "dismissed":
-            review["state"] = "DISMISSED"
-        _add_review(by_user, review)
-        row = _save_json(db, repo, int(row["number"]), "reviews", summarize_reviews(by_user))
-        comment = comment_from_github(review, "review")
-        if comment is not None and str(payload.get("action") or "") != "dismissed":
-            row = _save_comments(db, repo, int(row["number"]), merge_comments(row.get("comments") or [], [comment]))
+    # Read-modify-write under the write lock: concurrent deliveries for one pull request must not lose updates.
+    with transaction(db):
+        row = upsert_pr(db, repo, pr)
+        if event == "pull_request_review" and isinstance(payload.get("review"), dict):
+            by_user = dict((row.get("reviews") or {}).get("by_user") or {})
+            review = dict(payload["review"])
+            if str(payload.get("action") or "") == "dismissed":
+                review["state"] = "DISMISSED"
+            _add_review(by_user, review)
+            row = _save_json(db, repo, int(row["number"]), "reviews", summarize_reviews(by_user))
+            comment = comment_from_github(review, "review")
+            if comment is not None and str(payload.get("action") or "") != "dismissed":
+                row = _save_comments(db, repo, int(row["number"]), merge_comments(row.get("comments") or [], [comment]))
     on_pr_state_changed(db, row)
     return f"{event} #{row.get('number')}"
 
@@ -425,11 +434,14 @@ def _on_comment(db: sqlite3.Connection, event: str, payload: dict) -> str:
     else:
         pr = payload.get("pull_request") if isinstance(payload.get("pull_request"), dict) else {}
         number, kind = int(pr.get("number") or 0), "inline"
-    row = pr_state_row(db, repo, number)
     comment = comment_from_github(payload.get("comment") if isinstance(payload.get("comment"), dict) else {}, kind)
-    if row is None or comment is None:
+    if comment is None:
         return "ignored"
-    row = _save_comments(db, repo, number, merge_comments(row.get("comments") or [], [comment]))
+    with transaction(db):  # read-modify-write of the stored comments under the write lock
+        row = pr_state_row(db, repo, number)
+        if row is None:
+            return "ignored"
+        row = _save_comments(db, repo, number, merge_comments(row.get("comments") or [], [comment]))
     on_pr_state_changed(db, row)
     return f"{event} #{number}"
 
@@ -461,16 +473,25 @@ def _on_checks(db: sqlite3.Connection, event: str, payload: dict, client: GitHub
         update = None  # a suite says nothing per check: read them all again when we can
     done = 0
     for number in _check_targets(db, repo, sha, prs):
+        if update is not None:
+            # Many check_run events for one commit arrive together: merge each into the stored set under the
+            # write lock, or two deliveries read the same set and the second write drops the first's result.
+            with transaction(db):
+                row = pr_state_row(db, repo, number)
+                if row is None or row["head_sha"] != sha:
+                    continue  # unknown pull request, or checks of an older commit
+                runs = dict((row.get("checks") or {}).get("runs") or {})
+                runs.update(update)
+                urls = dict((row.get("checks") or {}).get("urls") or {})
+                urls.update(url)
+                row = _save_json(db, repo, number, "checks", summarize_checks(runs, urls))
+            on_pr_state_changed(db, row)
+            done += 1
+            continue
         row = pr_state_row(db, repo, number)
         if row is None or row["head_sha"] != sha:
             continue  # unknown pull request, or checks of an older commit
-        if update is not None:
-            runs = dict((row.get("checks") or {}).get("runs") or {})
-            runs.update(update)
-            urls = dict((row.get("checks") or {}).get("urls") or {})
-            urls.update(url)
-            row = _save_json(db, repo, number, "checks", summarize_checks(runs, urls))
-        elif client is not None:
+        if client is not None:
             row = refresh_checks(db, client, repo, number, sha, _installation_for(db, repo, payload))
         on_pr_state_changed(db, row)
         done += 1

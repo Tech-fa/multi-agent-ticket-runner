@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
+import time
 from typing import Any, Iterable
 
 from .config import app_root, data_dir, env_value
@@ -26,8 +28,25 @@ def connect(path: str) -> sqlite3.Connection:
     db.row_factory = _dict_row
     db.execute("PRAGMA busy_timeout = 5000")
     if path != ":memory:":
-        db.execute("PRAGMA journal_mode = WAL")
+        _use_wal(db)
     return db
+
+
+def _use_wal(db: sqlite3.Connection, attempts: int = 100) -> None:
+    """Switch the file to WAL once. WAL is stored in the file, so later connections find it set. The switch
+    needs an exclusive lock and SQLite's busy timeout does not cover it, so two processes opening a new file at
+    the same moment (web and worker on a fresh install) can see "database is locked": retry for a few seconds."""
+    for attempt in range(attempts):
+        try:
+            mode = db.execute("PRAGMA journal_mode").fetchone()
+            if mode is not None and str(next(iter(mode.values()))).lower() == "wal":
+                return
+            db.execute("PRAGMA journal_mode = WAL")
+            return
+        except sqlite3.OperationalError as e:
+            if "locked" not in str(e).lower() and "busy" not in str(e).lower() or attempt == attempts - 1:
+                raise
+            time.sleep(0.05)
 
 
 def database_path() -> str:
@@ -41,8 +60,35 @@ def open_database(path: str | None = None) -> sqlite3.Connection:
         if directory:
             os.makedirs(directory, mode=0o700, exist_ok=True)
     db = connect(path)
-    migrate(db)
+    if path == ":memory:":
+        migrate(db)
+        return db
+    key = os.path.realpath(path)
+    if key not in _MIGRATED:
+        with _MIGRATE_LOCK:
+            if key not in _MIGRATED:
+                migrate_locked(db)
+                _MIGRATED.add(key)
     return db
+
+
+# Paths this process has already migrated. Migrating on every request (as the PHP did) is wasted work, and two
+# processes (web and worker) migrating at the same moment could both try the same ALTER TABLE.
+_MIGRATED: set[str] = set()
+_MIGRATE_LOCK = threading.Lock()
+
+
+def migrate_locked(db: sqlite3.Connection) -> None:
+    """migrate() inside BEGIN IMMEDIATE: SQLite DDL is transactional, so a second process waits for the write
+    lock (busy_timeout) and then finds every table and column already there."""
+    with transaction(db):
+        migrate(db)
+
+
+def forget_migrations() -> None:
+    """Tests that replace a database file at the same path call this so the next open migrates it again."""
+    with _MIGRATE_LOCK:
+        _MIGRATED.clear()
 
 
 def memory_db() -> sqlite3.Connection:
@@ -271,6 +317,8 @@ def _migrate_jobs(db: sqlite3.Connection) -> None:
     db.execute("CREATE INDEX IF NOT EXISTS job_runs_user ON job_runs (user_id, ended_at)")
     db.execute("CREATE INDEX IF NOT EXISTS job_runs_ticket ON job_runs (ticket_key)")
     add_missing_columns(db, "pr_state", {"comments": "TEXT NOT NULL DEFAULT '[]'"})
+    # GitHub's own updated_at of the last pull request object stored: webhooks can arrive out of order.
+    add_missing_columns(db, "pr_state", {"gh_updated_at": "TEXT NOT NULL DEFAULT ''"})
     # A merge job claimed while GitHub had not computed mergeable yet (null): its failure does not count.
     add_missing_columns(db, "job_runs", {"mergeable_unknown": "INTEGER NOT NULL DEFAULT 0"})
 
