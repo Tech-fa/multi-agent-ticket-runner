@@ -186,6 +186,7 @@ def delete_project(db: sqlite3.Connection, id: int) -> None:
     if to_int(fetch_value(db, "SELECT COUNT(*) FROM tickets WHERE project_id = :id", {"id": id})) > 0:
         raise ValueError("Delete the tickets on this project first.")
     db.execute("DELETE FROM project_documents WHERE project_id = :id", {"id": id})
+    db.execute("DELETE FROM project_skill_cache WHERE project_id = :id", {"id": id})
     db.execute("DELETE FROM project_styles WHERE project_id = :id", {"id": id})
     db.execute("DELETE FROM epics WHERE project_id = :id", {"id": id})
     db.execute("DELETE FROM work_item_meta WHERE project_id = :id", {"id": id})
@@ -258,10 +259,13 @@ def _read(path: str) -> str:
         return fh.read()
 
 
+DEFAULT_TICKET_SKILL = "Branch name is the ticket key. Open one pull request and report with the report command.\n"
+
+
 def seed_project_documents(db: sqlite3.Connection, project_id: int, copy_static_knowledge: bool) -> None:
     root = app_root()
     skill_file = root + "/docs/skill.md"
-    skill = _read(skill_file) if os.path.isfile(skill_file) else "Branch name is the ticket key. Open one pull request and report with the report command.\n"
+    skill = _read(skill_file) if os.path.isfile(skill_file) else DEFAULT_TICKET_SKILL
     save_project_document(db, project_id, 0, "skill", "Ticket skill", skill)
     if copy_static_knowledge:
         if os.path.isfile(root + "/docs/project-plan.md"):

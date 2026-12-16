@@ -41,6 +41,9 @@ def project_out(project: dict, role: str | None = None) -> dict:
         "cypress_directory": str(project.get("cypress_directory") or ""),
         "auto_approve": project_auto_approve(project),
         "parallel": project_parallel_limit(project),
+        "github_repo": str(project.get("github_repo") or ""),
+        "installed": int(project.get("installation_id") or 0) > 0,
+        "review_threshold": int(project.get("review_threshold") or 3),
         "runner": runner_label(project),
         "hue": chrome_hue(str(project["name"])),
         "initials": chrome_initials(str(project["name"])),
@@ -49,6 +52,45 @@ def project_out(project: dict, role: str | None = None) -> dict:
         "role": role,
         "can_edit": role in ("owner", "admin"),
     }
+
+
+def _linked_repo(body: dict) -> tuple[str, int | None]:
+    """(owner/name, installation id) for the github_repo field: '' unlinks. Raises RepoNotInstalled (400 with the
+    install link) when the App is not installed on that repository."""
+    from ...services.github_app import app_client, clean_github_repo
+    from ...services.github_sync import check_repo_installed
+
+    repo = clean_github_repo(text(body, "github_repo"))
+    if repo == "":
+        return "", None
+    client = app_client()
+    try:
+        return repo, check_repo_installed(client, repo)
+    finally:
+        if client is not None:
+            client.close()
+
+
+def _not_installed(e) -> object:
+    return ok({"error": str(e), "install_url": e.install_url, "github_repo": e.repo}, 400)
+
+
+def _refresh_quietly(db: sqlite3.Connection, project_id: int) -> None:
+    """Read ticket-runner.yml right after a repository is linked. A failure is stored on the project and shown
+    on its GitHub panel; it never fails the save."""
+    from ...services.github_app import GitHubAppError, app_client
+    from ...services.project_config import refresh_project_config
+    from ...services.projects import project_by_id
+
+    project = project_by_id(db, project_id)
+    client = app_client()
+    if project is None or client is None or str(project.get("github_repo") or "") == "":
+        return
+    with client:
+        try:
+            refresh_project_config(db, project, client)
+        except (GitHubAppError, ValueError):
+            pass
 
 
 def checkouts(project: dict) -> list[dict]:
@@ -86,10 +128,15 @@ def projects_list(request: Request, db: sqlite3.Connection = Db):
 @router.post("")
 async def project_create(request: Request, db: sqlite3.Connection = Db, admin: dict = AdminUser):
     """Only the admin creates projects. The creator becomes the project's first owner."""
+    from ...services.github_sync import RepoNotInstalled, set_project_repo, set_review_threshold
     from ...services.members import add_owner
     from ...services.projects import create_project, project_by_id, set_project_auto_approve, set_project_parallel
 
     body, _ = await read_body(request)
+    try:
+        repo, installation_id = _linked_repo(body)
+    except RepoNotInstalled as e:
+        return _not_installed(e)
     project = create_project(
         db,
         text(body, "name"),
@@ -106,6 +153,11 @@ async def project_create(request: Request, db: sqlite3.Connection = Db, admin: d
         set_project_auto_approve(db, pid, True)
     if "parallel" in body:
         set_project_parallel(db, pid, text(body, "parallel"))
+    if "review_threshold" in body:
+        set_review_threshold(db, pid, text(body, "review_threshold"))
+    if repo != "":
+        set_project_repo(db, pid, repo, installation_id)
+        _refresh_quietly(db, pid)
     request.session["project_id"] = pid
     return ok({"project": project_out(project_by_id(db, pid) or project, "admin"), "notice": "Created " + str(project["name"]) + "."}, 201)
 
@@ -132,11 +184,22 @@ def project_get(project_id: int, request: Request, db: sqlite3.Connection = Db):
 
 @router.put("/{project_id}")
 async def project_save(project_id: int, request: Request, db: sqlite3.Connection = Db):
-    """Save the settings. A field left out keeps its stored value (cypress_directory, auto_approve, parallel)."""
+    """Save the settings. A field left out keeps its stored value (cypress_directory, auto_approve, parallel,
+    github_repo, review_threshold)."""
+    from ...services.github_app import clean_github_repo
+    from ...services.github_sync import RepoNotInstalled, set_project_repo, set_review_threshold
     from ...services.projects import project_by_id, set_project_auto_approve, set_project_parallel, update_project
 
     project, role = require_project_owner(db, request, project_id)
     body, _ = await read_body(request)
+    old_repo = str(project.get("github_repo") or "")
+    repo_change = None
+    # An unchanged repository is not checked again (the App may be down, or not configured on this server).
+    if "github_repo" in body and clean_github_repo(text(body, "github_repo")).lower() != old_repo.lower():
+        try:
+            repo_change = _linked_repo(body)
+        except RepoNotInstalled as e:
+            return _not_installed(e)
     update_project(
         db,
         project_id,
@@ -151,6 +214,14 @@ async def project_save(project_id: int, request: Request, db: sqlite3.Connection
         set_project_auto_approve(db, project_id, confirmed(body.get("auto_approve")))
     if "parallel" in body:
         set_project_parallel(db, project_id, text(body, "parallel", "1"))
+    if "review_threshold" in body:
+        set_review_threshold(db, project_id, text(body, "review_threshold"))
+    if repo_change is not None:
+        set_project_repo(db, project_id, repo_change[0], repo_change[1])
+    saved = project_by_id(db, project_id) or project
+    if str(saved.get("github_repo") or "") != "" and (
+            repo_change is not None or str(saved.get("base_branch")) != str(project.get("base_branch"))):
+        _refresh_quietly(db, project_id)
     return ok({"project": project_out(project_by_id(db, project_id) or project, role), "notice": "Saved the project."})
 
 

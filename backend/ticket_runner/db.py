@@ -190,6 +190,59 @@ def migrate(db: sqlite3.Connection) -> None:
         )"""
     )
     _migrate_users(db)
+    _migrate_github(db)
+
+
+def _migrate_github(db: sqlite3.Connection) -> None:
+    """Phase 2 step 2: a project is a GitHub repository read through the server's GitHub App."""
+    add_missing_columns(db, "projects", {
+        "github_repo": "TEXT NOT NULL DEFAULT ''",
+        "installation_id": "INTEGER",
+        "review_threshold": "INTEGER NOT NULL DEFAULT 3",
+        "default_branch": "TEXT NOT NULL DEFAULT ''",
+        "config_sha": "TEXT NOT NULL DEFAULT ''",
+        "config_json": "TEXT NOT NULL DEFAULT ''",
+        "config_error": "TEXT NOT NULL DEFAULT ''",
+        "config_warnings": "TEXT NOT NULL DEFAULT ''",
+        "config_checked_at": "TEXT NOT NULL DEFAULT ''",
+    })
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS project_skill_cache (
+            id INTEGER PRIMARY KEY,
+            project_id INTEGER NOT NULL,
+            path TEXT NOT NULL,
+            sha TEXT NOT NULL DEFAULT '',
+            size INTEGER NOT NULL DEFAULT 0,
+            content TEXT NOT NULL DEFAULT '',
+            kind TEXT NOT NULL DEFAULT 'always',
+            fetched_at TEXT NOT NULL,
+            UNIQUE (project_id, path)
+        )"""
+    )
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS github_deliveries (
+            delivery_id TEXT PRIMARY KEY,
+            event TEXT NOT NULL DEFAULT '',
+            received_at TEXT NOT NULL
+        )"""
+    )
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS pr_state (
+            repo TEXT NOT NULL COLLATE NOCASE,
+            number INTEGER NOT NULL,
+            head_ref TEXT NOT NULL DEFAULT '',
+            head_sha TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL DEFAULT '',
+            merged INTEGER NOT NULL DEFAULT 0,
+            mergeable INTEGER,
+            author_login TEXT NOT NULL DEFAULT '',
+            reviews TEXT NOT NULL DEFAULT '{}',
+            checks TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (repo, number)
+        )"""
+    )
+    db.execute("CREATE INDEX IF NOT EXISTS pr_state_sha ON pr_state (repo, head_sha)")
 
 
 def _migrate_users(db: sqlite3.Connection) -> None:

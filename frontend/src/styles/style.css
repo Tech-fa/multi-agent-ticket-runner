@@ -1018,3 +1018,29 @@ textarea.code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; fon
 a.create-btn { display: inline-flex; align-items: center; justify-content: center; width: 2rem; height: 2rem; padding: 0; }
 .req-preview { margin: 0.25rem 0 0; padding-left: 1.1rem; font-size: 0.9rem; }
 .req-preview li { margin: 0.15rem 0; }
+
+/* Project settings: the GitHub panel (ticket-runner.yml, skills) and the export preview. */
+.evidence.config-error {
+    color: var(--danger);
+    border-color: var(--danger);
+    font-weight: 600;
+}
+
+.evidence.skill-text { max-height: 28rem; }
+
+.skill-list {
+    margin: 0 0 0.75rem;
+    padding-left: 1.25rem;
+}
+
+.skill-list li { margin: 0.25rem 0; }
+
+button.link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+}

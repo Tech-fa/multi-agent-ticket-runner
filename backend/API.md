@@ -28,8 +28,8 @@ under `/api/` is JSON. OpenAPI: `/api/docs`.
 - **Notices:** a successful change often returns `notice`, the text the PHP page flashed.
 - **Bodies:** JSON, unless an endpoint says multipart. `confirm` is a query parameter: `?confirm=yes`
   (or `1`/`true`).
-- Every route needs a login except `/api/session*`, `/api/auth/*`, `POST /api/device/start` and
-  `POST /api/device/token`.
+- Every route needs a login except `/api/session*`, `/api/auth/*`, `POST /api/device/start`,
+  `POST /api/device/token` and `POST /api/github/webhook` (signature-checked instead).
 
 ## Roles
 
@@ -49,10 +49,10 @@ on `Project`, on the board, on `GET /api/tickets/{key}` and on the requirements 
 
 | Who | Routes |
 |---|---|
-| anyone | `GET /api/session`, `POST /api/session/login\|logout`, `GET /api/auth/github/*`, `POST /api/device/start\|token` |
+| anyone | `GET /api/session`, `POST /api/session/login\|logout`, `GET /api/auth/github/*`, `POST /api/device/start\|token`, `POST /api/github/webhook` (HMAC) |
 | signed in | `GET /api/projects` (only visible ones), `GET /api/projects/directory`, `POST /api/projects/{id}/join\|leave`, `/api/tokens*`, `GET /api/device`, `POST /api/device/approve` |
-| member+ | `GET` board, ticket-form, ticket, chat, map, requirements, project detail, style, style-page, members, file download |
-| owner+ | `PUT /api/projects/{id}` and parallel/auto-approve/cypress-directory, start/stop, documents, style writes, ticket create/edit/delete/move/requeue/stop, file upload/delete, import, requirement writes, drafts queue/accept/discard/retry |
+| member+ | `GET` board, ticket-form, ticket, chat, map, requirements, project detail, style, style-page, members, file download, github, skills |
+| owner+ | `PUT /api/projects/{id}` and parallel/auto-approve/cypress-directory, start/stop, documents, style writes, `POST github/refresh`, `GET export`, ticket create/edit/delete/move/requeue/stop, file upload/delete, import, requirement writes, drafts queue/accept/discard/retry |
 | admin | `POST /api/projects`, `DELETE /api/projects/{id}`, `/api/admin/requests*`, `PUT\|DELETE /api/projects/{id}/members/{user_id}` |
 
 ## Session and sign-in
@@ -108,14 +108,15 @@ The device code is stored hashed.
 ## Projects (project.php, side nav, runner controls)
 
 `Project` = `{id, name, directory, base_branch, checkout_skill, key_prefix, cypress_directory, auto_approve: bool,
-parallel: int, runner: "on"|"stopping"|"off", hue: 0-7, initials, created_at, updated_at, role, can_edit}`
+parallel: int, github_repo: "owner/name"|"", installed: bool, review_threshold: int, runner: "on"|"stopping"|"off",
+hue: 0-7, initials, created_at, updated_at, role, can_edit}`
 
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api/projects` | | `{projects: Project[], current_id}`: the projects the user can see. current_id is the session's project, else the first, else null |
-| POST | `/api/projects` | `{name, directory, base_branch="main", checkout_skill, key_prefix="T", cypress_directory, auto_approve?, parallel?}` | 201 `{project, notice}`. Admin; the creator becomes an owner |
+| POST | `/api/projects` | `{name, directory, base_branch="main", checkout_skill, key_prefix="T", cypress_directory, auto_approve?, parallel?, github_repo?, review_threshold?}` | 201 `{project, notice}`. Admin; the creator becomes an owner. See "GitHub repository" below |
 | GET | `/api/projects/{id}` | | `{project, checkouts: [{field, label, path, problem, host}], documents: [{id, role, title, body, updated_at}], style, style_page_url}` |
-| PUT | `/api/projects/{id}` | any of the create fields. A field you leave out keeps its value. | `{project, notice}` |
+| PUT | `/api/projects/{id}` | any of the create fields. A field you leave out keeps its value. | `{project, notice}`. An unchanged `github_repo` is not checked again |
 | DELETE | `/api/projects/{id}?confirm=yes` | | `{notice}`. Admin. 400 while it has tickets |
 | PUT | `/api/projects/{id}/parallel` | `{parallel: 1-8}` | `{project}` |
 | PUT | `/api/projects/{id}/auto-approve` | `{auto_approve: bool}` | `{project}` |
@@ -129,6 +130,95 @@ parallel: int, runner: "on"|"stopping"|"off", hue: 0-7, initials, created_at, up
 | PUT | `/api/projects/{id}/style` | `{style}` or `{remove: true}`. An empty style removes it. | `{notice}` |
 | DELETE | `/api/projects/{id}/style` | | `{notice}` |
 | GET | `/api/projects/{id}/style-page` | | **text/html**: the raw page with a sandbox CSP. Frame it with `<iframe src=...>`. 404 text when there is none |
+
+## GitHub repository, ticket-runner.yml and skills
+
+A project is a GitHub repository (`github_repo`, `owner/name`), read through the server's GitHub App
+(docs/github-app.md). The server only reads GitHub. `directory` and the other old fields still work for the
+projects the server runs itself.
+
+- **Linking.** `github_repo` on create or edit takes `owner/name` (a `https://github.com/owner/name(.git)` URL is
+  accepted too; `""` unlinks it). The server checks that the App is installed on it
+  (`GET /repos/{owner}/{name}/installation`):
+  - not installed: 400
+    `{error: "The GitHub App is not installed on acme/shop. Install it: <url>", install_url: "https://github.com/apps/<slug>/installations/new", github_repo}`,
+    and nothing is saved;
+  - the App is not configured on this server: 400 with a message;
+  - installed: the installation id is stored, and ticket-runner.yml is read right away.
+- **`review_threshold`**: 1–50, default 3.
+- **`ticket-runner backfill-repos`** fills `github_repo` for existing projects from their checkout's origin. It
+  reads only local git config.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/api/projects/{id}/github` | | `GitHubView` (below). Members+ |
+| GET | `/api/projects/{id}/skills/{path}` | | `{path, kind: "always"\|"when_relevant", size, sha, content, fetched_at}`, the cached text. 404 when it is not cached. Members+ |
+| POST | `/api/projects/{id}/github/refresh` | | `GitHubView + {notice}`. Reads ticket-runner.yml and the skills again. Owner+. 400 without a repo, 503 when the App is not configured |
+| GET | `/api/projects/{id}/export` | | `{files: [{path, content}]}`. Owner+ |
+| GET | `/api/projects/{id}/export?format=zip` | | the same files as `application/zip` (attachment) |
+
+`GitHubView`:
+
+```
+{github_repo, app_configured: bool, installed: bool, install_url, default_branch, base_branch,
+ config: {sha,            // blob sha of ticket-runner.yml at the base branch head; "" when the file is missing
+          json: object|null,   // the normalised config (defaults filled in); null when invalid or not read yet
+          error: "",       // e.g. "ticket-runner.yml line 3 (review.merge_method): must be 'merge', 'squash' or 'rebase'"
+          warnings: [],    // e.g. "missing.md was not found on main."
+          checked_at},
+ skills: [{path, kind, size, sha}]}
+```
+
+**ticket-runner.yml** (all optional; a missing file means the defaults):
+
+```
+version: 1                       # must be 1
+base_branch: main
+requires: [git, node >= 20]      # "tool" or "tool OP version"; OP is one of >= <= == != > <
+skills: {always: [AGENTS.md], when_relevant: [docs/skills/]}   # default always: [AGENTS.md]; "dir/" = every .md under it
+setup: [npm ci]                  # a string is a one-item list
+test: npm test                   # default unset: the agent names its own
+build: [npm run build]           # must pass before push (was "Required build command:" in a skill)
+services: {up: ..., down: ...}
+cleanup: [...]
+after_merge: [...]               # was "After merge command:" in a skill
+pull_request: {required_sections: [Screenshots], skill_must_change: .agents/skills/project/SKILL.md}
+review: {merge_method: merge|squash|rebase}   # default merge
+```
+
+- Unknown fields are refused.
+- Errors give the line and the field.
+- Skills are capped at 50 files of at most 512 KB each.
+- An invalid file clears `config.json` and keeps the skills from the last good read.
+
+**Export** files:
+- `ticket-runner.yml`, generated from the project's settings and the declarations in its skill documents;
+- each skill document as `.agents/skills/<title-slug>/SKILL.md`, except the runner's own ticket rules;
+- each knowledge document as `docs/<title-slug>.md`;
+- the style page as `docs/style.html`.
+
+## GitHub webhook
+
+`POST /api/github/webhook`. It needs no login.
+
+- **Signature:** `X-Hub-Signature-256` must be the HMAC-SHA256 of the body with `GITHUB_WEBHOOK_SECRET`, compared in
+  constant time. A bad or missing signature gets 401. When no secret is configured, the response is 503.
+- **Deliveries:** each `X-GitHub-Delivery` is handled once. A repeat gets `{ok: true, duplicate: true}`. Delivery ids
+  are kept for 7 days. A delivery that fails (500) is forgotten, so GitHub's redelivery is handled.
+- **Events** (`X-GitHub-Event`). The response is `{ok: true, result}`.
+  - `installation` (created, deleted, suspend, unsuspend) and `installation_repositories`: set or clear the
+    projects' installation id.
+  - `push` to a project's base branch: marks the config stale; the worker's next tick reads ticket-runner.yml and the skills again.
+  - `pull_request`, `pull_request_review`, `check_run`, `check_suite` and `status` on a project repository: update
+    the `pr_state` cache:
+    `{repo, number, head_ref, head_sha, state, merged, mergeable, author_login, reviews: {by_user, approved,
+    changes_requested}, checks: {total, pending, success, failure, names_failed, runs}}`.
+    A new head sha starts with no checks. `check_suite` reads every check of the sha again through the App.
+  - Anything else: `result: "ignored"`.
+
+The worker polls as a fallback, without the App it skips this. It reads ticket-runner.yml again for every
+project last checked more than 10 minutes ago. It refreshes `pr_state` for the pull requests of tickets that are
+not done, at most 50 per tick, each at most every 5 minutes.
 
 ## Board and tickets (index.php, chat.php)
 

@@ -1,0 +1,498 @@
+"""Keeping the server's picture of GitHub up to date: project repositories and their App installation,
+webhook events, the pr_state cache, and the polling fallback the worker runs.
+
+Everything here READS GitHub (through services.github_app) and writes only to the local database.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import re
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from ..config import now_iso
+from ..db import fetch_all, fetch_one, transaction
+from .github_app import GitHubApp, GitHubAppError, app_client, clean_github_repo, install_url, split_repo
+
+DELIVERY_KEEP_DAYS = 7
+CONFIG_STALE_MINUTES = 10
+PR_STALE_MINUTES = 5
+POLL_MAX_PRS = 50
+REVIEW_THRESHOLD_MAX = 50
+
+FAILED_CONCLUSIONS = {"failure", "timed_out", "cancelled", "action_required", "startup_failure"}
+PASSED_CONCLUSIONS = {"success", "neutral", "skipped"}
+
+
+def _ago(iso: str) -> float | None:
+    """Seconds since an ISO time, or None when it is empty or unreadable."""
+    if not iso:
+        return None
+    try:
+        then = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - then).total_seconds()
+
+
+# --- projects and their repository ----------------------------------------------------------------------
+
+def projects_for_repo(db: sqlite3.Connection, repo: str) -> list[dict]:
+    return fetch_all(db, "SELECT * FROM projects WHERE github_repo <> '' AND lower(github_repo) = lower(:r) ORDER BY id",
+                     {"r": repo})
+
+
+def check_repo_installed(client: GitHubApp | None, github_repo: str) -> int:
+    """The installation id of the App on github_repo. Raises RepoNotInstalled (a ValueError) when it is not
+    installed, and ValueError when the App is not configured."""
+    if client is None:
+        raise ValueError("The GitHub App is not configured on this server, so a repository cannot be linked yet. "
+                         "See docs/github-app.md.")
+    owner, name = split_repo(github_repo)
+    try:
+        found = client.find_installation(owner, name)
+    except GitHubAppError as e:
+        raise ValueError("Could not check the GitHub App on " + github_repo + ": " + str(e)) from None
+    if found is None:
+        raise RepoNotInstalled(github_repo)
+    return int(found["id"])
+
+
+class RepoNotInstalled(ValueError):
+    def __init__(self, repo: str) -> None:
+        self.repo = repo
+        self.install_url = install_url()
+        text = "The GitHub App is not installed on " + repo + "."
+        if self.install_url:
+            text += " Install it: " + self.install_url
+        super().__init__(text)
+
+
+def set_project_repo(db: sqlite3.Connection, project_id: int, github_repo: str, installation_id: int | None) -> None:
+    """Link (or unlink, with '') a project to a repository. A new repository forgets the old config and skills."""
+    row = fetch_one(db, "SELECT github_repo FROM projects WHERE id = :id", {"id": project_id})
+    if row is None:
+        raise ValueError("That project does not exist.")
+    changed = str(row["github_repo"] or "").lower() != github_repo.lower()
+    with transaction(db):
+        db.execute("UPDATE projects SET github_repo = :r, installation_id = :i, updated_at = :now WHERE id = :id",
+                   {"r": github_repo, "i": installation_id, "now": now_iso(), "id": project_id})
+        if changed:
+            db.execute("""UPDATE projects SET config_sha = '', config_json = '', config_error = '', config_warnings = '',
+                           config_checked_at = '', default_branch = '' WHERE id = :id""", {"id": project_id})
+            db.execute("DELETE FROM project_skill_cache WHERE project_id = :id", {"id": project_id})
+
+
+def set_review_threshold(db: sqlite3.Connection, project_id: int, raw: str) -> None:
+    raw = raw.strip()
+    if re.fullmatch(r"[0-9]{1,3}", raw) is None or not 1 <= int(raw) <= REVIEW_THRESHOLD_MAX:
+        raise ValueError(f"The review threshold must be a whole number from 1 to {REVIEW_THRESHOLD_MAX}.")
+    db.execute("UPDATE projects SET review_threshold = :n, updated_at = :now WHERE id = :id",
+               {"n": int(raw), "now": now_iso(), "id": project_id})
+
+
+def backfill_repos(db: sqlite3.Connection) -> list[str]:
+    """Fill github_repo from each project's local checkout origin (existing projects). Local git config only:
+    no network. Returns one line per project looked at."""
+    from .forge import forge_kind, forge_remote, forge_repo
+
+    lines: list[str] = []
+    for project in fetch_all(db, "SELECT id, name, directory, github_repo FROM projects ORDER BY id"):
+        label = f"{project['id']} {project['name']}"
+        if str(project["github_repo"] or "") != "":
+            lines.append(label + ": already " + str(project["github_repo"]))
+            continue
+        directory = str(project["directory"] or "")
+        remote = forge_remote(directory) if directory else None
+        if remote is None:
+            lines.append(label + ": skipped (no checkout with an origin)")
+            continue
+        parts = forge_repo(remote)
+        if forge_kind(remote) != "github" or parts is None:
+            lines.append(label + ": skipped (origin is not GitHub)")
+            continue
+        try:
+            repo = clean_github_repo(parts[0] + "/" + parts[1])
+        except ValueError:
+            lines.append(label + ": skipped (origin is not owner/name)")
+            continue
+        db.execute("UPDATE projects SET github_repo = :r, updated_at = :now WHERE id = :id",
+                   {"r": repo, "now": now_iso(), "id": int(project["id"])})
+        lines.append(label + ": " + repo)
+    return lines
+
+
+# --- webhooks -------------------------------------------------------------------------------------------
+
+def verify_signature(secret: str, body: bytes, header: str) -> bool:
+    """X-Hub-Signature-256 = "sha256=" + HMAC-SHA256(secret, body), compared in constant time."""
+    if secret == "" or not header.startswith("sha256="):
+        return False
+    expected = "sha256=" + hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected.encode("ascii"), header.strip().encode("ascii", "replace"))
+
+
+def record_delivery(db: sqlite3.Connection, delivery_id: str, event: str) -> bool:
+    """True the first time a delivery is seen. Deliveries older than DELIVERY_KEEP_DAYS are forgotten."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=DELIVERY_KEEP_DAYS)).replace(microsecond=0).isoformat()
+    db.execute("DELETE FROM github_deliveries WHERE received_at < :cutoff", {"cutoff": cutoff})
+    cur = db.execute("INSERT OR IGNORE INTO github_deliveries (delivery_id, event, received_at) VALUES (:d, :e, :now)",
+                     {"d": delivery_id, "e": event, "now": now_iso()})
+    return cur.rowcount == 1
+
+
+def forget_delivery(db: sqlite3.Connection, delivery_id: str) -> None:
+    db.execute("DELETE FROM github_deliveries WHERE delivery_id = :d", {"d": delivery_id})
+
+
+def _repo_name(payload: dict) -> str:
+    repo = payload.get("repository")
+    return str(repo.get("full_name") or "") if isinstance(repo, dict) else ""
+
+
+def handle_event(db: sqlite3.Connection, event: str, payload: dict, client: GitHubApp | None) -> str:
+    """Apply one webhook event. Returns a short line saying what was done (or 'ignored')."""
+    if not isinstance(payload, dict):
+        return "ignored"
+    if event == "installation":
+        return _on_installation(db, payload)
+    if event == "installation_repositories":
+        return _on_installation_repositories(db, payload)
+    if event == "push":
+        return _on_push(db, payload, client)
+    if event in ("pull_request", "pull_request_review"):
+        return _on_pull_request(db, event, payload)
+    if event in ("check_run", "check_suite", "status"):
+        return _on_checks(db, event, payload, client)
+    return "ignored"
+
+
+def _installation_id(payload: dict) -> int:
+    inst = payload.get("installation")
+    return int(inst.get("id") or 0) if isinstance(inst, dict) else 0
+
+
+def _set_installation(db: sqlite3.Connection, repos: list[str], installation_id: int | None) -> int:
+    n = 0
+    for repo in repos:
+        cur = db.execute("UPDATE projects SET installation_id = :i WHERE github_repo <> '' AND lower(github_repo) = lower(:r)",
+                         {"i": installation_id, "r": repo})
+        n += cur.rowcount
+    return n
+
+
+def _full_names(items: Any) -> list[str]:
+    return [str(r["full_name"]) for r in (items or []) if isinstance(r, dict) and r.get("full_name")]
+
+
+def _on_installation(db: sqlite3.Connection, payload: dict) -> str:
+    action = str(payload.get("action") or "")
+    inst_id = _installation_id(payload)
+    if inst_id < 1:
+        return "ignored"
+    if action in ("deleted", "suspend"):
+        cur = db.execute("UPDATE projects SET installation_id = NULL WHERE installation_id = :i", {"i": inst_id})
+        return f"installation {action}: cleared {cur.rowcount}"
+    if action in ("created", "unsuspend", "new_permissions_accepted"):
+        n = _set_installation(db, _full_names(payload.get("repositories")), inst_id)
+        inst = payload.get("installation") or {}
+        account = (inst.get("account") or {}).get("login") if isinstance(inst, dict) else None
+        if isinstance(inst, dict) and inst.get("repository_selection") == "all" and account:
+            cur = db.execute("""UPDATE projects SET installation_id = :i
+                               WHERE github_repo <> '' AND lower(github_repo) LIKE lower(:owner) || '/%'""",
+                             {"i": inst_id, "owner": str(account)})
+            n = max(n, cur.rowcount)
+        return f"installation {action}: set {n}"
+    return "ignored"
+
+
+def _on_installation_repositories(db: sqlite3.Connection, payload: dict) -> str:
+    inst_id = _installation_id(payload)
+    added = _set_installation(db, _full_names(payload.get("repositories_added")), inst_id or None)
+    removed = _set_installation(db, _full_names(payload.get("repositories_removed")), None)
+    return f"installation repositories: set {added}, cleared {removed}"
+
+
+def _on_push(db: sqlite3.Connection, payload: dict, client: GitHubApp | None) -> str:
+    ref = str(payload.get("ref") or "")
+    if not ref.startswith("refs/heads/"):
+        return "ignored"
+    branch = ref[len("refs/heads/"):]
+    inst_id = _installation_id(payload)
+    refreshed = 0
+    for project in projects_for_repo(db, _repo_name(payload)):
+        if inst_id > 0 and int(project.get("installation_id") or 0) != inst_id:
+            db.execute("UPDATE projects SET installation_id = :i WHERE id = :id", {"i": inst_id, "id": int(project["id"])})
+            project["installation_id"] = inst_id
+        if str(project.get("base_branch") or "main") != branch:
+            continue
+        # GitHub waits only 10 s for the reply, and a refresh is several API calls. Mark the config stale;
+        # the worker's next tick (poll_github) reads it again.
+        db.execute("UPDATE projects SET config_checked_at = '' WHERE id = :id", {"id": int(project["id"])})
+        refreshed += 1
+    return f"push {branch}: marked {refreshed} for refresh"
+
+
+# --- pr_state -------------------------------------------------------------------------------------------
+
+def pr_state_row(db: sqlite3.Connection, repo: str, number: int) -> dict | None:
+    row = fetch_one(db, "SELECT * FROM pr_state WHERE repo = :r AND number = :n", {"r": repo, "n": int(number)})
+    if row is None:
+        return None
+    row["reviews"] = _loads(row.get("reviews"))
+    row["checks"] = _loads(row.get("checks"))
+    return row
+
+
+def _loads(text: Any) -> dict:
+    try:
+        value = json.loads(text) if isinstance(text, str) and text else {}
+    except ValueError:
+        value = {}
+    return value if isinstance(value, dict) else {}
+
+
+def _mergeable(value: Any) -> int | None:
+    return None if value is None else (1 if value else 0)
+
+
+def summarize_reviews(by_user: dict[str, dict]) -> dict:
+    """{by_user: {login: {state, submitted_at, commit_id}}, approved: [logins], changes_requested: [logins]}.
+    Only each reviewer's latest decisive review counts; COMMENTED never overrides a decision."""
+    approved = sorted(u for u, r in by_user.items() if r.get("state") == "APPROVED")
+    changes = sorted(u for u, r in by_user.items() if r.get("state") == "CHANGES_REQUESTED")
+    return {"by_user": by_user, "approved": approved, "changes_requested": changes}
+
+
+def _add_review(by_user: dict, review: dict) -> None:
+    user = review.get("user") if isinstance(review.get("user"), dict) else {}
+    login = str(user.get("login") or "")
+    state = str(review.get("state") or "").upper()
+    if login == "" or state == "":
+        return
+    if state == "PENDING":
+        return
+    prev = by_user.get(login)
+    # A plain comment does not replace an approval or a change request.
+    if state == "COMMENTED" and prev is not None and prev.get("state") in ("APPROVED", "CHANGES_REQUESTED"):
+        return
+    by_user[login] = {"state": state, "submitted_at": str(review.get("submitted_at") or ""),
+                      "commit_id": str(review.get("commit_id") or "")}
+
+
+def summarize_checks(runs: dict[str, str]) -> dict:
+    """{total, pending, success, failure, names_failed, runs: {name: pending|success|failure}}."""
+    failed = sorted(n for n, s in runs.items() if s == "failure")
+    return {"total": len(runs), "pending": sum(1 for s in runs.values() if s == "pending"),
+            "success": sum(1 for s in runs.values() if s == "success"), "failure": len(failed),
+            "names_failed": failed, "runs": runs}
+
+
+def check_run_state(run: dict) -> str:
+    if str(run.get("status") or "") != "completed":
+        return "pending"
+    conclusion = str(run.get("conclusion") or "")
+    if conclusion in PASSED_CONCLUSIONS:
+        return "success"
+    if conclusion in FAILED_CONCLUSIONS:
+        return "failure"
+    return "pending"
+
+
+def status_state(state: str) -> str:
+    return {"success": "success", "pending": "pending", "failure": "failure", "error": "failure"}.get(state, "pending")
+
+
+def upsert_pr(db: sqlite3.Connection, repo: str, pr: dict) -> dict:
+    """Store the fields of a GitHub pull request object. A new head sha starts with no checks."""
+    number = int(pr.get("number") or 0)
+    head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+    user = pr.get("user") if isinstance(pr.get("user"), dict) else {}
+    sha = str(head.get("sha") or "")
+    old = pr_state_row(db, repo, number)
+    checks = old["checks"] if old is not None and old["head_sha"] == sha else summarize_checks({})
+    reviews = old["reviews"] if old is not None else summarize_reviews({})
+    db.execute(
+        """INSERT INTO pr_state (repo, number, head_ref, head_sha, state, merged, mergeable, author_login, reviews, checks, updated_at)
+         VALUES (:repo, :n, :ref, :sha, :state, :merged, :mergeable, :author, :reviews, :checks, :now)
+         ON CONFLICT(repo, number) DO UPDATE SET head_ref = excluded.head_ref, head_sha = excluded.head_sha,
+            state = excluded.state, merged = excluded.merged, mergeable = excluded.mergeable,
+            author_login = excluded.author_login, checks = excluded.checks, updated_at = excluded.updated_at""",
+        {"repo": repo, "n": number, "ref": str(head.get("ref") or ""), "sha": sha, "state": str(pr.get("state") or ""),
+         "merged": 1 if pr.get("merged") or pr.get("merged_at") else 0, "mergeable": _mergeable(pr.get("mergeable")),
+         "author": str(user.get("login") or ""), "reviews": json.dumps(reviews), "checks": json.dumps(checks), "now": now_iso()},
+    )
+    return pr_state_row(db, repo, number) or {}
+
+
+def _save_json(db: sqlite3.Connection, repo: str, number: int, field: str, value: dict) -> dict:
+    db.execute(f"UPDATE pr_state SET {field} = :v, updated_at = :now WHERE repo = :r AND number = :n",
+               {"v": json.dumps(value), "now": now_iso(), "r": repo, "n": int(number)})
+    return pr_state_row(db, repo, number) or {}
+
+
+def on_pr_state_changed(db: sqlite3.Connection, row: dict) -> None:
+    """Called after every pr_state change. Step 4 (the jobs API and the CI gate) fills this in."""
+    return None
+
+
+def _on_pull_request(db: sqlite3.Connection, event: str, payload: dict) -> str:
+    repo = _repo_name(payload)
+    pr = payload.get("pull_request")
+    if repo == "" or not isinstance(pr, dict) or not projects_for_repo(db, repo):
+        return "ignored"
+    row = upsert_pr(db, repo, pr)
+    if event == "pull_request_review" and isinstance(payload.get("review"), dict):
+        by_user = dict((row.get("reviews") or {}).get("by_user") or {})
+        review = dict(payload["review"])
+        if str(payload.get("action") or "") == "dismissed":
+            review["state"] = "DISMISSED"
+        _add_review(by_user, review)
+        row = _save_json(db, repo, int(row["number"]), "reviews", summarize_reviews(by_user))
+    on_pr_state_changed(db, row)
+    return f"{event} #{row.get('number')}"
+
+
+def _check_targets(db: sqlite3.Connection, repo: str, sha: str, prs: Any) -> list[int]:
+    numbers = {int(p["number"]) for p in (prs or []) if isinstance(p, dict) and isinstance(p.get("number"), int)}
+    for row in fetch_all(db, "SELECT number FROM pr_state WHERE repo = :r AND head_sha = :sha", {"r": repo, "sha": sha}):
+        numbers.add(int(row["number"]))
+    return sorted(numbers)
+
+
+def _on_checks(db: sqlite3.Connection, event: str, payload: dict, client: GitHubApp | None) -> str:
+    repo = _repo_name(payload)
+    if repo == "" or not projects_for_repo(db, repo):
+        return "ignored"
+    if event == "check_run":
+        run = payload.get("check_run") if isinstance(payload.get("check_run"), dict) else {}
+        sha, prs = str(run.get("head_sha") or ""), run.get("pull_requests")
+        update: dict[str, str] | None = {str(run.get("name") or "check"): check_run_state(run)}
+    elif event == "status":
+        sha, prs = str(payload.get("sha") or ""), None
+        update = {str(payload.get("context") or "status"): status_state(str(payload.get("state") or ""))}
+    else:
+        suite = payload.get("check_suite") if isinstance(payload.get("check_suite"), dict) else {}
+        sha, prs = str(suite.get("head_sha") or ""), suite.get("pull_requests")
+        update = None  # a suite says nothing per check: read them all again when we can
+    done = 0
+    for number in _check_targets(db, repo, sha, prs):
+        row = pr_state_row(db, repo, number)
+        if row is None or row["head_sha"] != sha:
+            continue  # unknown pull request, or checks of an older commit
+        if update is not None:
+            runs = dict((row.get("checks") or {}).get("runs") or {})
+            runs.update(update)
+            row = _save_json(db, repo, number, "checks", summarize_checks(runs))
+        elif client is not None:
+            row = refresh_checks(db, client, repo, number, sha, _installation_for(db, repo, payload))
+        on_pr_state_changed(db, row)
+        done += 1
+    return f"{event}: {done} pull request(s)"
+
+
+def _installation_for(db: sqlite3.Connection, repo: str, payload: dict | None = None) -> int:
+    inst = _installation_id(payload or {})
+    if inst > 0:
+        return inst
+    for p in projects_for_repo(db, repo):
+        if int(p.get("installation_id") or 0) > 0:
+            return int(p["installation_id"])
+    return 0
+
+
+def refresh_checks(db: sqlite3.Connection, client: GitHubApp, repo: str, number: int, sha: str, installation_id: int) -> dict:
+    """Read every check run and commit status of sha and store the summary."""
+    owner, name = split_repo(repo)
+    runs: dict[str, str] = {}
+    for run in client.check_runs(installation_id, owner, name, sha):
+        runs[str(run.get("name") or "check")] = check_run_state(run)
+    for status in client.combined_status(installation_id, owner, name, sha)["statuses"]:
+        runs[str(status.get("context") or "status")] = status_state(str(status.get("state") or ""))
+    return _save_json(db, repo, number, "checks", summarize_checks(runs))
+
+
+def refresh_pr(db: sqlite3.Connection, client: GitHubApp, repo: str, number: int, installation_id: int) -> dict | None:
+    """Read a pull request, its reviews and its checks from GitHub and store them. None when it is gone."""
+    owner, name = split_repo(repo)
+    pr = client.pull_request(installation_id, owner, name, number)
+    if pr is None:
+        return None
+    row = upsert_pr(db, repo, pr)
+    by_user: dict[str, dict] = {}
+    for review in client.pull_request_reviews(installation_id, owner, name, number):
+        _add_review(by_user, review)
+    _save_json(db, repo, number, "reviews", summarize_reviews(by_user))
+    if row.get("head_sha"):
+        row = refresh_checks(db, client, repo, number, str(row["head_sha"]), installation_id)
+    on_pr_state_changed(db, row)
+    return row
+
+
+# --- polling fallback -----------------------------------------------------------------------------------
+
+_PR_URL = re.compile(r"https://github\.com/([^/\s]+/[^/\s]+)/pull/(\d+)", re.I)
+
+
+def tracked_prs(db: sqlite3.Connection) -> list[tuple[str, int, int]]:
+    """(repo, number, installation_id) of every pull request on a ticket that is not done, whose repository
+    is a project's repository with the App installed."""
+    repos = {str(p["github_repo"]).lower(): (str(p["github_repo"]), int(p["installation_id"] or 0))
+             for p in fetch_all(db, "SELECT github_repo, installation_id FROM projects WHERE github_repo <> ''")}
+    out: dict[tuple[str, int], int] = {}
+    for t in fetch_all(db, "SELECT pr_urls FROM tickets WHERE pr_urls <> '' AND status <> 'done'"):
+        for m in _PR_URL.finditer(str(t["pr_urls"])):
+            known = repos.get(m.group(1).lower())
+            if known is not None and known[1] > 0:
+                out[(known[0], int(m.group(2)))] = known[1]
+    return [(r, n, i) for (r, n), i in out.items()]
+
+
+def poll_github(db: sqlite3.Connection, client: GitHubApp | None) -> str:
+    """The fallback for missed webhooks: refresh stale project configs (older than CONFIG_STALE_MINUTES) and
+    the pr_state of tracked pull requests (older than PR_STALE_MINUTES). Skipped without an App."""
+    from .project_config import refresh_project_config
+
+    if client is None:
+        return ""
+    configs = 0
+    problems: list[str] = []
+    for project in fetch_all(db, "SELECT * FROM projects WHERE github_repo <> '' ORDER BY id"):
+        age = _ago(str(project.get("config_checked_at") or ""))
+        if age is not None and age < CONFIG_STALE_MINUTES * 60:
+            continue
+        try:
+            refresh_project_config(db, project, client)
+            configs += 1
+        except (GitHubAppError, ValueError) as e:
+            problems.append(str(e))
+    prs = 0
+    for repo, number, inst in tracked_prs(db)[:POLL_MAX_PRS]:
+        row = fetch_one(db, "SELECT updated_at FROM pr_state WHERE repo = :r AND number = :n", {"r": repo, "n": number})
+        age = _ago(str(row["updated_at"])) if row else None
+        if age is not None and age < PR_STALE_MINUTES * 60:
+            continue
+        try:
+            refresh_pr(db, client, repo, number, inst)
+            prs += 1
+        except GitHubAppError as e:
+            problems.append(str(e))
+    if configs == 0 and prs == 0 and not problems:
+        return ""
+    line = f"github: {configs} config(s), {prs} pull request(s)"
+    return line + ("; " + "; ".join(problems[:3]) if problems else "")
+
+
+def tick_github(db: sqlite3.Connection) -> str:
+    """The worker's GitHub step: poll_github with the App from the environment ('' when not configured)."""
+    client = app_client()
+    if client is None:
+        return ""
+    with client:
+        return poll_github(db, client)

@@ -17,7 +17,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..config import boot
 from .deps import ApiError, frontend_dist, ok
-from .routers import auth, files, imports, map as map_router, members, projects, requirements, session, style, tickets, tokens
+from .routers import auth, files, github, imports, map as map_router, members, projects, requirements, session, style, tickets, tokens
 from .session import SessionMiddleware, secret_key
 
 # web_start()'s CSP, plus data: images, GitHub avatars and no plugins. The SPA has no inline script or style.
@@ -92,7 +92,8 @@ def create_app() -> FastAPI:
         return _error(500, str(exc) or "That did not work. Nothing was changed.")
 
     # members first: its /api/projects/directory must win over /api/projects/{project_id}.
-    for module in (session, auth, members, tokens, projects, style, tickets, files, imports, requirements, map_router):
+    app.include_router(github.webhook_router)
+    for module in (session, auth, members, tokens, github, projects, style, tickets, files, imports, requirements, map_router):
         app.include_router(module.router)
     app.include_router(tokens.device_router)
 

@@ -1,0 +1,80 @@
+# The ticket-runner GitHub App
+
+The server reads GitHub through its own GitHub App. It reads the repository files (`ticket-runner.yml` and the
+skills), pull requests, reviews, checks and commit statuses. It never writes to GitHub: it opens, reviews
+and merges nothing. People's agents do that with their own tokens. No one's personal token is used by the
+server.
+
+## 1. Create the App
+
+GitHub → Settings → Developer settings → GitHub Apps → **New GitHub App**. For an organization, use
+Organization settings → Developer settings instead.
+
+- **Name:** anything, e.g. `acme-ticket-runner`. The URL name (slug) is `GITHUB_APP_SLUG`.
+- **Homepage URL:** your `PUBLIC_URL`.
+- **Webhook:** active.
+  - **URL:** `<PUBLIC_URL>/api/github/webhook`
+  - **Secret:** a long random string, e.g. `openssl rand -hex 32`. It goes in `GITHUB_WEBHOOK_SECRET`.
+- **Repository permissions** (all **read-only**):
+
+  | Permission | Access |
+  |---|---|
+  | Metadata | Read |
+  | Contents | Read |
+  | Pull requests | Read |
+  | Checks | Read |
+  | Commit statuses | Read |
+
+  Leave everything else at "No access".
+- **Subscribe to events:** Installation (always on), Installation repositories, Push, Pull request, Pull
+  request review, Check suite, Check run, Status.
+- **Where can this App be installed:** "Only on this account" is enough when every project repository is
+  under one account.
+
+After you create it, note the **App ID** and generate a **private key** (a `.pem` file).
+
+## 2. Configure the server
+
+In `.env`, or the service's environment:
+
+```
+GITHUB_APP_ID=123456
+GITHUB_APP_SLUG=acme-ticket-runner
+GITHUB_APP_PRIVATE_KEY_PATH=/etc/ticket-runner/github-app.pem   # or GITHUB_APP_PRIVATE_KEY=<PEM text>
+GITHUB_WEBHOOK_SECRET=<the secret>
+# GITHUB_API_URL=https://api.github.com                          # GitHub Enterprise only
+```
+
+Keep the key file outside the checkout, readable only by the service user (`chmod 600`). The server never
+logs the key or the installation tokens it gets with it.
+
+## 3. Install it on project repositories
+
+Open `https://github.com/apps/<slug>/installations/new` and pick the repositories. The project settings page
+shows this link when the App is missing on a project's repository. A project can only be linked to a
+repository where the App is installed. The server then:
+
+- stores the installation;
+- reads `ticket-runner.yml` and the skills it names at the head of the base branch;
+- shows both on the project's GitHub panel.
+
+Webhooks keep that copy up to date:
+
+- **installation and installation_repositories:** the App was added to or removed from a repository;
+- **push** to the base branch: the config and skills are read again on the worker's next tick;
+- **pull_request, pull_request_review, check_suite, check_run and status:** the pull request cache.
+
+The worker also polls every few minutes, in case a webhook is missed.
+
+## Existing projects
+
+Projects created before this step have a local `directory`. To fill their `github_repo` from that checkout's
+`origin`, run:
+
+```
+ticket-runner backfill-repos
+```
+
+It reads only the local git config, makes no network call, and skips projects whose origin is not on GitHub.
+Then open each project's settings and save it once with the App installed, or press **Refresh** on its GitHub
+panel.

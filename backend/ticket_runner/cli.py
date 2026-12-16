@@ -11,6 +11,7 @@
     ticket-runner resource --key KEY ... register a process the agent started (bin/resource.php)
     ticket-runner cleanup [--key KEY [--dry-run]]   stop what agents left running (bin/cleanup.php)
     ticket-runner import [--file PATH] [--project ID] [--check]   import work items (bin/import.php)
+    ticket-runner backfill-repos         fill each project's GitHub repo from its checkout's origin (no network)
 
 Agents get these as `<python> -m ticket_runner.cli ...` or the venv's `ticket-runner` (agent.cli_command()).
 """
@@ -276,6 +277,20 @@ def import_(ctx: typer.Context) -> None:
     from .services.workitems import import_cli
 
     raise typer.Exit(import_cli(["import", *ctx.args]))
+
+
+@app.command("backfill-repos")
+def backfill_repos() -> None:
+    """Fill github_repo (owner/name) of existing projects from their local checkout's origin. Reads only the
+    local git config; makes no network calls."""
+    from .services.github_sync import backfill_repos as fill
+
+    def go(db) -> None:
+        lines = fill(db)
+        for line in lines or ["no projects"]:
+            _out(line)
+
+    _with_db(go)
 
 
 def main() -> None:

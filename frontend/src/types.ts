@@ -78,6 +78,9 @@ export interface Project {
   cypress_directory: string
   auto_approve: boolean
   parallel: number
+  github_repo: string
+  installed: boolean
+  review_threshold: number
   runner: RunnerState
   hue: number
   initials: string
@@ -106,6 +109,41 @@ export interface ProjectDocument {
   title: string
   body: string
   updated_at: string
+}
+
+/** The project's GitHub panel: the repository, the App install, ticket-runner.yml and the cached skills. */
+export interface GitHubView {
+  github_repo: string
+  app_configured: boolean
+  installed: boolean
+  install_url: string
+  default_branch: string
+  base_branch: string
+  config: {
+    sha: string
+    json: Record<string, unknown> | null
+    error: string
+    warnings: string[]
+    checked_at: string
+  }
+  skills: SkillFile[]
+}
+
+export interface SkillFile {
+  path: string
+  kind: 'always' | 'when_relevant'
+  size: number
+  sha: string
+}
+
+export interface SkillContent extends SkillFile {
+  content: string
+  fetched_at: string
+}
+
+export interface ExportFile {
+  path: string
+  content: string
 }
 
 export interface ProjectDetail {

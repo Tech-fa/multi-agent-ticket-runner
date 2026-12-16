@@ -8,7 +8,8 @@ bin/unstick.php and the pid files a web request used to manage.
   and the agents a previous worker left running are stopped, their tickets back in to-do.
 - Every RUNNER_INTERVAL_SECONDS (and once at start) it settles stopping projects and, when any project is
   started or still finishing, runs run_once over the started ones: drafts, the agent watch, the cleanup
-  sweep, review and claiming.
+  sweep, review and claiming. It also polls GitHub through the App (github_sync.poll_github), the fallback
+  for missed webhooks; that step is skipped when the App is not configured.
 - Every UNSTICK_INTERVAL_SECONDS (300, and once at start) it runs the unstick duties (recover_stuck_runner):
   the agent watch, the cleanup sweep and release_runner_blocks.
 - SIGTERM or SIGINT ends it after the current step. Like the PHP loop when its app stopped, it stops the
@@ -104,6 +105,13 @@ def tick_run(db: sqlite3.Connection) -> str | None:
     return run_once(db, running_project_ids(db))
 
 
+def tick_github_step(db: sqlite3.Connection) -> str:
+    """The webhook fallback: poll GitHub through the App (configs and tracked pull requests). '' without an App."""
+    from .services.github_sync import tick_github
+
+    return tick_github(db)
+
+
 def tick_unstick(db: sqlite3.Connection) -> str:
     return recover_stuck_runner(db)
 
@@ -153,6 +161,12 @@ def run_worker(
                         log.line(line)
                 except Exception as e:  # noqa: BLE001 - one bad tick never ends the worker
                     log.error(str(e))
+                try:
+                    line = tick_github_step(db)
+                    if line:
+                        log.line(line)
+                except Exception as e:  # noqa: BLE001
+                    log.error("github: " + str(e))
                 next_run = time.monotonic() + every
             if stop.is_set():
                 break

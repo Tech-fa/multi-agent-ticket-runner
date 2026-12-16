@@ -3,11 +3,11 @@
 import { useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Navigate, useNavigate, useParams } from 'react-router-dom'
-import { api, messageOf } from '../api'
+import { api, messageOf, seg } from '../api'
 import { Shell } from '../components/Shell'
 import { useSession, useTitle } from '../hooks'
 import { useFlash } from '../flashContext'
-import type { Project, ProjectDetail, ProjectDocument } from '../types'
+import type { ExportFile, GitHubView, Project, ProjectDetail, ProjectDocument, SkillContent } from '../types'
 import { useRun } from '../useRun'
 
 export function SettingsPage() {
@@ -42,6 +42,8 @@ export function SettingsPage() {
         {detail.data && (
           <>
             <ProjectForm key={'p' + detail.data.project.id + detail.data.project.updated_at} project={detail.data.project} checkouts={detail.data.checkouts} readOnly={!canEdit} />
+            <GitHubPanel projectId={projectId} canEdit={canEdit} />
+            {canEdit && <ExportPanel projectId={projectId} />}
             <Documents projectId={projectId} documents={detail.data.documents} readOnly={!canEdit} />
             <StylePage key={'s' + detail.data.style.length} projectId={projectId} style={detail.data.style} url={detail.data.style_page_url} readOnly={!canEdit} />
             {isAdmin && <DeleteProject projectId={projectId} />}
@@ -72,6 +74,8 @@ function ProjectForm({ project, checkouts = [], readOnly = false }: { project?: 
     cypress_directory: project?.cypress_directory ?? '',
     parallel: String(project?.parallel ?? 1),
     auto_approve: project?.auto_approve ?? false,
+    github_repo: project?.github_repo ?? '',
+    review_threshold: String(project?.review_threshold ?? 3),
   })
   const { run, busy } = useRun()
   const navigate = useNavigate()
@@ -80,7 +84,7 @@ function ProjectForm({ project, checkouts = [], readOnly = false }: { project?: 
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    const body = { ...fields, parallel: Number(fields.parallel) }
+    const body = { ...fields, parallel: Number(fields.parallel), review_threshold: Number(fields.review_threshold) }
     if (project === undefined) {
       const result = await run(() => api.post<{ project: Project; notice: string }>('/api/projects', body))
       if (result !== undefined) {
@@ -104,6 +108,9 @@ function ProjectForm({ project, checkouts = [], readOnly = false }: { project?: 
           <label htmlFor="prefix">Ticket prefix
             <input id="prefix" maxLength={10} value={fields.key_prefix} onChange={set('key_prefix')} />
           </label>
+          <label className="span-2" htmlFor="github-repo">GitHub repository
+            <input id="github-repo" placeholder="owner/name" value={fields.github_repo} onChange={set('github_repo')} />
+          </label>
           <label className="span-2" htmlFor="directory">Directory
             <input id="directory" placeholder="/path/to/checkout" value={fields.directory} onChange={set('directory')} />
           </label>
@@ -119,12 +126,16 @@ function ProjectForm({ project, checkouts = [], readOnly = false }: { project?: 
           <label htmlFor="parallel-limit">Tickets at a time
             <input id="parallel-limit" type="number" min={1} max={8} required value={fields.parallel} onChange={set('parallel')} />
           </label>
+          <label htmlFor="review-threshold">Review threshold
+            <input id="review-threshold" type="number" min={1} max={50} required value={fields.review_threshold} onChange={set('review_threshold')} />
+          </label>
           <label className="check span-2" htmlFor="auto-approve">
             <input id="auto-approve" type="checkbox" checked={fields.auto_approve} onChange={(e) => setFields((f) => ({ ...f, auto_approve: e.target.checked }))} />
             Auto-approve finished tickets
           </label>
         </div>
         </fieldset>
+        <p className="hint">The GitHub repository is <code>owner/name</code>. The server reads it through its GitHub App, which must be installed on it, and never writes to it. The review threshold is how many pull requests may wait for review before agents review first.</p>
         <p className="hint">The directory is the checkout the agent edits. The checkout skill is a path inside that directory. Leave it empty to skip the check that the branch changes it. The agent still reads the skills and knowledge below.</p>
         <p className="hint">Auto-approve merges a ticket's pull request as soon as its checks pass, and marks the ticket done. Leave it off and the ticket waits in review until the pull request is approved.</p>
         <p className="hint">Tickets at a time is how many of this project's tickets can run together. Each one works in its own worktree. When the ticket is done, that branch is merged into the project directory and the worktree is removed. A ticket still waits until every dependency is done.</p>
@@ -137,6 +148,124 @@ function ProjectForm({ project, checkouts = [], readOnly = false }: { project?: 
         <p className="hint">The Cypress tests directory is a separate checkout, outside the project directory. When it is set, every ticket that can be fully tested in a browser gets Cypress specs written from its requirements, and the report runs them before the ticket can go to review. Leave it empty to skip Cypress for this project.</p>
         {!readOnly && <button type="submit" disabled={busy}>{project === undefined ? 'Create project' : 'Save'}</button>}
       </form>
+    </section>
+  )
+}
+
+function when(iso: string): string {
+  if (iso === '') {
+    return 'never'
+  }
+  const date = new Date(iso)
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString()
+}
+
+function GitHubPanel({ projectId, canEdit }: { projectId: number; canEdit: boolean }) {
+  const view = useQuery({
+    queryKey: ['project-github', projectId],
+    queryFn: () => api.get<GitHubView>(`/api/projects/${projectId}/github`),
+    refetchOnWindowFocus: false,
+  })
+  const { run, busy } = useRun()
+  const [open, setOpen] = useState('')
+  const data = view.data
+
+  return (
+    <section className="editor" id="github">
+      <h2>GitHub</h2>
+      {view.isPending && <p className="hint">Loading…</p>}
+      {view.isError && <p className="error" role="alert">{messageOf(view.error)}</p>}
+      {data && (
+        <>
+          {data.github_repo === '' ? (
+            <p className="hint">No GitHub repository yet. {canEdit ? 'Set it above.' : 'An owner sets it.'}</p>
+          ) : (
+            <p>
+              <a href={'https://github.com/' + data.github_repo} target="_blank" rel="noopener noreferrer">{data.github_repo}</a>
+              {data.default_branch !== '' && <span className="hint"> (default branch {data.default_branch}; work starts from {data.base_branch})</span>}
+            </p>
+          )}
+          {!data.app_configured && <p className="banner">The GitHub App is not configured on this server. See docs/github-app.md.</p>}
+          {data.app_configured && data.github_repo !== '' && !data.installed && (
+            <p className="banner">
+              The GitHub App is not installed on {data.github_repo}.{' '}
+              {data.install_url !== '' && <a href={data.install_url} target="_blank" rel="noopener noreferrer">Install the GitHub App</a>}
+            </p>
+          )}
+          {data.github_repo !== '' && (
+            <>
+              <h3>ticket-runner.yml</h3>
+              <p className="hint">
+                Last checked: {when(data.config.checked_at)}
+                {data.config.sha !== '' ? ' · blob ' + data.config.sha.slice(0, 10) : ' · no file in the repository, so the defaults apply'}
+              </p>
+              {data.config.error !== '' && <pre className="evidence config-error" role="alert">{data.config.error}</pre>}
+              {data.config.warnings.map((w) => <p key={w} className="hint">{w}</p>)}
+              {data.config.json !== null && <pre className="evidence">{JSON.stringify(data.config.json, null, 2)}</pre>}
+              {canEdit && (
+                <p><button type="button" className="secondary" disabled={busy} onClick={() => void run(() => api.post(`/api/projects/${projectId}/github/refresh`))}>Refresh</button></p>
+              )}
+              <h3>Skills</h3>
+              <p className="hint">Read-only copies of the skill files ticket-runner.yml names, from the base branch. Agents change them in their pull requests.</p>
+              {data.skills.length === 0 && <p className="hint">No skill files found.</p>}
+              <ul className="skill-list">
+                {data.skills.map((s) => (
+                  <li key={s.path}>
+                    <button type="button" className="link" aria-expanded={open === s.path} onClick={() => setOpen(open === s.path ? '' : s.path)}>{s.path}</button>
+                    <span className="hint"> {s.kind === 'always' ? 'always' : 'when relevant'} · {Math.max(1, Math.round(s.size / 1024))} KB</span>
+                    {open === s.path && <SkillViewer projectId={projectId} path={s.path} />}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
+function SkillViewer({ projectId, path }: { projectId: number; path: string }) {
+  const skill = useQuery({
+    queryKey: ['project-skill', projectId, path],
+    queryFn: () => api.get<SkillContent>(`/api/projects/${projectId}/skills/${path.split('/').map(seg).join('/')}`),
+    refetchOnWindowFocus: false,
+  })
+  if (skill.isPending) {
+    return <p className="hint">Loading…</p>
+  }
+  if (skill.isError) {
+    return <p className="error" role="alert">{messageOf(skill.error)}</p>
+  }
+  // Shown as text: the markdown is never turned into HTML.
+  return <pre className="evidence skill-text">{skill.data.content}</pre>
+}
+
+function ExportPanel({ projectId }: { projectId: number }) {
+  const [files, setFiles] = useState<ExportFile[] | null>(null)
+  const { run, busy } = useRun()
+
+  async function preview() {
+    const result = await run(() => api.get<{ files: ExportFile[] }>(`/api/projects/${projectId}/export`))
+    if (result !== undefined) {
+      setFiles(result.files)
+    }
+  }
+
+  return (
+    <section className="editor" id="export">
+      <h2>Export to repo</h2>
+      <p className="hint">The skills, knowledge hub and style page held here, as files to add to the repository, plus a first ticket-runner.yml built from these settings. The server never writes to GitHub: commit them in a pull request (a later <code>tr export</code> does this).</p>
+      <p>
+        <a className="button-link" href={`/api/projects/${projectId}/export?format=zip`} download>Download zip</a>{' '}
+        <button type="button" className="secondary" disabled={busy} onClick={() => void preview()}>Preview files</button>
+      </p>
+      {files !== null && files.map((f) => (
+        <details key={f.path} className="spec">
+          <summary>{f.path}</summary>
+          <pre className="evidence skill-text">{f.content}</pre>
+        </details>
+      ))}
     </section>
   )
 }
