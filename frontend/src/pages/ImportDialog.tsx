@@ -1,4 +1,5 @@
-// Import a work items JSON file: check it first (nothing imported), then import, then show the summary.
+// Import a work items JSON file, or a requirements-only file (an exported catalogue): check it first (nothing
+// imported, the counts of what would change), then import, then show the summary.
 
 import { useState, type FormEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -7,7 +8,7 @@ import { api, messageOf } from '../api'
 import { Dialog } from '../components/Dialog'
 import { WhyField } from '../components/WhyField'
 import { SENT, isProposed } from '../proposing'
-import type { ImportCheck, ImportDone, Proposed } from '../types'
+import type { ImportCheck, ImportDone, Proposed, RequirementCounts } from '../types'
 
 const RESULT_LABELS: [string, string][] = [
   ['created', 'Created'],
@@ -30,6 +31,23 @@ function count(value: unknown): string {
   return value === undefined || value === null ? '0' : String(value)
 }
 
+const REQUIREMENT_LABELS: [keyof RequirementCounts, string][] = [
+  ['added', 'Requirements added'],
+  ['updated', 'Requirements updated (the file wins)'],
+  ['unchanged', 'Requirements unchanged'],
+  ['removed', 'Requirements removed (from an earlier file)'],
+]
+
+function RequirementSummary({ counts }: { counts: Record<string, unknown> }) {
+  return (
+    <dl className="import-summary">
+      {REQUIREMENT_LABELS.filter(([k]) => k !== 'removed' || count(counts[k]) !== '0').map(([k, label]) => (
+        <div key={k}><dt>{label}</dt><dd>{count(counts[k])}</dd></div>
+      ))}
+    </dl>
+  )
+}
+
 /** propose: a member's import goes to the owners for approval. */
 export function ImportDialog({ projectId, onClose, propose = false }: { projectId: number; onClose: () => void; propose?: boolean }) {
   const [file, setFile] = useState<File | null>(null)
@@ -43,7 +61,7 @@ export function ImportDialog({ projectId, onClose, propose = false }: { projectI
 
   async function send(check: boolean) {
     if (file === null) {
-      setError('Choose a work items JSON file.')
+      setError('Choose a work items or requirements JSON file.')
       return
     }
     setBusy(true)
@@ -90,11 +108,16 @@ export function ImportDialog({ projectId, onClose, propose = false }: { projectI
       ) : done !== null ? (
         <div className="modal-body">
           <p className="notice" role="status">{done.notice}</p>
-          <dl className="import-summary">
-            {RESULT_LABELS.filter(([k]) => k in done.result).map(([k, label]) => (
-              <div key={k}><dt>{label}</dt><dd>{count(done.result[k])}</dd></div>
-            ))}
-          </dl>
+          {done.result.requirements_only !== true && (
+            <dl className="import-summary">
+              {RESULT_LABELS.filter(([k]) => k in done.result).map(([k, label]) => (
+                <div key={k}><dt>{label}</dt><dd>{count(done.result[k])}</dd></div>
+              ))}
+            </dl>
+          )}
+          {typeof done.result.requirements === 'object' && done.result.requirements !== null && (
+            <RequirementSummary counts={done.result.requirements as Record<string, unknown>} />
+          )}
           <div className="modal-actions">
             <button type="button" onClick={onClose} data-autofocus>Close</button>
           </div>
@@ -104,7 +127,8 @@ export function ImportDialog({ projectId, onClose, propose = false }: { projectI
           <div className="modal-body">
             {error !== '' && <p className="error" role="alert">{error}</p>}
             {checked !== null && <p className="notice" role="status">{checked.notice}</p>}
-            <label htmlFor="work_items">Work items file
+            {checked !== null && <RequirementSummary counts={checked.requirements as unknown as Record<string, unknown>} />}
+            <label htmlFor="work_items">Work items or requirements file
               <input
                 id="work_items"
                 type="file"
@@ -114,7 +138,7 @@ export function ImportDialog({ projectId, onClose, propose = false }: { projectI
               />
             </label>
             <p className="hint">
-              Re-importing is safe. New items become to do. To do and blocked items take the new text. In progress, in review, and done items stay as they are. A position you set on the board is kept. The full picture is on the <Link to={`/projects/${projectId}/map`} onClick={onClose}>map</Link>.
+              A requirements file (an exported catalogue, with no work items) only adds and updates requirements: requirements already here that it does not name stay. Re-importing is safe. New items become to do. To do and blocked items take the new text. In progress, in review, and done items stay as they are. A position you set on the board is kept. The full picture is on the <Link to={`/projects/${projectId}/map`} onClick={onClose}>map</Link>.
             </p>
             {propose && <WhyField id="import-why" value={why} onChange={setWhy} />}
             <div className="modal-actions">

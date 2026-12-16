@@ -93,7 +93,9 @@ class Api:
             self._http = None
 
     def _request(self, method: str, path: str, body: dict | None = None, params: dict | None = None,
-                 auth: bool = True, raw: bool = False) -> Any:
+                 auth: bool = True, raw: bool = False, upload: tuple[str, str, str, dict] | None = None) -> Any:
+        """upload: (form field, filename, file text, other form fields) sends multipart/form-data instead of JSON.
+        The file text and the fields are scrubbed like any body."""
         path = self.scrub(path)
         headers = {"Accept": "application/json"}
         if auth:
@@ -101,18 +103,29 @@ class Api:
                 raise ApiError(401, "Not signed in. Run `trun login <server>` first.")
             headers["Authorization"] = "Bearer " + self.token
         content = None
-        if body is not None:
+        files = data = None
+        if upload is not None:
+            field, filename, text, fields = upload
+            files = {field: (filename, self.scrub(text).encode("utf-8"), "application/json")}
+            data = {k: self.scrub(str(v)) for k, v in fields.items()}
+        elif body is not None:
             headers["Content-Type"] = "application/json"
             content = self.scrub(json.dumps(body)).encode("utf-8")
         if params:
             params = {k: self.scrub(str(v)) for k, v in params.items()}
         try:
-            response = self.http.request(method, self.server + path, content=content, params=params, headers=headers)
+            response = self.http.request(method, self.server + path, content=content, params=params, headers=headers,
+                                         files=files, data=data)
         except httpx.HTTPError as e:
             raise ApiError(0, f"Could not reach {self.server}: {e}") from None
         if raw:
             if response.status_code >= 400:
-                raise ApiError(response.status_code, f"{method} {path} failed ({response.status_code}).")
+                message = ""
+                try:
+                    message = str((response.json() or {}).get("error") or "")
+                except (ValueError, AttributeError):
+                    pass
+                raise ApiError(response.status_code, message or f"{method} {path} failed ({response.status_code}).")
             return response.content
         if response.status_code == 204:
             return None
@@ -226,6 +239,17 @@ class Api:
         body = {k: str(fields.get(k) or "") for k in ("kind", "priority", "text", "source")}
         body.update(_why(reason, from_ticket))
         return self._request("PUT", f"/api/projects/{int(project_id)}/requirements/{rid}", body)
+
+    def export_document(self, project_id: int, backlog: bool = False) -> bytes:
+        """The project's requirements (or, with backlog, its whole backlog) as a work items JSON file."""
+        return self._request("GET", f"/api/projects/{int(project_id)}/export/" + ("backlog" if backlog else "requirements"), raw=True)
+
+    def import_document(self, project_id: int, filename: str, text: str, check: bool = False, reason: str = "") -> dict:
+        """Import a work items or requirements-only file. check only reports what would change. A member's real
+        import becomes a proposal."""
+        fields = _why(reason, "")
+        return self._request("POST", f"/api/projects/{int(project_id)}/import", params={"check": "1"} if check else None,
+                             upload=("work_items", filename, text, fields))
 
     def export_files(self, project_id: int) -> list[dict]:
         return list((self._request("GET", f"/api/projects/{int(project_id)}/export") or {}).get("files") or [])

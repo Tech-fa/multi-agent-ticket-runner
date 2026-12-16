@@ -768,6 +768,56 @@ def propose_requirement(text: str = typer.Option(..., "--text", help="The requir
     _say_proposal(result, ("Saved " + edit) if edit else ("Added " + str(result.get("id") or "") + "."))
 
 
+# --- requirements and backlog files ------------------------------------------------------------------------------
+
+@app.command("export-requirements")
+def export_requirements(project: int = typer.Option(..., "--project", help="The project to export."),
+                        backlog: bool = typer.Option(False, "--backlog", help="The whole backlog: epics, requirements and work items."),
+                        output: Optional[Path] = typer.Option(None, "--output", "-o", help="Write here (default: stdout).")) -> None:
+    """Download the project's requirements (or with --backlog its whole backlog) as a work items JSON file that
+    another ticket-runner imports. Ticket statuses are not included."""
+    api = api_from_config()
+    try:
+        data = api.export_document(project, backlog)
+    except ApiError as e:
+        _api_error(e)
+    if output is None:
+        typer.echo(data.decode("utf-8"), nl=False)
+        return
+    try:
+        output.write_bytes(data)
+    except OSError as e:
+        fail(f"Could not write {output}: {e}")
+    doc = json.loads(data)
+    excluded = doc.get("excluded") or []
+    say(f"Wrote {output}: {len(doc.get('requirements') or {})} requirements, {len(doc.get('work_items') or [])} work items.")
+    if excluded:
+        say("Left out (they cannot be imported as work items): "
+            + ", ".join(f"{e.get('key')} ({e.get('reason')})" for e in excluded))
+
+
+@app.command("import-requirements")
+def import_requirements(file: Path = typer.Argument(..., help="A requirements or backlog JSON file."),
+                        project: int = typer.Option(..., "--project", help="The project to import into."),
+                        check: bool = typer.Option(False, "--check", help="Only show what would change."),
+                        reason: str = typer.Option("", "--reason", help="Why (a member's import goes to the owners).")) -> None:
+    """Import a requirements file (or a whole backlog) into a project. An owner's import applies; a member's
+    becomes a proposal."""
+    try:
+        text = file.read_text(encoding="utf-8")
+    except OSError as e:
+        fail(f"Could not read {file}: {e}")
+    api = api_from_config()
+    try:
+        result = api.import_document(project, file.name, text, check, reason)
+    except ApiError as e:
+        _api_error(e)
+    if check:
+        say(str(result.get("notice") or ""))
+        return
+    _say_proposal(result, "Imported.")
+
+
 # --- export ------------------------------------------------------------------------------------------------------
 
 @app.command()

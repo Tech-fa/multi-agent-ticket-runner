@@ -48,6 +48,8 @@ trun work                                # take jobs until Ctrl-C
 | `trun propose edit KEY --field value … [--field-file F]` | Changes fields of a ticket. trun reads the ticket's form (`GET /api/tickets/KEY`), merges your fields over it, and sends it. `--description-file notes.md` reads a field from a file. |
 | `trun propose requirement --text … [--kind …] [--priority …] [--id …] [--edit ID]` | A new requirement, or a change to one. |
 | `trun export --project ID` | Owner: clones the repo, writes the files from `GET /api/projects/ID/export` on branch `trun-export`, commits, pushes and opens a pull request with gh. |
+| `trun export-requirements --project ID [--backlog] [-o FILE]` | Members: downloads the project's requirements (`--backlog`: epics, requirements and every work item) as a work items JSON file another ticket-runner imports. Statuses are not included. Without `-o` it prints the file. Not the same as `trun export`, which writes repository files. |
+| `trun import-requirements --project ID FILE [--check] [--reason …]` | Imports a requirements file or a backlog file. `--check` shows what would change. An owner's import applies; a member's becomes a proposal. |
 | `trun config-show` | Prints config.toml. |
 
 The report commands find the job from the folder you are in (any folder inside its workspace), from

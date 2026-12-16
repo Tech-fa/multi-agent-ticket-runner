@@ -7,6 +7,7 @@ import { api, messageOf, seg } from '../api'
 import { Shell } from '../components/Shell'
 import { WhyField } from '../components/WhyField'
 import { useTitle } from '../hooks'
+import { ImportDialog } from './ImportDialog'
 import { useFlash } from '../flashContext'
 import { SENT, withReason } from '../proposing'
 import type { Draft, RequirementRow, RequirementsPage as Data } from '../types'
@@ -37,6 +38,7 @@ export function RequirementsPage() {
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [note, setNote] = useState('')
   const [draftWhy, setDraftWhy] = useState('')
+  const [importOpen, setImportOpen] = useState(false)
   const { run, busy } = useRun()
   const { notice, error } = useFlash()
   useTitle('Requirements')
@@ -97,6 +99,12 @@ export function RequirementsPage() {
         {data && (
           <>
             <p className="lede">Every requirement of the project, the tickets that deliver it and the acceptance criteria that prove it. A requirement is done when every ticket that delivers it is done. Tick requirements and ask the agent to draft tickets for them; you accept or discard what it proposes.</p>
+            <div className="req-transfer">
+              <a className="button-link" href={`/api/projects/${projectId}/export/requirements`} download>Export requirements</a>
+              <a className="button-link" href={`/api/projects/${projectId}/export/backlog`} download title="Requirements, epics and every work item, for another ticket-runner. Statuses are not exported.">Export backlog</a>
+              {canWrite && <button type="button" className="secondary" onClick={() => setImportOpen(true)}>{proposing ? 'Propose import' : 'Import requirements'}</button>}
+            </div>
+            {canWrite && importOpen && <ImportDialog projectId={projectId} propose={proposing} onClose={() => setImportOpen(false)} />}
             {canWrite && <AddRequirement key={data.total} projectId={projectId} data={data} open={data.total === 0} propose={proposing} />}
             {data.drafts.length > 0 && (
               <section className="drafts" aria-labelledby="drafts-title">

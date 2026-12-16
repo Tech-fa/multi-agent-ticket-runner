@@ -303,6 +303,12 @@ body.app {
 
 .sidenav-foot form { display: block; }
 
+.sidenav-version {
+    margin: 0.3rem 0.5rem 0;
+    font-size: 0.75rem;
+    color: var(--muted);
+}
+
 .sidenav-foot button {
     width: 100%;
     padding: 0.4rem 0.5rem;
@@ -987,6 +993,8 @@ button:disabled { opacity: 0.45; cursor: default; }
 .req-state-in_progress, .req-state-in_review { background: var(--accent-soft); color: var(--accent); }
 .req-state-done { background: #dcfff1; color: #216e4e; }
 .chip-could { background: #f1f2f4; color: var(--muted); }
+.req-transfer { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+.req-transfer a.button-link { margin-top: 0; }
 .req-add, .draft-form, .draft { background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 12px 16px; margin: 12px 0; }
 .req-add > summary, .req-edit > summary { cursor: pointer; font-weight: 600; }
 .req-edit { margin-top: 6px; }

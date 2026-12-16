@@ -54,7 +54,7 @@ Project-scoped responses carry the caller's `role` (`admin`|`owner`|`member`), `
 | anyone | `GET /api/session`, `POST /api/session/login\|logout`, `GET /api/auth/github/*`, `POST /api/device/start\|token`, `POST /api/github/webhook` (HMAC) |
 | signed in | `GET /api/projects` (only visible ones), `GET /api/projects/directory`, `POST /api/projects/{id}/join\|leave`, `/api/tokens*`, `GET /api/device`, `POST /api/device/approve`, `GET /api/jobs/mine`, the caller's own runs under `/api/jobs/{run_id}/*` |
 | member+ (jobs) | `POST /api/jobs/next` for their approved project (the admin: any project) |
-| member+ | `GET` board, ticket-form, ticket, ticket history, chat, map, requirements, project detail, style, style-page, members, file download, github, skills, proposals (members: their own); propose ticket create/edit/delete/requeue, requirement writes, import, drafts queue; withdraw their own proposal; `GET /api/me/proposals` |
+| member+ | `GET` board, ticket-form, ticket, ticket history, chat, map, requirements, project detail, style, style-page, members, file download, github, skills, proposals (members: their own); propose ticket create/edit/delete/requeue, requirement writes, import, drafts queue; `GET export/requirements`, `export/backlog`; withdraw their own proposal; `GET /api/me/proposals` |
 | owner+ | `PUT /api/projects/{id}` and parallel/auto-approve/cypress-directory, start/stop, documents, style writes, `POST github/refresh`, `GET export`, ticket create/edit/delete/move/requeue/stop/assignee directly, file upload/delete, import, requirement writes, drafts queue/accept/discard/retry, approve/reject proposals |
 | admin | `POST /api/projects`, `DELETE /api/projects/{id}`, `/api/admin/requests*`, `PUT\|DELETE /api/projects/{id}/members/{user_id}` |
 
@@ -319,13 +319,34 @@ status}]}], missing_dependencies: [], priorities: [], requirements: {id: text}, 
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `/api/projects/{id}/import?check=1` | multipart, `work_items` = the JSON file (≤ 4 MB) | `{checked: true, work_items, epics, notice: "OK: ... Nothing imported."}` |
-| POST | `/api/projects/{id}/import` | same | `{checked: false, result: {created, updated, unchanged, skipped, missing, epics}, notice}` |
+| POST | `/api/projects/{id}/import?check=1` | multipart, `work_items` = the JSON file (≤ 4 MB) | `{checked: true, work_items, epics, requirements_only, requirements: {added, updated, unchanged, removed} (counts), result, notice: "OK: ... Nothing imported."}`. The import runs and is rolled back, so `result` is exactly what it would do |
+| POST | `/api/projects/{id}/import` | same | `{checked: false, result: {created, updated, unchanged, skipped, missing, epics, requirements: {added, updated, unchanged, removed}, requirements_only?}, notice}` |
+| GET | `/api/projects/{id}/export/requirements` | | Members. The requirement catalogue as a requirements-only work items file, `Content-Disposition: attachment; filename="<project-slug>-requirements-YYYYMMDD.json"` |
+| GET | `/api/projects/{id}/export/backlog` | | Members. The whole backlog as a work items file, `filename="<project-slug>-backlog-YYYYMMDD.json"` |
 
 For a member, a real import (not `check=1`) returns 202 `{proposal, notice}`; the form may carry `reason` and
 `from_ticket` fields.
 
 `created`, `updated`, `unchanged` and `missing` are lists of keys. `skipped` is an object `{key: status}` (the item was left alone because the ticket is in that status).
+`result.requirements` lists requirement ids: `added` (new), `updated` (the file defines the id and it differed, or it
+was added on the board: the file wins), `unchanged`, and `removed` (ids from an earlier file that a full import no
+longer has; board requirements are never removed).
+
+A **requirements-only file** has a `requirements` object and no `work_items` (missing or `[]`). Importing it merges
+its requirements into the catalogue (added or replaced by id, nothing removed) and changes nothing else: no
+tickets, epics or other backlog fields. The result has `requirements_only: true`. Members propose it like any import.
+
+**Export files** are work items documents that this import accepts as they are:
+
+- requirements: `{project, version, exported_from, requirements: {id: {text, kind, priority, source, origin}}, work_items: []}`.
+  `origin` is `board` or `file`; import ignores it (imported requirements count as from a file).
+- backlog: also `overview`, `conventions`, `global_definition_of_done`, `glossary`, `tech_stack` (when set), `epics`,
+  and `work_items`: one per ticket with a work item key (`WI-NNN`) and spec, in board file order (sort order, then
+  key), with the ticket's current title, description, epic, phase, priority, estimate and dependencies over its
+  stored spec. Statuses are not exported. `excluded: [{key, title, reason, needed_by?}]` lists the tickets left out
+  (board and draft tickets such as `S-12`, items without acceptance criteria, items that would fail the import
+  checks); dependencies on them are dropped and named in `needed_by`.
+- `exported_from: {instance (PUBLIC_URL or ""), project, exported_at}` and `excluded` are ignored by import.
 
 ## Requirements and drafts (requirements.php)
 

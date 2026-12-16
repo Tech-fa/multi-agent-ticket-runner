@@ -457,6 +457,8 @@ def proposal_out(db: sqlite3.Connection, row: dict) -> dict:
 
 
 def import_brief(doc: Any) -> dict:
+    from .workitems import requirements_only
+
     doc = doc if isinstance(doc, dict) else {}
     reqs = doc.get("requirements")
     return {
@@ -464,6 +466,7 @@ def import_brief(doc: Any) -> dict:
         "work_items": len(values(doc.get("work_items", []))) if is_array(doc.get("work_items")) else 0,
         "epics": len(values(doc.get("epics", []))) if is_array(doc.get("epics")) else 0,
         "requirements": len(reqs) if isinstance(reqs, (list, dict)) else 0,
+        "requirements_only": requirements_only(doc),
     }
 
 
@@ -625,7 +628,9 @@ def approve(db: sqlite3.Connection, owner: dict, id: int, edited_payload: Any = 
 def _event_detail(kind: str, target: str, result: dict) -> dict:
     if kind == "import":
         r = result.get("import") or {}
-        return {"created": len(r.get("created", [])), "updated": len(r.get("updated", []))}
+        reqs = r.get("requirements") or {}
+        return {"created": len(r.get("created", [])), "updated": len(r.get("updated", [])),
+                "requirements": {k: len(v) for k, v in reqs.items() if isinstance(v, list)}}
     out: dict[str, Any] = {}
     for k in ("key", "id", "draft_id", "affected"):
         if k in result:

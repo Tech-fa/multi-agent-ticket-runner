@@ -371,6 +371,17 @@ The plus button opens the full ticket form, the same one used to edit a ticket, 
 - The form is checked as a whole, and the ticket is created in one transaction, so a refused form leaves nothing on the board and the runner never sees a half-filled ticket.
 - Editing a ticket keeps what each criterion proves (it used to drop it on save).
 
+## Export and import (added)
+
+A project's requirements, or its whole backlog, can be taken to another ticket-runner (`backend/ticket_runner/services/backlog_export.py`).
+
+- **Export requirements** (Requirements tab, `GET /api/projects/{id}/export/requirements`, `trun export-requirements --project ID`) downloads `<project-slug>-requirements-YYYYMMDD.json`: a work items file with every catalogue entry (text, kind, priority, source, origin) and `work_items: []`.
+- **Export backlog** (`.../export/backlog`, `trun export-requirements --project ID --backlog`) downloads `<project-slug>-backlog-YYYYMMDD.json`: project, version, overview, conventions, global definition of done, glossary, tech stack, epics, the requirements, and one work item per ticket with a `WI-NNN` key and a work item spec. Each item is the stored spec with the ticket's current title, description, epic, phase, priority, estimate and dependencies; order is the file order, then key. Statuses are not exported: the backlog starts as to do on the other instance.
+- Tickets whose key is not a work item id (board tickets such as `T-12`, draft tickets such as `S-4`) are left out and listed in `excluded` with the reason; a dependency on one is dropped and named there. They are not renamed to fresh `WI-NNN` ids, because a renamed copy imported back into an instance that still has the original would be a second ticket for the same work. Leaving them out keeps every re-import idempotent. An item that would fail the import checks (an epic or requirement that is gone, no acceptance criteria) is left out the same way, so an export always imports.
+- `exported_from` (the instance's `PUBLIC_URL` or "", the project name, the time) and `excluded` are metadata that import ignores. Members can export.
+
+**Import** uses the existing Import (the Board, or Import requirements on the Requirements tab, `trun import-requirements --project ID FILE [--check]`). A file with `requirements` and no `work_items` (missing or empty) is a requirements-only file: its requirements are added, or replace the entry with the same id (the file wins, also over a board requirement), and nothing is removed; tickets, epics and the other backlog fields are untouched. A full file follows the Work items rules, and its requirements follow the catalogue rule below. The summary counts requirements added, updated, unchanged and (full file only) removed. Check shows those counts with nothing changed: the import runs and is rolled back. A member's import is a proposal an owner approves, as before.
+
 ## Requirement catalogue and agent drafts (added)
 
 **Catalogue.** The Requirements tab adds, edits and deletes requirements (`src/reqcatalog.php`). A requirement has an id, a text (≤ 2000 characters), a type, an optional priority (must, should, could) and an optional source.

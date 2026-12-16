@@ -133,8 +133,13 @@ def work_items_problems(doc: dict) -> list[str]:
                 problems.append("Glossary entry #" + str(n + 1) + " needs a term and a definition.")
 
     items = get(doc, "work_items")
+    if requirements_only(doc):
+        # A requirements-only document (an exported catalogue): only its requirements are imported.
+        if isset(doc, "work_items") and (not is_array(items) or not is_list(items)):
+            problems.append("work_items must be a list.")
+        return problems
     if not is_array(items) or not is_list(items) or is_empty(items):
-        problems.append("work_items must be a non-empty list.")
+        problems.append("work_items must be a non-empty list, or give a requirements object alone.")
         return problems
     items = values(items)
     ids: dict[str, int] = {}
@@ -235,6 +240,15 @@ def work_items_problems(doc: dict) -> list[str]:
     return problems
 
 
+def requirements_only(doc: Any) -> bool:
+    """True for a document that carries a requirements object and no work items (missing or an empty list).
+    Importing one merges its requirements into the catalogue and changes nothing else."""
+    if not isset(doc, "requirements"):
+        return False
+    items = get(doc, "work_items")
+    return items is None or (is_array(items) and is_empty(items))
+
+
 def work_item_cycle(items: list[dict]) -> list[str] | None:
     """The cycle path, or None when there is none."""
     deps: dict[str, list[str]] = {}
@@ -297,8 +311,20 @@ def import_work_items(db: sqlite3.Connection, doc: dict, project_id: int = 0) ->
     problems = work_items_problems(doc)
     if problems:
         raise ValueError(" ".join(problems[:20]))
-    result: dict[str, Any] = {"created": [], "updated": [], "unchanged": [], "skipped": {}, "missing": [], "epics": 0}
+    result: dict[str, Any] = {"created": [], "updated": [], "unchanged": [], "skipped": {}, "missing": [], "epics": 0,
+                              "requirements": {"added": [], "updated": [], "unchanged": [], "removed": []}}
     now = now_iso()
+    if requirements_only(doc):
+        from .reqcatalog import merge_requirements_only, store_requirement_catalogue
+
+        with transaction(db):
+            existing = requirement_catalogue(db, project_id)
+            from_file = work_items_requirements(doc)
+            merged = merge_requirements_only(from_file, existing)
+            result["requirements"] = requirement_changes(from_file, existing, merged)
+            store_requirement_catalogue(db, project_id, merged)
+        result["requirements_only"] = True
+        return result
     with transaction(db):
         for n, epic in enumerate(values(get(doc, "epics", []))):
             db.execute(
@@ -314,7 +340,10 @@ def import_work_items(db: sqlite3.Connection, doc: dict, project_id: int = 0) ->
             )
             result["epics"] += 1
 
-        merged = merge_imported_requirements(work_items_requirements(doc), requirement_catalogue(db, project_id))
+        existing = requirement_catalogue(db, project_id)
+        from_file = work_items_requirements(doc)
+        merged = merge_imported_requirements(from_file, existing)
+        result["requirements"] = requirement_changes(from_file, existing, merged)
         meta = {
             "project": to_str(get(doc, "project", "")),
             "version": to_str(get(doc, "version", "")),
@@ -395,7 +424,45 @@ def import_work_items(db: sqlite3.Connection, doc: dict, project_id: int = 0) ->
     return result
 
 
+def requirement_changes(from_file: dict, existing: dict, merged: dict) -> dict[str, list[str]]:
+    """What an import does to the catalogue: ids the file adds, changes (an id the file defines that was
+    different, or was added on the board), leaves as they were, and drops (earlier-file ids a full import left out)."""
+    out: dict[str, list[str]] = {"added": [], "updated": [], "unchanged": [], "removed": []}
+    for rid, req in from_file.items():
+        if rid not in existing:
+            out["added"].append(rid)
+        elif dict(existing[rid]) != dict(req):
+            out["updated"].append(rid)
+        else:
+            out["unchanged"].append(rid)
+    out["removed"] = [rid for rid in existing if rid not in merged]
+    return out
+
+
+def preview_import(db: sqlite3.Connection, doc: dict, project_id: int = 0) -> dict:
+    """What import_work_items would do, with nothing changed: it runs and is rolled back."""
+    if db.in_transaction:
+        raise RuntimeError("An import is checked outside any other transaction.")
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        return import_work_items(db, doc, project_id)
+    finally:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+
+
+def requirement_counts_text(changes: dict) -> str:
+    parts = [str(len(changes.get("added", []))) + " added", str(len(changes.get("updated", []))) + " updated",
+             str(len(changes.get("unchanged", []))) + " unchanged"]
+    if changes.get("removed"):
+        parts.append(str(len(changes["removed"])) + " removed (" + ", ".join(changes["removed"]) + ")")
+    return ", ".join(parts)
+
+
 def import_summary(result: dict) -> str:
+    changes = result.get("requirements") or {}
+    if result.get("requirements_only"):
+        return "Imported requirements: " + requirement_counts_text(changes) + "."
     parts = [
         str(len(result["created"])) + " created",
         str(len(result["updated"])) + " updated",
@@ -403,6 +470,8 @@ def import_summary(result: dict) -> str:
         str(len(result["skipped"])) + " left alone (in progress, in review, or done)",
         str(result["epics"]) + " epics",
     ]
+    if any(changes.get(k) for k in ("added", "updated", "unchanged", "removed")):
+        parts.append("requirements " + requirement_counts_text(changes))
     text = "Imported work items: " + ", ".join(parts) + "."
     if result["missing"]:
         text += " Not in the file but still on the board: " + ", ".join(result["missing"]) + "."
@@ -445,7 +514,7 @@ def import_cli(argv: list[str], stdout=None, stderr=None) -> int:
         with open(file, encoding="utf-8") as fh:
             doc = parse_work_items_json(fh.read())
         if check_only:
-            stdout.write("OK: " + str(len(doc["work_items"])) + " work items, " + str(len(values(get(doc, "epics", []))))
+            stdout.write("OK: " + str(len(values(get(doc, "work_items", [])))) + " work items, " + str(len(values(get(doc, "epics", []))))
                          + " epics. Nothing imported.\n")
             return 0
         db = open_database()

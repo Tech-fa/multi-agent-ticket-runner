@@ -170,3 +170,12 @@ def merge_imported_requirements(from_file: dict, existing: dict) -> dict:
         if get(req, "origin", "") == "board" and id not in merged:
             merged[id] = req
     return merged
+
+
+def merge_requirements_only(from_file: dict, existing: dict) -> dict:
+    """The catalogue a requirements-only import stores: everything already there, with the file's entries
+    added or replacing those with the same id (the file wins for ids it defines). Nothing is dropped."""
+    merged: dict[str, Any] = dict(existing)
+    for id, req in from_file.items():
+        merged[id] = req
+    return merged

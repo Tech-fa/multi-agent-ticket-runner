@@ -33,6 +33,8 @@ export interface Session {
   password_enabled: boolean
   user: User | null
   memberships: Membership[]
+  /** The server's app version (backend/pyproject.toml). */
+  version?: string
 }
 
 export interface UserSummary {
@@ -381,10 +383,20 @@ export interface ChatData {
   entries: { role: 'agent' | 'you' | 'tool' | 'note'; text: string }[]
 }
 
+export interface RequirementCounts {
+  added: number
+  updated: number
+  unchanged: number
+  removed: number
+}
+
 export interface ImportCheck {
   checked: true
   work_items: number
   epics: number
+  /** The file has requirements and no work items: only the catalogue changes. */
+  requirements_only: boolean
+  requirements: RequirementCounts
   notice: string
 }
 

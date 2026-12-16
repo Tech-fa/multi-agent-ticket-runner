@@ -256,6 +256,13 @@ function LineDiff({ before, after }: { before: string; after: string }) {
 
 function ImportBrief({ payload }: { payload: Record<string, unknown> }) {
   const s = (payload.summary ?? {}) as Record<string, unknown>
+  if (s.requirements_only === true) {
+    return (
+      <p>
+        A requirements file{s.project ? ' from ' + String(s.project) : ''}: {String(s.requirements ?? 0)} requirements. New ids are added and ids the file defines take its text; nothing else changes.
+      </p>
+    )
+  }
   return (
     <p>
       A work items file{s.project ? ' for ' + String(s.project) : ''}: {String(s.work_items ?? 0)} work items, {String(s.epics ?? 0)} epics,
