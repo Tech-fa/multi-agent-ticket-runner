@@ -1,0 +1,23 @@
+# Secrets (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+
+# Runtime data: SQLite db + backups, logs, pid/beat files, agent workspaces, attachments
+data/*
+!data/.htaccess
+
+# Dependencies, if ever added
+/vendor/
+node_modules/
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~

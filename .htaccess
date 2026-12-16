@@ -1,0 +1,5 @@
+Options -Indexes
+RewriteEngine On
+RewriteRule ^\.env$ - [F,L]
+RewriteRule ^(src|bin|data|tests|docs|templates)(/|$) - [F,L]
+RewriteRule \.json$ - [F,L]
