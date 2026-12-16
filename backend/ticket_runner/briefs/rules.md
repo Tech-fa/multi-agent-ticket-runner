@@ -5,7 +5,7 @@
 - You are in a fresh clone at `<clone>` on branch `${key}`, created from `${base}`. Work only there. Do not clone another repository.
 - Read the `always` skills listed above before you change code. Read a `when_relevant` one when the work touches what it covers.
 - Build what the ticket asks, nothing more. Found a bug or follow-up work? Propose it instead of widening this ticket:
-  `tr propose ticket --title "..." --body-file <file> [--bug-of ${key}]`.
+  `trun propose ticket --title "..." --body-file <file> [--bug-of ${key}]`.
 - A work item's **Decisions already made** are fixed. If one cannot work, report need-help and say which one and why.
 
 ### Branch and pull request

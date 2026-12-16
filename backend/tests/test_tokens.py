@@ -1,4 +1,4 @@
-"""API tokens (bearer auth for the tr CLI) and the device login that issues them."""
+"""API tokens (bearer auth for the trun CLI) and the device login that issues them."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def token_rows() -> list[dict]:
 
 
 def bare(client: TestClient) -> TestClient:
-    """A client with no cookies, as the tr CLI is."""
+    """A client with no cookies, as the trun CLI is."""
     return TestClient(client.app)
 
 

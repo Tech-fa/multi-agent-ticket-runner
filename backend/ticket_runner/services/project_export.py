@@ -1,6 +1,6 @@
 """Export to repo: the project documents the server holds today (skills, knowledge hub, style page) as files,
 plus a first ticket-runner.yml built from them. The server never writes to GitHub, so it only hands the files
-out (JSON or a zip); `tr export` commits them in a pull request.
+out (JSON or a zip); `trun export` commits them in a pull request.
 """
 
 from __future__ import annotations

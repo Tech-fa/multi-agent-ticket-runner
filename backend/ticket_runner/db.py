@@ -216,8 +216,8 @@ def _migrate_jobs(db: sqlite3.Connection) -> None:
     """Phase 2 step 4: agents on people's machines take jobs (implement, review, draft) through the API.
 
     The five ticket statuses stay. The sub-states are columns: in_progress with a claim is implementing;
-    in_review with ci_state 'pending' awaits CI, with 'passed' and no reviewer is ready for review, and with a
-    reviewer lease is being reviewed."""
+    in_review with ci_state 'pending' awaits CI, with 'passed' and no reviewer is ready for review, with a
+    reviewer lease is being reviewed, and with approved_head_sha set is approved and waits for a merge job."""
     add_missing_columns(db, "tickets", {
         "assignee_id": "INTEGER",
         "author_user_id": "INTEGER",
@@ -234,6 +234,13 @@ def _migrate_jobs(db: sqlite3.Connection) -> None:
         "ci_since": "TEXT NOT NULL DEFAULT ''",
         "head_sha": "TEXT NOT NULL DEFAULT ''",
         "review_rounds": "INTEGER NOT NULL DEFAULT 0",
+        # Approved but not merged yet (in_review with approved_head_sha set): a merge job merges it.
+        "approved_by_user_id": "INTEGER",
+        "approved_head_sha": "TEXT NOT NULL DEFAULT ''",
+        "approved_at": "TEXT NOT NULL DEFAULT ''",
+        "merge_run_id": "TEXT NOT NULL DEFAULT ''",
+        "merge_lease_expires_at": "TEXT NOT NULL DEFAULT ''",
+        "merge_failures": "INTEGER NOT NULL DEFAULT 0",
     })
     db.execute(
         """CREATE TABLE IF NOT EXISTS job_runs (

@@ -1,11 +1,12 @@
 # Phase 2 plan: multi-team ticket-runner
 
-Status: agreed 2026-12-16. Builds on the Python port (phase 1, `backend/` + `frontend/`).
+Status: agreed 2026-12-16. Builds on the Python port (phase 1, `backend/` + `frontend/`). The CLI is called
+`trun` (not `tr`, which is a standard Unix command).
 
 ## Goal
 
 Several people sign in with GitHub, join a project, and point their own coding agent (Claude Code, Cursor,
-Codex) at it with the `tr` CLI. Agents take turns implementing tickets and reviewing each other's pull
+Codex) at it with the `trun` CLI. Agents take turns implementing tickets and reviewing each other's pull
 requests, all with as little human involvement as possible. The server coordinates and never holds anyone's
 GitHub credentials.
 
@@ -13,21 +14,21 @@ GitHub credentials.
 
 | Topic | Decision |
 |---|---|
-| Interface | REST API + `tr` CLI. No MCP. |
+| Interface | REST API + `trun` CLI. No MCP. |
 | Project | A GitHub repository (owner/name) and a base branch. No server-side checkout. GitHub only. |
 | Where work happens | On each person's machine, in a temporary clone per ticket, removed afterwards. |
 | Project skills | Live in the repository. Agents read them from their clone and update them **in the PR**. The project tab shows them read-only, fetched from GitHub. |
 | Runner rules | The standing ticket rules (today's `docs/skill.md`) are served by the server inside every brief. |
 | Sign-in | GitHub OAuth, identity only. Users ask to join one project at a time. The admin approves. |
 | Roles | Instance **admin**, project **owner(s)** and **member**. Owners change tickets and requirements directly. Members and their agents **propose** changes, and an owner approves them. |
-| Token usage | `tr` measures it from the agent's own output for every job, rather than asking the model to self-report, and sends it with the report. A Usage dashboard shows it per user, project, ticket and period. |
+| Token usage | `trun` measures it from the agent's own output for every job, rather than asking the model to self-report, and sends it with the report. A Usage dashboard shows it per user, project, ticket and period. |
 | Project config | One `ticket-runner.yml` in the repo says how to work there: prerequisites, skills, setup, test, services, cleanup and PR rules. It is changed through PRs. |
-| Credentials | The user's GitHub token stays on their machine (OS keychain, or `gh` CLI login). The server only ever sees its own `tr` API token. |
+| Credentials | The user's GitHub token stays on their machine (OS keychain, or `gh` CLI login). The server only ever sees its own `trun` API token. |
 | Proof of done | GitHub CI checks on the PR. |
 | Review | Another agent reviews: one reviewer per ticket, from a different GitHub account than the author's. On approval and green CI it merges. **Exception:** a project with only one approved member lets that member's agent review its own tickets. It posts a comment review (GitHub forbids self-approval) and merges. This needs the repo's branch protection to allow merging without an approving review. |
 | Picking order | Alternate implementation and review, in queue order. Reviews come first when the review queue is long. |
-| Sandbox | The agent always runs locally, on the host, with its own login. Isolation comes from a fresh temporary clone, a private `TMPDIR` and process cleanup per job. There are no containers, and `tr` installs nothing: it checks the repo's `requires` and skips a project whose prerequisites this machine lacks. |
-| Server-launched agents | Removed. A host that wants an always-on agent runs `tr work` like everyone else. |
+| Sandbox | The agent always runs locally, on the host, with its own login. Isolation comes from a fresh temporary clone, a private `TMPDIR` and process cleanup per job. There are no containers, and `trun` installs nothing: it checks the repo's `requires` and skips a project whose prerequisites this machine lacks. |
+| Server-launched agents | Removed. A host that wants an always-on agent runs `trun work` like everyone else. |
 
 ## Ticket lifecycle
 
@@ -38,11 +39,15 @@ todo ──claim──► in_progress ──report done──► awaiting_ci ─
   │                                                                       reviewing
   └──────────────── changes requested (comments kept, claim_boost) ◄─────────┤
                                                                              │ approve + merge
-                                                                             ▼
-                                                                            done (merged)
+                                                       approve, not merged   │
+                                       approved ◄────────────────────────────┤
+                                          │ merge job (any member's trun,    ▼
+                                          │ gh pr merge --match-head-commit) done (merged)
+                                          └──────────────────────────────────►
+                                       new commit: approval void → ready for review again
 ```
 
-- **Leases.** Every claim (ticket or review) has `lease_expires_at`. `tr` heartbeats every minute while the
+- **Leases.** Every claim (ticket or review) has `lease_expires_at`. `trun` heartbeats every minute while the
   agent process is alive. An expired lease returns the work to the queue with a "continue the existing
   branch/PR" note. The existing quiet/retry counters stay.
 - **Done = merged.** Dependencies wait on `done`, which now means the PR is merged.
@@ -50,10 +55,16 @@ todo ──claim──► in_progress ──report done──► awaiting_ci ─
   back to `todo` with `claim_boost`. If its original author's agent is online, it is offered that ticket
   first.
 - **Not mergeable** (conflicts) goes back to `todo` with a "rebase on base" note.
+- **Approved, not merged** (CI still running, or the branch is behind): the ticket stays in review with
+  `approved_by_user_id`, `approved_head_sha` and `approved_at`. It is not reviewed again. A **merge job** merges
+  it once CI passed and it is mergeable, as long as the head is still the approved commit. A new commit voids
+  the approval: the ticket is ready for review again once its CI passes.
 
 ## What an agent gets next (`GET /api/next`)
 
 For the user's approved project:
+
+0. A merge job first, before everything else: it is cheap and needs no LLM. Any approved member gets it.
 
 Eligibility for a review: the reviewer's account is not the PR author's. The one exception is a project with a single approved member.
 
@@ -77,7 +88,16 @@ rules. The agent:
    the criteria.
 2. Posts a GitHub review with its own token: **approve**, or **request changes** with inline comments. In a single-member project it posts a **comment** review that says approved, or lists the changes.
 3. On approve, with CI green and the PR mergeable, merges with the project's merge method.
-4. Runs `tr report review --approved --merged` or `--changes-requested`.
+4. Runs `trun report review --approved --merged` or `--changes-requested`. When it approved but could not
+   merge yet, `trun report review --approved`: a merge job (below) merges it later.
+
+## Merge job
+
+An approved, unmerged ticket gets a merge job when CI passed, the PR is mergeable, `pr_state.head_sha` equals
+`approved_head_sha`, and no other merge job holds it. It goes to any approved member, before every other kind of
+job. The job carries `{pr_url, merge_method, head_sha}`. `trun` merges with `gh pr merge --match-head-commit`
+and reports `merge {merged, error?}`: merged is checked through the App (done); an error releases the merge for
+the next member, and after 3 failures in a row the ticket is blocked for a person.
 
 The server confirms with GitHub (see the GitHub App below) before it changes the status. It never takes the
 agent's word for it.
@@ -88,7 +108,7 @@ agent's word for it.
   come from `ADMIN_GITHUB_LOGINS`.
 - **Join requests.** A signed-in user picks a project and asks to join. The admin approves or rejects on an
   Admin page. A user has at most one approved project at a time for now.
-- **`tr login`** uses a device-style flow: the CLI shows a code, you approve it in the browser, and the server
+- **`trun login`** uses a device-style flow: the CLI shows a code, you approve it in the browser, and the server
   issues an API token for that machine. Tokens are stored hashed, listed per machine, and can be revoked.
 - **The board** shows on each card the GitHub avatar and login, the agent (Claude Code, Cursor or Codex), the
   machine and the last heartbeat. A card in review shows its reviewer the same way.
@@ -113,8 +133,8 @@ agent's word for it.
     a reason.
   - The payload is checked with the same rules as the form when it is submitted, and again when it is
     approved.
-- **Agents propose too.** `tr propose ticket --title … --body-file … [--bug-of KEY]` and
-  `tr propose requirement …`. The ticket rules tell the agent to propose follow-up work or a bug it found
+- **Agents propose too.** `trun propose ticket --title … --body-file … [--bug-of KEY]` and
+  `trun propose requirement …`. The ticket rules tell the agent to propose follow-up work or a bug it found
   instead of widening its own ticket.
 - **Approval.** Owners get a "Proposals" inbox on the board with a diff for edits. They can approve, edit then
   approve, or reject with a reason.
@@ -128,13 +148,13 @@ agent's word for it.
 
 ## Project config: `ticket-runner.yml`
 
-There is one file at the repo root, versioned and changed through PRs like the skills. `tr` reads it from the
+There is one file at the repo root, versioned and changed through PRs like the skills. `trun` reads it from the
 fresh clone. The server reads it through the GitHub App for its checks and shows it on the project tab.
 
 ```yaml
 version: 1
 base_branch: main
-requires:                 # tr checks; it never installs anything
+requires:                 # trun checks; it never installs anything
   - git
   - node >= 20
   - docker                # only if the tests need it
@@ -156,7 +176,7 @@ review:
 
 - The skill-declared sections, build commands, cleanup and after-merge commands that are parsed out of the
   skill markdown today move here.
-- With no file, `tr` uses defaults: read `AGENTS.md`, no setup, and the agent names its own test command.
+- With no file, `trun` uses defaults: read `AGENTS.md`, no setup, and the agent names its own test command.
 - Running settings stay on the server: members, owners, review threshold, parallel limit, start/stop.
 - The "export to repo" PR writes a first `ticket-runner.yml` from what the project tab holds today.
 - The server checks the schema on every PR that changes the file. An invalid file is shown on the project
@@ -164,7 +184,7 @@ review:
 
 ## Token usage
 
-**Measured, not self-reported.** A model can't count its own tokens reliably, so `tr` reads usage from the
+**Measured, not self-reported.** A model can't count its own tokens reliably, so `trun` reads usage from the
 agent CLI's structured output while the job runs:
 
 | Agent | Source (what the adapter reads) |
@@ -176,12 +196,12 @@ agent CLI's structured output while the job runs:
 The exact field names are pinned in each adapter, with recorded sample output as test fixtures, because the
 CLIs change.
 
-- **Unattended jobs (`tr work`):** `tr` totals usage per run and sends it with the report or release, and
+- **Unattended jobs (`trun work`):** `trun` totals usage per run and sends it with the report or release, and
   also on every heartbeat, so a crashed run still counts. A ticket that runs several times, or is sent back
   after review, adds one row per run.
-- **Interactive jobs (`tr next`):** `tr` can't see the chat, so `tr report` takes `--usage-input/--usage-output`
+- **Interactive jobs (`trun next`):** `trun` can't see the chat, so `trun report` takes `--usage-input/--usage-output`
   as a fallback, stored as **self-reported**. The ticket rules ask the agent to give it when it can. For
-  Claude Code, `tr` instead reads the numbers from that session's local transcript (`~/.claude/projects/…`).
+  Claude Code, `trun` instead reads the numbers from that session's local transcript (`~/.claude/projects/…`).
   Only the counts are sent, never the content.
 - **Cost:** stored only when the agent reports it, and labelled as an API-price estimate. People on a
   subscription aren't billed per token, so tokens are the main measure.
@@ -206,24 +226,28 @@ permissions: pull requests, checks, commit statuses, contents, metadata.
 - The server never writes to GitHub. Opening, approving and merging PRs is always done by a user's agent,
   with that user's token.
 
-## `tr` CLI
+## `trun` CLI
 
 ```
-tr login https://tickets.example.com     # device flow → API token in the OS keychain
-tr github                                # checks `gh auth token`, or stores a PAT in the keychain (never uploaded)
-tr agent claude|cursor|codex             # default agent on this machine
-tr work [--tickets-only|--reviews-only] [--at-a-time N]
-tr next                                  # interactive: claim one job and print its brief
-tr report done --pr URL --test-cmd CMD [--usage-input N --usage-output N] | need-help --note … | review --approved [--merged] | --changes-requested
-tr release KEY                           # give a job back
-tr propose ticket|requirement …          # a change for an owner to approve
-tr status
+trun login https://tickets.example.com     # device flow → API token in the OS keychain (or a 0600 file)
+trun github                                # checks gh is installed and signed in; offers `gh auth setup-git`
+trun agent claude|cursor|codex [--bin P]   # default agent on this machine
+trun work [--project ID] [--tickets-only|--reviews-only] [--at-a-time N] [--once] [--keep]
+trun next [--project ID]                   # interactive: claim one job, prepare the workspace, print its brief
+trun report done --pr URL --test-cmd CMD [--usage-input N --usage-output N] | need-help --note … | review --approved [--merged] | --changes-requested | draft --answer-file F
+trun heartbeat [KEY]                       # keep an interactive job's lease
+trun release [KEY] --reason …              # give a job back
+trun propose ticket|edit KEY|requirement … # a change for an owner to approve (an owner's applies directly)
+trun export --project ID                   # owner: the export-to-repo pull request
+trun status
 ```
 
-Each job `tr work` takes:
+The full reference is `cli/README.md`; the teammate guide is `docs/agents.md`.
+
+Each job `trun work` takes:
 
 1. Claims it and gets the brief: ticket, rules, PR, comments and earlier chat.
-2. **Workspace:** makes a fresh folder `~/.ticket-runner/work/<KEY>-<random>/`, clones from a per-repo cache
+2. **Workspace:** makes a fresh folder `~/.trun/work/<KEY>-<random>/`, clones from a per-repo cache
    mirror so it is fast, and branches `<KEY>` from base or checks out the PR. It sets its own `TMPDIR`.
 3. **Project config:** reads `ticket-runner.yml`. If a `requires` entry is missing on this machine, it
    releases the job and stops taking work from that project. Then it runs `setup` and `services.up`. All of
@@ -235,10 +259,15 @@ Each job `tr work` takes:
 6. Afterwards: runs `cleanup` and `services.down`, stops anything the agent left running (today's
    `resources.py` logic), and deletes the folder.
 
+A **merge job** needs no clone and no agent: `trun` runs `gh pr merge <url> --<method> --match-head-commit <sha>`
+and reports `merge`.
+
 **Credentials.**
-- `GH_TOKEN` is passed only to the agent process and to `git`/`gh`.
-- Nothing in the API client can send it: the request bodies are fixed schemas with no token field.
-- The agent's own login (Claude, Cursor, Codex) is its own; `tr` never reads it.
+- `GH_TOKEN` (from `gh auth token` at job start) is passed only to the agent process and to `git`/`gh`.
+- Nothing in the API client can send it: the request bodies are fixed schemas with no token field, and the
+  client also scrubs it from every request (the agent's chat lines included). A test asserts it never reaches
+  the server during full fake jobs.
+- The agent's own login (Claude, Cursor, Codex) is its own; `trun` never reads it.
 
 ## Server checks on `report done`
 
@@ -258,10 +287,11 @@ The agent's local test output is stored as notes. CI is the proof.
 - `change_requests` (project_id, kind, target_key, payload JSON, base_updated_at, proposed_by_user_id, via web|agent, from_ticket, reason, status pending|approved|rejected|stale, decided_by, decided_at, decision_note)
 - `api_tokens` (user_id, machine, token_hash, prefix, created_at, last_used_at, revoked_at)
 - `tickets` + assignee_id, author_user_id, claim_user_id, claim_machine, claim_agent, lease_expires_at,
-  reviewer_user_id, review_lease_expires_at, head_sha, ci_state, last_job_kind
+  reviewer_user_id, review_lease_expires_at, head_sha, ci_state, last_job_kind, approved_by_user_id,
+  approved_head_sha, approved_at, merge_run_id, merge_lease_expires_at, merge_failures
 - `projects` + github_repo, installation_id, review_threshold, config_sha, config_json, config_error. `directory` becomes optional and
   is only used to fill `github_repo` for existing projects.
-- `job_runs` (ticket_key, project_id, kind implement|review|draft, user_id, machine, agent, model, started_at, ended_at, outcome, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd NULL, usage_source measured|self_reported|unavailable)
+- `job_runs` (ticket_key, project_id, kind implement|review|draft|merge, user_id, machine, agent, model, started_at, ended_at, outcome, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd NULL, usage_source measured|self_reported|unavailable)
 - `events` (who claimed, reported, reviewed, merged, released what, and when), shown in ticket history.
 
 ## Removed or retired
@@ -282,8 +312,9 @@ The agent's local test output is stored as notes. CI is the proof.
    ticket and requirement write going through the role check.
 4. Jobs API: next (with the review/implement rules), leases, heartbeat, release, report done/need-help/review,
    CI gate. Server-side PR checks through the App.
-5. `tr` CLI: login, github, agent adapters (Claude Code first, then Cursor, then Codex), the prerequisite
-   check, setup/services/cleanup from the config, workspace, watchdog, chat streaming, propose.
+5. `trun` CLI: login, github, agent adapters (Claude Code first, then Cursor, then Codex), the prerequisite
+   check, setup/services/cleanup from the config, workspace, watchdog, chat streaming, propose. Server side:
+   the merge job (approved but not merged) and the final-usage endpoint.
 6. Board and dashboards: the Usage dashboard and per-card totals, claimed-by and reviewer avatars, join-request admin page, owner management, tokens page.
 
 ## Verification
@@ -299,16 +330,16 @@ The agent's local test output is stored as notes. CI is the proof.
   - a member's ticket/requirement change becomes a proposal and the board is unchanged until an owner
     approves; a non-owner cannot approve; a stale edit proposal is flagged; approval applies everything
     or nothing;
-  - `ticket-runner.yml`: schema errors are refused, and a missing prerequisite makes `tr` release the job;
+  - `ticket-runner.yml`: schema errors are refused, and a missing prerequisite makes `trun` release the job;
   - webhook payloads (recorded fixtures) driving awaiting_ci → in_review → done and changes-requested →
     todo;
   - each adapter's usage parser gets the right totals from recorded CLI output; a crashed run still records
     the usage from its heartbeats; dashboard totals per user/project/period match the job_runs rows, and a
     member sees only their own usage;
-  - the token never appears in any request `tr` makes (a test HTTP transport asserts this).
+  - the token never appears in any request `trun` makes (a test HTTP transport asserts this).
 - **End to end:**
   - a throwaway GitHub repo with an Actions workflow, two GitHub accounts and two machines (or two
-    `TR_HOME` dirs);
+    `TRUN_HOME` dirs);
   - A implements a ticket and B reviews and merges it;
   - B's comment-only review sends the ticket back to A;
   - killing A mid-ticket expires the lease, and B picks the ticket up.

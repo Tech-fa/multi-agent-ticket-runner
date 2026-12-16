@@ -209,9 +209,14 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
       {card.bug_of !== '' && <p className="deps">Bug in <Link to={`${board}#card-${encodeURIComponent(card.bug_of)}`}>{card.bug_of}</Link></p>}
       {inProgress && card.claim && <JobLine who={card.claim} verb="is implementing" />}
       {card.status === 'in_review' && card.reviewer && <JobLine who={card.reviewer} verb="is reviewing" />}
-      {(ciLabel !== '' || card.author || (card.assignee && !canEdit)) && (
+      {(ciLabel !== '' || card.author || card.approved_by || (card.assignee && !canEdit)) && (
         <div className="card-meta">
           {ciLabel !== '' && <span className={'chip chip-ci-' + card.ci_state}>{ciLabel}</span>}
+          {card.status === 'in_review' && card.approved_by && (
+            <span className="chip" title="Approved; a member's trun merges it when CI is green and it is mergeable">
+              {card.merging ? 'merging' : 'approved by ' + card.approved_by.login}
+            </span>
+          )}
           {card.author && <span className="chip" title="Whose agent opened the pull request">by {card.author.login}</span>}
           {card.assignee && !canEdit && <span className="chip" title="Assigned: this member's agent gets it first">for {card.assignee.login}</span>}
         </div>

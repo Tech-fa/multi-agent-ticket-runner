@@ -1,0 +1,170 @@
+# trun
+
+The agent-side CLI of ticket-runner. `trun` signs in to a ticket-runner server, takes jobs (implement a ticket,
+review a pull request, merge an approved one, draft tickets for requirements), runs **your own** coding agent
+(Claude Code, Cursor or Codex) on them in a fresh clone, streams the chat to the board, measures the token
+usage, and reports back. Your GitHub token never leaves your machine.
+
+The job protocol it speaks is in `docs/agents-protocol.md`; the short teammate guide is `docs/agents.md`.
+
+## Install
+
+Python 3.10 or newer, `git`, and the GitHub CLI `gh` (signed in with `gh auth login`).
+
+```sh
+pip install ./cli            # or: pipx install ./cli
+trun --help
+```
+
+Dependencies: httpx, typer, tomli-w, PyYAML and keyring. trun does not import the backend package.
+
+## Getting started
+
+```sh
+trun login https://tickets.example.com   # shows a code; approve it in the browser
+trun github                              # checks gh; offers `gh auth setup-git`
+trun agent claude                        # or cursor, or codex
+trun work                                # take jobs until Ctrl-C
+```
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `trun login <server> [--machine NAME] [--no-browser]` | Device flow: `POST /api/device/start`, prints the code and the URL, opens the browser, polls `/api/device/token`, stores the API token. |
+| `trun logout` | Revokes this machine's token on the server when it can, and forgets it locally. |
+| `trun github [--yes]` | Checks that `gh` is installed and `gh auth status` is OK, shows the GitHub login, and offers `gh auth setup-git` so plain git over https uses gh's login. |
+| `trun agent claude\|cursor\|codex [--bin PATH] [--show]` | Sets the default agent and checks its binary. `--show` prints the command line trun uses. |
+| `trun work [--project ID] [--tickets-only\|--reviews-only] [--at-a-time N] [--once] [--keep]` | The loop (below). `--tickets-only` takes implementations, drafts and merges; `--reviews-only` reviews and merges. `--keep` keeps each workspace for debugging. |
+| `trun next [--project ID]` | Interactive: claims one job, prepares the workspace exactly like `work`, prints the brief and the workspace path, and exits. Your own agent session does the work. |
+| `trun report done --pr URL --test-cmd CMD [--test-output-file F] [--usage-input N --usage-output N]` | The pull request is ready. The server checks it on GitHub. |
+| `trun report need-help --note "…"` | Stuck: the ticket is blocked with the question. |
+| `trun report review --approved [--merged] \| --changes-requested [--note …] \| --commented-approve [--merged]` | The review's result (`--commented-approve` in a single-member project). |
+| `trun report draft --answer-file F` | A requirement draft's JSON answer. |
+| `trun heartbeat [KEY]` | Extends the lease of an interactive job. |
+| `trun release [KEY] --reason "…"` | Gives a job back: the ticket returns to the queue with its branch and pull request. |
+| `trun status` | Open runs on this machine: lease, workspace, the last log lines. |
+| `trun propose ticket --title … [--body-file F] [--bug-of KEY] [--reason …]` | A new ticket. |
+| `trun propose edit KEY --field value … [--field-file F]` | Changes fields of a ticket. trun reads the ticket's form (`GET /api/tickets/KEY`), merges your fields over it, and sends it. `--description-file notes.md` reads a field from a file. |
+| `trun propose requirement --text … [--kind …] [--priority …] [--id …] [--edit ID]` | A new requirement, or a change to one. |
+| `trun export --project ID` | Owner: clones the repo, writes the files from `GET /api/projects/ID/export` on branch `trun-export`, commits, pushes and opens a pull request with gh. |
+| `trun config-show` | Prints config.toml. |
+
+The report commands find the job from the folder you are in (any folder inside its workspace), from
+`$TRUN_RUN_ID` (set for agents started by `trun work`), or from `--key KEY`.
+
+`propose` goes through the normal write endpoints: a member's change becomes a proposal for the owners, an owner's
+applies directly. trun prints which happened. Inside a job, the proposal names the ticket it came from.
+
+## `trun work`
+
+It asks `POST /api/jobs/next` with this machine's name and the agent. Nothing to do (204): it waits 30 s, then
+longer each time, up to 5 minutes. It runs up to `--at-a-time` jobs at once (default 1), each in its own thread.
+Ctrl-C stops taking jobs, stops the running agents, gives their jobs back ("Stopped by the user") and cleans up.
+
+Each job:
+
+1. **Workspace** `~/.trun/work/<KEY>-<random>/`: `repo/` (the clone), `files/` (the ticket's attachments),
+   `brief.md`, `agent.log`, `tmp/` (the agent's `TMPDIR`). The clone uses a mirror,
+   `~/.trun/mirrors/OWNER__REPO.git` (`git clone --mirror`, then `git fetch --prune` before each clone):
+   `git clone --reference-if-able <mirror> --dissociate https://github.com/OWNER/REPO.git repo`.
+   - implement: branch `KEY` from `origin/BASE`, or `origin/KEY` when it exists (a re-run);
+   - review: the pull request's head (`refs/pull/N/head`, else `gh pr checkout N`);
+   - draft: the base branch;
+   - merge: no clone and no agent: `gh pr merge <url> --<method> --match-head-commit <sha>`, then `report merge`.
+2. **Project config**: `repo/ticket-runner.yml` (else the server's copy in the job). `requires` is checked with
+   `which` and `<tool> --version`. When something is missing, the job is released ("This machine lacks: …") and
+   the project is skipped for an hour. Then `setup` runs, then `services.up`.
+3. **The agent** runs with cwd `repo/`, in its own process group, with your environment plus `TMPDIR`,
+   `GH_TOKEN` (from `gh auth token`), `TRUN_RUN_ID` and `TRUN_WORKSPACE`. The prompt is the brief (a brief over
+   100 KB is passed as "read brief.md").
+4. **While it runs**: a heartbeat every 60 s with the usage so far; the chat lines are uploaded every 5 s; the
+   watchdog stops an agent with no output for `quiet_seconds` (default 300) and releases the job ("went quiet;
+   continue the existing branch and pull request"), and stops one running longer than `max_minutes` (default 60,
+   or the ticket's own limit) and reports need-help with the last log lines. A lost lease (heartbeat 404/409)
+   stops the agent.
+5. **When the agent exits**: if it ran `trun report …`, done. Otherwise exit 0 releases the job ("the agent ended
+   without reporting"); another exit code releases it with the tail of the log. After a report, the final usage
+   totals are sent (`POST /api/jobs/{run}/usage`), since the agent's last turn comes after its report.
+6. **Cleanup, always**: the config's `cleanup`, then `services.down`; then every process left in the agent's
+   process group, or whose working folder or command line is under the workspace (never trun itself or the
+   processes above it); then the workspace is deleted (unless `--keep`).
+
+`trun report …` run by the agent inside a `trun work` job does not call the server itself: it hands the call to
+the running `trun work` through `relay/` in the workspace. That trun adds the usage it measured, sends it, and
+knows the job was reported.
+
+## `trun next` (interactive)
+
+`trun next` prepares the workspace like `work`, prints the brief, and stores the run in `~/.trun/runs.json`.
+There is no background heartbeat: run `trun heartbeat KEY` (or any trun command for that job) at least every
+30 minutes, or the lease expires and the ticket goes back to the queue. Finish with `trun report …` from inside
+the workspace. trun then runs the config's cleanup and removes the workspace (it stays if your shell is in it).
+
+Usage in this mode: `--usage-input/--usage-output` is stored as self-reported. Without them, for Claude Code, trun
+reads the counts from that session's transcript in `~/.claude/projects/` (only the numbers are sent).
+
+## The config file
+
+`~/.trun/config.toml` (or `$TRUN_HOME/config.toml`):
+
+```toml
+server = "https://tickets.example.com"
+agent = "claude"          # claude | cursor | codex
+at_a_time = 1
+quiet_seconds = 300
+max_minutes = 60
+
+[agents.claude]
+bin = "/opt/homebrew/bin/claude"   # default: found on PATH
+args = ["--model", "opus"]         # added after trun's own flags
+
+[agents.codex]
+flags = ["--json", "--full-auto"]  # replaces trun's default flags (see below)
+```
+
+The API token is not in this file. It is in the OS keychain (service `trun`, user = the server URL), or, when no
+keychain works, in `~/.trun/credentials` with mode 0600. `TRUN_TOKEN` overrides both.
+
+Other files: `runs.json` (open runs), `skips.json` (projects skipped for missing prerequisites), `work/`,
+`mirrors/`.
+
+## How each agent is driven
+
+| Agent | Command | Usage read from |
+|---|---|---|
+| Claude Code | `claude -p <brief> --output-format stream-json --verbose --permission-mode bypassPermissions` | each assistant message's `usage` (one count per message id), replaced by the final `result` event's `modelUsage` (every model, subagents too) or `usage`; `total_cost_usd` as the cost |
+| Cursor | `cursor-agent -p --force --trust --output-format stream-json <brief>` (also installed as `agent`) | the final `result` event's `usage` `{inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens}`; none: "usage unavailable" |
+| Codex | `codex exec --json --dangerously-bypass-approvals-and-sandbox <brief>` | `turn.completed` `usage` (summed per turn), or the older `token_count` running totals. Cached tokens are counted apart: input = `input_tokens - cached_input_tokens` |
+
+The flags were checked against `--help` of Claude Code 2.1.349, cursor-agent 2026.12.14 and codex-cli 0.44.0. The
+Cursor output format, usage included, comes from real recordings. The Claude Code and Codex output formats come
+from their documentation (their recordings here show only a signed-out failure). See `tests/test_adapters.py`
+for which fixtures are real. Each agent's own sign-in is its own: trun never reads it.
+
+The chat view gets the agent's words, one line per tool call (the command or the path only), and the final
+answer. Tool results stay in the local `agent.log`.
+
+## Security
+
+- The only credential the server sees is trun's API token.
+- The GitHub token is read with `gh auth token` when a job starts and is put only in the environment of the
+  agent, git and gh. The HTTP client builds every request body from fixed fields, with no field for it, and
+  scrubs it from every request (paths, queries, bodies, the agent's chat lines). A test runs full fake jobs
+  against the real server and asserts it never appears in any request.
+- Agents run unattended with their permission prompts off, on your machine, as you. Isolation is the fresh clone,
+  the private `TMPDIR` and the cleanup after each job; there is no container. Only join projects you trust.
+
+## Tests
+
+No GitHub Actions needed. The end-to-end test imports the backend, so run the tests from the backend's venv with
+the CLI installed in it:
+
+```sh
+cd backend && .venv/bin/pip install -e ../cli && cd ../cli
+../backend/.venv/bin/python -m pytest -q
+```
+
+Without the backend (a venv of the CLI alone, `pip install -e './cli[dev]'`), the end-to-end test is skipped.
+Nothing in the tests uses the network: the server runs in-process, GitHub is a fake, the remote is a bare git
+repository (`TRUN_GIT_URL_TEMPLATE=file:///…/{owner}/{name}.git`), and `gh` and the agents are fake scripts.

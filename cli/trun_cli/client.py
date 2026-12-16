@@ -1,0 +1,266 @@
+"""The only way trun talks to the server.
+
+Every request body is built here from fixed fields: there is no "send this dict" method, and no body has a
+field for a GitHub token. As a second guard, every request (path, query and body) is scrubbed of the secrets
+registered with the client (the GitHub token, when a job runs) before it leaves, so even an agent that prints
+its token into the chat log cannot send it.
+
+Tests replace HTTP_FACTORY to serve the real backend app in-process.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from typing import Any, Callable
+
+import httpx
+
+from . import __version__
+
+REDACTED = "[redacted]"
+HTTP_FACTORY: Callable[[str], httpx.Client] | None = None
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str, data: Any = None) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+        self.data = data
+
+
+def _default_http(server: str) -> httpx.Client:
+    return httpx.Client(base_url=server, timeout=httpx.Timeout(120.0, connect=15.0),
+                        headers={"User-Agent": "trun/" + __version__}, follow_redirects=False)
+
+
+def usage_body(usage: dict | None) -> dict | None:
+    """Only the usage fields the server knows. None when there is no usage to send."""
+    if not usage or usage.get("source") not in ("measured", "self_reported"):
+        return None
+    out: dict[str, Any] = {k: int(usage.get(k) or 0) for k in
+                           ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")}
+    if usage.get("cost_usd") is not None:
+        out["cost_usd"] = float(usage["cost_usd"])
+    if usage.get("model"):
+        out["model"] = str(usage["model"])[:100]
+    out["source"] = usage["source"]
+    return out
+
+
+def _with_usage(body: dict, usage: dict | None) -> dict:
+    cleaned = usage_body(usage)
+    if cleaned:
+        body["usage"] = cleaned
+    return body
+
+
+class Api:
+    def __init__(self, server: str, token: str = "", http: httpx.Client | None = None) -> None:
+        self.server = server.rstrip("/")
+        self.token = token
+        self._http = http
+        self._secrets: set[str] = set()
+        self._lock = threading.Lock()
+
+    # --- plumbing -------------------------------------------------------------------------------------------
+
+    def add_secret(self, value: str) -> None:
+        value = (value or "").strip()
+        if len(value) >= 8:
+            with self._lock:
+                self._secrets.add(value)
+
+    def scrub(self, text: str) -> str:
+        with self._lock:
+            secrets = sorted(self._secrets, key=len, reverse=True)
+        for s in secrets:
+            if s in text:
+                text = text.replace(s, REDACTED)
+        return text
+
+    @property
+    def http(self) -> httpx.Client:
+        if self._http is None:
+            factory = HTTP_FACTORY or _default_http
+            self._http = factory(self.server)
+        return self._http
+
+    def close(self) -> None:
+        if self._http is not None:
+            self._http.close()
+            self._http = None
+
+    def _request(self, method: str, path: str, body: dict | None = None, params: dict | None = None,
+                 auth: bool = True, raw: bool = False) -> Any:
+        path = self.scrub(path)
+        headers = {"Accept": "application/json"}
+        if auth:
+            if not self.token:
+                raise ApiError(401, "Not signed in. Run `trun login <server>` first.")
+            headers["Authorization"] = "Bearer " + self.token
+        content = None
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            content = self.scrub(json.dumps(body)).encode("utf-8")
+        if params:
+            params = {k: self.scrub(str(v)) for k, v in params.items()}
+        try:
+            response = self.http.request(method, self.server + path, content=content, params=params, headers=headers)
+        except httpx.HTTPError as e:
+            raise ApiError(0, f"Could not reach {self.server}: {e}") from None
+        if raw:
+            if response.status_code >= 400:
+                raise ApiError(response.status_code, f"{method} {path} failed ({response.status_code}).")
+            return response.content
+        if response.status_code == 204:
+            return None
+        try:
+            data = response.json() if response.content else {}
+        except ValueError:
+            data = {"error": response.text[:500]}
+        if response.status_code >= 400:
+            message = data.get("error") if isinstance(data, dict) else None
+            raise ApiError(response.status_code, str(message or f"{method} {path} failed ({response.status_code})."), data)
+        if isinstance(data, dict):
+            data.setdefault("_status", response.status_code)
+        return data
+
+    # --- device login and tokens ----------------------------------------------------------------------------
+
+    def device_start(self, machine: str) -> dict:
+        return self._request("POST", "/api/device/start", {"machine": machine}, auth=False)
+
+    def device_token(self, device_code: str) -> dict:
+        return self._request("POST", "/api/device/token", {"device_code": device_code}, auth=False)
+
+    def revoke_token(self, token_id: int) -> dict:
+        return self._request("DELETE", f"/api/tokens/{int(token_id)}")
+
+    def session(self) -> dict:
+        return self._request("GET", "/api/session")
+
+    # --- jobs -----------------------------------------------------------------------------------------------
+
+    def next_job(self, machine: str, agent: str, kinds: list[str] | None = None, project_id: int | None = None) -> dict | None:
+        body: dict[str, Any] = {"machine": machine, "agent": agent}
+        if kinds is not None:
+            body["kinds"] = [str(k) for k in kinds]
+        if project_id is not None:
+            body["project_id"] = int(project_id)
+        return self._request("POST", "/api/jobs/next", body)
+
+    def heartbeat(self, run_id: str, usage: dict | None = None) -> dict:
+        return self._request("POST", f"/api/jobs/{run_id}/heartbeat", _with_usage({}, usage))
+
+    def log(self, run_id: str, lines: list[str]) -> dict:
+        return self._request("POST", f"/api/jobs/{run_id}/log", {"lines": [str(x) for x in lines]})
+
+    def release(self, run_id: str, reason: str, usage: dict | None = None) -> dict:
+        return self._request("POST", f"/api/jobs/{run_id}/release", _with_usage({"reason": str(reason)[:1000]}, usage))
+
+    def final_usage(self, run_id: str, usage: dict | None) -> dict | None:
+        body = _with_usage({}, usage)
+        if "usage" not in body:
+            return None
+        return self._request("POST", f"/api/jobs/{run_id}/usage", body)
+
+    def report_done(self, run_id: str, pr_urls: list[str], test_cmd: str, test_output: str = "",
+                    usage: dict | None = None) -> dict:
+        body = {"kind": "done", "pr_urls": [str(u) for u in pr_urls], "test_cmd": str(test_cmd),
+                "test_output": str(test_output)[-16000:]}
+        return self._request("POST", f"/api/jobs/{run_id}/report", _with_usage(body, usage))
+
+    def report_need_help(self, run_id: str, note: str, usage: dict | None = None) -> dict:
+        return self._request("POST", f"/api/jobs/{run_id}/report",
+                             _with_usage({"kind": "need_help", "note": str(note)[:4000]}, usage))
+
+    def report_review(self, run_id: str, outcome: str, merged: bool = False, note: str = "",
+                      usage: dict | None = None) -> dict:
+        body = {"kind": "review", "outcome": str(outcome), "merged": bool(merged), "note": str(note)[:4000]}
+        return self._request("POST", f"/api/jobs/{run_id}/report", _with_usage(body, usage))
+
+    def report_draft(self, run_id: str, answer: Any, usage: dict | None = None) -> dict:
+        if not isinstance(answer, (dict, str)):
+            raise ValueError("The draft answer must be a JSON object or text.")
+        return self._request("POST", f"/api/jobs/{run_id}/report", _with_usage({"kind": "draft", "answer": answer}, usage))
+
+    def report_merge(self, run_id: str, merged: bool, error: str = "", usage: dict | None = None) -> dict:
+        body = {"kind": "merge", "merged": bool(merged), "error": str(error)[:2000]}
+        return self._request("POST", f"/api/jobs/{run_id}/report", _with_usage(body, usage))
+
+    def my_runs(self) -> list[dict]:
+        return list((self._request("GET", "/api/jobs/mine") or {}).get("runs") or [])
+
+    def file_bytes(self, url: str) -> bytes:
+        if not url.startswith("/api/files/"):
+            raise ApiError(400, "Not a ticket file URL: " + url)
+        return self._request("GET", url, raw=True)
+
+    # --- projects, tickets, proposals -----------------------------------------------------------------------
+
+    def projects(self) -> list[dict]:
+        return list((self._request("GET", "/api/projects") or {}).get("projects") or [])
+
+    def ticket(self, key: str) -> dict:
+        return self._request("GET", f"/api/tickets/{key}")
+
+    def ticket_form(self, project_id: int, bug_of: str = "") -> dict:
+        params = {"bug_of": bug_of} if bug_of else None
+        return self._request("GET", f"/api/projects/{int(project_id)}/ticket-form", params=params)
+
+    def create_ticket(self, project_id: int, ticket_input: dict, reason: str = "", from_ticket: str = "") -> dict:
+        body = _ticket_body(ticket_input, reason, from_ticket)
+        return self._request("POST", f"/api/projects/{int(project_id)}/tickets", body)
+
+    def edit_ticket(self, key: str, ticket_input: dict, reason: str = "", from_ticket: str = "") -> dict:
+        return self._request("PUT", f"/api/tickets/{key}", _ticket_body(ticket_input, reason, from_ticket))
+
+    def add_requirement(self, project_id: int, fields: dict, reason: str = "", from_ticket: str = "") -> dict:
+        body = {k: str(fields.get(k) or "") for k in ("id", "area", "kind", "priority", "text", "source")}
+        body.update(_why(reason, from_ticket))
+        return self._request("POST", f"/api/projects/{int(project_id)}/requirements", body)
+
+    def edit_requirement(self, project_id: int, rid: str, fields: dict, reason: str = "", from_ticket: str = "") -> dict:
+        body = {k: str(fields.get(k) or "") for k in ("kind", "priority", "text", "source")}
+        body.update(_why(reason, from_ticket))
+        return self._request("PUT", f"/api/projects/{int(project_id)}/requirements/{rid}", body)
+
+    def export_files(self, project_id: int) -> list[dict]:
+        return list((self._request("GET", f"/api/projects/{int(project_id)}/export") or {}).get("files") or [])
+
+
+TICKET_FIELDS = (
+    "summary", "description", "epic", "phase", "priority", "estimate", "max_minutes", "bug_of", "depends_on", "goal",
+    "short_name", "why", "provides", "terms", "scope_in", "scope_out", "deliverables", "tools", "entities", "decisions",
+    "looks", "checks", "dod", "requirements", "criteria", "metrics",
+)
+
+
+def _why(reason: str, from_ticket: str) -> dict:
+    out = {}
+    if reason:
+        out["reason"] = str(reason)[:2000]
+    if from_ticket:
+        out["from_ticket"] = str(from_ticket)
+    return out
+
+
+def _ticket_body(ticket_input: dict, reason: str, from_ticket: str) -> dict:
+    """TicketInput: only its known fields."""
+    body: dict[str, Any] = {}
+    for name in TICKET_FIELDS:
+        if name not in ticket_input:
+            continue
+        value = ticket_input[name]
+        if name in ("criteria", "metrics"):
+            body[name] = [{str(k): str(v) for k, v in item.items()} for item in value or [] if isinstance(item, dict)]
+        elif name == "depends_on":
+            body[name] = [str(k) for k in value] if isinstance(value, list) else [s.strip() for s in str(value).split(",") if s.strip()]
+        elif value is None:
+            body[name] = ""
+        else:
+            body[name] = str(value)
+    body.update(_why(reason, from_ticket))
+    return body

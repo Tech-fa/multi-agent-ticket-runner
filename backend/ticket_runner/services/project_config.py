@@ -1,6 +1,6 @@
 """`ticket-runner.yml`: the per-repository project config, and the server's read-only copy of it.
 
-The file sits at the repository root and is changed through pull requests. `tr` reads it from its clone. The
+The file sits at the repository root and is changed through pull requests. `trun` reads it from its clone. The
 server reads it through the GitHub App at the base branch head (refresh_project_config) to show it on the
 project tab and to refuse work for a project whose file is invalid. The skill files it names are cached in
 project_skill_cache so the project tab can show them.

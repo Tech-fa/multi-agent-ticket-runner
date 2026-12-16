@@ -1,6 +1,6 @@
 """Jobs: work for the agents on people's machines (phase 2, step 4).
 
-A GitHub project's tickets are not run by the server. A member's `tr` asks for the next job, gets a brief,
+A GitHub project's tickets are not run by the server. A member's `trun` asks for the next job, gets a brief,
 works in its own clone with its own GitHub token, and reports back. The server checks every report through
 its GitHub App and never takes the agent's word for it.
 
@@ -9,16 +9,21 @@ Job kinds:
 - review: an in_review ticket whose CI passed, reviewed by an account that is not its author (except in a
   project with a single approved member). Approval plus merge makes it done; changes requested sends it back.
 - draft: a queued requirement draft, offered only when nothing else is ready.
+- merge: an approved ticket whose pull request can be merged now (CI passed, mergeable, the head is the commit
+  that was approved). Offered first, before everything else: `trun` merges it with `gh pr merge` itself, with
+  no agent and no tokens.
 
 The ticket statuses stay the five of the board. The sub-states are columns:
 - in_progress + claim_* columns: implementing;
 - in_review + ci_state 'pending': awaiting CI;
 - in_review + ci_state 'passed' and no reviewer: ready for review;
-- in_review + reviewer_* columns: being reviewed.
+- in_review + reviewer_* columns: being reviewed;
+- in_review + approved_head_sha set: approved, waiting for a merge job (merge_run_id set while one runs). A new
+  commit on the pull request voids the approval: the ticket is ready for review again.
 
-Every claim has a lease (JOB_LEASE_SECONDS, default 1800). `tr` heartbeats while its agent runs; an expired
+Every claim has a lease (JOB_LEASE_SECONDS, default 1800). `trun` heartbeats while its agent runs; an expired
 lease puts the work back (expire_leases, from the worker tick). Each job is one job_runs row, which also
-holds the token usage `tr` measured.
+holds the token usage `trun` measured.
 """
 
 from __future__ import annotations
@@ -37,7 +42,8 @@ from ..db import fetch_all, fetch_one, fetch_value, transaction
 from ..php import to_int, to_str, trim
 from .events import log_event
 
-KINDS = ("implement", "review", "draft")
+KINDS = ("implement", "review", "draft", "merge")
+MERGE_RETRIES = 3
 REVIEW_OUTCOMES = ("approved", "changes_requested", "commented_approve")
 USAGE_SOURCES = ("measured", "self_reported")
 LOG_MAX_BYTES = 256 * 1024
@@ -48,6 +54,8 @@ CLOSED_NOTE = "The pull request was closed without being merged."
 
 CLEAR_CLAIM = "claim_user_id = NULL, claim_machine = '', claim_agent = '', claim_run_id = '', lease_expires_at = ''"
 CLEAR_REVIEWER = "reviewer_user_id = NULL, review_run_id = '', review_lease_expires_at = ''"
+CLEAR_APPROVAL = ("approved_by_user_id = NULL, approved_head_sha = '', approved_at = '', merge_run_id = '', "
+                  "merge_lease_expires_at = ''")
 
 _PR_URL = re.compile(r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+)/pull/([0-9]+)/?", re.I)
 _CONFLICT = re.compile(r"^(<<<<<<<|>>>>>>>)( |$)")
@@ -299,10 +307,10 @@ def _clean_label(value: Any, name: str, limit: int = 80) -> str:
 
 
 def eligible_reviews(db: sqlite3.Connection, project_id: int, user_id: int, solo: bool) -> list[dict]:
-    """In-review tickets ready for this user to review, oldest green CI first: CI passed, nobody reviewing, and
-    not authored by this user (unless the project has a single member)."""
+    """In-review tickets ready for this user to review, oldest green CI first: CI passed, nobody reviewing, not
+    approved yet, and not authored by this user (unless the project has a single member)."""
     sql = """SELECT * FROM tickets WHERE project_id = :p AND status = 'in_review' AND ci_state = 'passed'
-             AND reviewer_user_id IS NULL"""
+             AND reviewer_user_id IS NULL AND approved_head_sha = ''"""
     if not solo:
         sql += " AND (author_user_id IS NULL OR author_user_id <> :u)"
     sql += " ORDER BY ci_since ASC, id ASC"
@@ -323,14 +331,15 @@ def next_job(db: sqlite3.Connection, user: dict, machine: str, agent: str, kinds
     - Reviews come first when the project has at least review_threshold of them waiting (the oldest first).
     - Otherwise the kinds alternate: after an implementation a review, after a review (or with no history) an
       implementation; when the preferred kind has nothing, the other.
-    - A draft only when there is neither."""
+    - A draft only when there is neither.
+    - A merge before all of them: it is cheap and needs no agent."""
     now = _utc(now)
     machine = _clean_label(machine, "machine")
     agent = _clean_label(agent, "agent", 40)
     wanted = list(KINDS) if kinds is None else [to_str(k) for k in kinds]
     for kind in wanted:
         if kind not in KINDS:
-            raise ValueError("kinds must be implement, review or draft.")
+            raise ValueError("kinds must be implement, review, draft or merge.")
     uid = int(user["id"])
     with transaction(db):
         projects = _job_projects(db, user, project_id)
@@ -339,6 +348,10 @@ def next_job(db: sqlite3.Connection, user: dict, machine: str, agent: str, kinds
             if not project_takes_jobs(project):
                 continue
             pid = int(project["id"])
+            if "merge" in wanted:
+                job = _claim_merge(db, user, project, machine, agent, now)
+                if job is not None:
+                    return job
             solo = single_member(db, pid)
             reviews = eligible_reviews(db, pid, uid, solo) if "review" in wanted else []
             if reviews and len(reviews) >= max(1, to_int(project.get("review_threshold") or 3)):
@@ -434,6 +447,70 @@ def _claim_draft(db: sqlite3.Connection, user: dict, project: dict, machine: str
     return _job_out(db, "draft", run_id, project, lease, draft=draft, user=user)
 
 
+def _ticket_pr_rows(db: sqlite3.Connection, ticket: dict) -> list[tuple[str, dict]] | None:
+    """[(url, pr_state row)] for every pull request of the ticket, or None when one is not known yet."""
+    from .github_sync import pr_state_row
+    from .review import ticket_pr_list
+
+    out: list[tuple[str, dict]] = []
+    for url in ticket_pr_list(to_str(ticket.get("pr_urls") or "")):
+        parsed = _parse_pr_url(url)
+        found = pr_state_row(db, parsed[0], parsed[1]) if parsed else None
+        if found is None:
+            return None
+        out.append((url, found))
+    return out or None
+
+
+def mergeable_now(db: sqlite3.Connection, ticket: dict) -> list[tuple[str, dict]] | None:
+    """The pull requests a merge job merges, when the approved ticket can be merged now: CI passed (the ticket's
+    ci_state and the stored checks of the head commit), no merge job holds it, every pull request is known, its head is still the approved commit, and each one not merged
+    yet is open and mergeable. None otherwise."""
+    approved = to_str(ticket.get("approved_head_sha") or "")
+    if (to_str(ticket.get("status")) != "in_review" or approved == "" or to_str(ticket.get("ci_state")) != "passed"
+            or to_str(ticket.get("merge_run_id") or "") != "" or ticket.get("reviewer_user_id") is not None):
+        return None
+    rows = _ticket_pr_rows(db, ticket)
+    if rows is None or ",".join(str(r.get("head_sha") or "") for _, r in rows) != approved:
+        return None
+    todo = [(u, r) for u, r in rows if not r.get("merged")]
+    if not todo:
+        return None
+    if any(str(r.get("state") or "") != "open" or r.get("mergeable") != 1 for _, r in todo):
+        return None
+    project = fetch_one(db, "SELECT * FROM projects WHERE id = :id", {"id": to_int(ticket.get("project_id") or 0)})
+    required = _required_checks(project) if project else []
+    if any(ci_verdict(r.get("checks") or {}, required)[0] != "passed" for _, r in todo):
+        return None  # the stored ci_state can lag behind a commit pushed during the review
+    return todo
+
+
+def _claim_merge(db: sqlite3.Connection, user: dict, project: dict, machine: str, agent: str,
+                 now: datetime) -> dict | None:
+    """Any approved member may merge an approved pull request: the oldest approval first."""
+    candidates = fetch_all(db, """SELECT * FROM tickets WHERE project_id = :p AND status = 'in_review'
+                                  AND approved_head_sha <> '' AND ci_state = 'passed' AND merge_run_id = ''
+                                  ORDER BY approved_at ASC, id ASC""", {"p": int(project["id"])})
+    for ticket in candidates:
+        pulls = mergeable_now(db, ticket)
+        if pulls is None:
+            continue
+        run_id = _new_run_id()
+        lease = _stamp(now + timedelta(seconds=lease_seconds()))
+        cur = db.execute("""UPDATE tickets SET merge_run_id = :run, merge_lease_expires_at = :lease
+                            WHERE id = :id AND status = 'in_review' AND merge_run_id = '' AND approved_head_sha = :sha""",
+                         {"run": run_id, "lease": lease, "id": int(ticket["id"]), "sha": ticket["approved_head_sha"]})
+        if cur.rowcount != 1:
+            continue
+        key = str(ticket["ticket_key"])
+        _insert_run(db, run_id, "merge", int(project["id"]), user, machine, agent, now, lease, ticket_key=key)
+        log_event(db, int(project["id"]), key, user, "job_claimed", {"kind": "merge", "run_id": run_id,
+                                                                      "machine": machine, "agent": agent})
+        ticket.update({"merge_run_id": run_id, "merge_lease_expires_at": lease})
+        return _job_out(db, "merge", run_id, project, lease, ticket=ticket, user=user, pulls=pulls)
+    return None
+
+
 def _ticket_job_fields(db: sqlite3.Connection, ticket: dict) -> dict:
     from .review import ticket_pr_list
     from .tickets import list_ticket_attachments
@@ -451,13 +528,15 @@ def _ticket_job_fields(db: sqlite3.Connection, ticket: dict) -> dict:
         "acceptance_criteria": ticket_acceptance_ids(ticket),
         "requirements": ticket_requirement_ids(ticket),
         "review_rounds": to_int(ticket.get("review_rounds") or 0),
+        "max_minutes": to_int(ticket.get("max_minutes") or 0) or None,
         "files": [{"id": int(f["id"]), "filename": str(f["filename"]), "url": "/api/files/" + str(int(f["id"]))}
                   for f in list_ticket_attachments(db, key)],
     }
 
 
 def _job_out(db: sqlite3.Connection, kind: str, run_id: str, project: dict, lease: str, ticket: dict | None = None,
-             draft: dict | None = None, user: dict | None = None, solo: bool = False) -> dict:
+             draft: dict | None = None, user: dict | None = None, solo: bool = False,
+             pulls: list[tuple[str, dict]] | None = None) -> dict:
     from .briefs import draft_brief, implement_brief, review_brief
 
     config = project_config(project)
@@ -478,6 +557,18 @@ def _job_out(db: sqlite3.Connection, kind: str, run_id: str, project: dict, leas
         out["review_mode"] = "comment" if solo else "approve"
         out["merge_method"] = str((config.get("review") or {}).get("merge_method") or "merge")
         out["brief"] = review_brief(db, project, ticket or {}, config, solo)
+    elif kind == "merge":
+        method = str((config.get("review") or {}).get("merge_method") or "merge")
+        pull_requests = [{"pr_url": u, "head_sha": str(r.get("head_sha") or "")} for u, r in pulls or []]
+        out["merge_method"] = method
+        out["pr_url"] = pull_requests[0]["pr_url"] if pull_requests else ""
+        out["head_sha"] = pull_requests[0]["head_sha"] if pull_requests else ""
+        out["pull_requests"] = pull_requests
+        key = to_str((ticket or {}).get("ticket_key"))
+        out["brief"] = ("# Merge " + key + "\n\nThe pull request was approved and CI passed. `trun` merges it itself, with no agent:\n\n"
+                        + "".join("    gh pr merge " + p["pr_url"] + " --" + method + " --match-head-commit " + p["head_sha"] + "\n"
+                                  for p in pull_requests)
+                        + "\nthen reports `trun report merge --merged` (or the error).\n")
     else:
         assert draft is not None
         from .drafts import draft_requirement_ids
@@ -508,6 +599,10 @@ def heartbeat(db: sqlite3.Connection, user: dict, run_id: str, usage: Any = None
             held = db.execute("""UPDATE tickets SET review_lease_expires_at = :lease
                                  WHERE ticket_key = :key AND review_run_id = :run""",
                               {"lease": lease, "key": run["ticket_key"], "run": run_id}).rowcount == 1
+        elif run["kind"] == "merge":
+            held = db.execute("""UPDATE tickets SET merge_lease_expires_at = :lease
+                                 WHERE ticket_key = :key AND merge_run_id = :run AND status = 'in_review'""",
+                              {"lease": lease, "key": run["ticket_key"], "run": run_id}).rowcount == 1
         else:
             held = fetch_one(db, "SELECT 1 AS x FROM drafts WHERE id = :id AND status = 'running'",
                              {"id": to_int(run["draft_id"])}) is not None
@@ -522,9 +617,36 @@ def heartbeat(db: sqlite3.Connection, user: dict, run_id: str, usage: Any = None
     return {"run_id": run_id, "lease_expires_at": lease}
 
 
-def append_log(db: sqlite3.Connection, user: dict, run_id: str, lines: Any) -> dict:
-    """Append agent output lines to the ticket's agent log (the chat view reads it). At most 256 KB a call."""
-    run = _own_run(db, user, run_id)
+def final_usage(db: sqlite3.Connection, user: dict, run_id: str, usage: Any, now: datetime | None = None) -> dict:
+    """The run's usage totals after it ended: `trun` reads the agent's last turn (after the agent reported) only
+    when the agent exits. Allowed on the caller's own run, open or ended within the last hour. Each count only
+    grows: totals are running totals."""
+    now = _utc(now)
+    cleaned = clean_usage(usage)
+    run = _own_run(db, user, run_id, open_only=False)
+    ended = _unix(to_str(run.get("ended_at") or ""))
+    if ended is not None and now.timestamp() - ended > 3600:
+        raise JobEnded("This job ended more than an hour ago; its usage is final.")
+    if cleaned:
+        for name in USAGE_TOKENS:
+            cleaned[name] = max(int(cleaned[name]), to_int(run.get(name) or 0))
+        if cleaned.get("cost_usd") is not None and run.get("cost_usd") is not None:
+            cleaned["cost_usd"] = max(float(cleaned["cost_usd"]), float(run["cost_usd"]))
+        with transaction(db):
+            _store_usage(db, run_id, cleaned)
+    return {"run_id": run_id, "usage": usage_out(fetch_one(db, "SELECT * FROM job_runs WHERE id = :id", {"id": run_id}) or {})}
+
+
+LOG_AFTER_END_SECONDS = 600
+
+
+def append_log(db: sqlite3.Connection, user: dict, run_id: str, lines: Any, now: datetime | None = None) -> dict:
+    """Append agent output lines to the ticket's agent log (the chat view reads it). At most 256 KB a call.
+    A run that ended in the last 10 minutes still takes lines: the agent's last words come after its report."""
+    run = _own_run(db, user, run_id, open_only=False)
+    ended = _unix(to_str(run.get("ended_at") or ""))
+    if ended is not None and _utc(now).timestamp() - ended > LOG_AFTER_END_SECONDS:
+        raise JobEnded("This job has ended (" + (to_str(run["outcome"]) or "closed") + "). Ask for the next job.")
     if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
         raise ValueError("lines must be a list of strings.")
     text = "".join(line.rstrip("\r\n") + "\n" for line in lines)
@@ -539,7 +661,7 @@ def append_log(db: sqlite3.Connection, user: dict, run_id: str, lines: Any) -> d
 def release(db: sqlite3.Connection, user: dict, run_id: str, reason: str = "", usage: Any = None,
             now: datetime | None = None) -> dict:
     """Give a job back: an implementation goes back to to-do (its branch and pull request stay), a review frees
-    the ticket for another reviewer, a draft goes back to the queue."""
+    the ticket for another reviewer, a draft goes back to the queue, a merge waits for the next member's trun."""
     now = _utc(now)
     cleaned = clean_usage(usage)
     reason = trim(to_str(reason))[:1000]
@@ -579,6 +701,10 @@ def _put_back(db: sqlite3.Connection, run: dict, now: datetime, note: str, user:
         db.execute(f"UPDATE tickets SET {CLEAR_REVIEWER} WHERE ticket_key = :k AND review_run_id = :r",
                    {"k": run["ticket_key"], "r": run["id"]})
         return "review freed"
+    if kind == "merge":
+        db.execute("UPDATE tickets SET merge_run_id = '', merge_lease_expires_at = '' WHERE ticket_key = :k AND merge_run_id = :r",
+                   {"k": run["ticket_key"], "r": run["id"]})
+        return "merge freed"
     db.execute("""UPDATE drafts SET status = 'queued', pid = 0, started_at = '', updated_at = :now
                   WHERE id = :id AND status = 'running'""", {"now": _stamp(now), "id": to_int(run["draft_id"])})
     return "draft queued"
@@ -591,6 +717,7 @@ def expire_leases(db: sqlite3.Connection, now: datetime | None = None) -> str:
     - implement: back to to-do with a "continue" note, counted like a silent agent: after AGENT_QUIET_RETRIES
       returns the ticket is blocked (need_help) instead;
     - review: the reviewer is cleared;
+    - merge: the merge is free for the next member;
     - draft: queued again.
     The run is closed as expired; its usage stays as the last heartbeat left it."""
     from .runner import agent_quiet_retries
@@ -629,6 +756,10 @@ def expire_leases(db: sqlite3.Connection, now: datetime | None = None) -> str:
                 db.execute(f"UPDATE tickets SET {CLEAR_REVIEWER} WHERE ticket_key = :k AND review_run_id = :r",
                            {"k": run["ticket_key"], "r": run["id"]})
                 notes.append(str(run["ticket_key"]) + " review freed (lease)")
+            elif kind == "merge":
+                db.execute("UPDATE tickets SET merge_run_id = '', merge_lease_expires_at = '' WHERE ticket_key = :k AND merge_run_id = :r",
+                           {"k": run["ticket_key"], "r": run["id"]})
+                notes.append(str(run["ticket_key"]) + " merge freed (lease)")
             else:
                 db.execute("""UPDATE drafts SET status = 'queued', pid = 0, started_at = '', updated_at = :now
                               WHERE id = :id AND status = 'running'""", {"now": stamp, "id": to_int(run["draft_id"])})
@@ -830,7 +961,7 @@ def report_done(db: sqlite3.Connection, user: dict, run_id: str, pr_urls: Any, t
                         f"""UPDATE tickets SET status = 'in_review', ci_state = 'pending', ci_since = :now,
                                author_user_id = :u, pr_urls = :prs, head_sha = :sha, evidence = :evidence, help_note = '',
                                claim_boost = 0, queue_order = NULL, review_epoch = :now, quiet_returns = 0,
-                               {CLEAR_CLAIM}, {CLEAR_REVIEWER}, updated_at = :now
+                               merge_failures = 0, {CLEAR_CLAIM}, {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, updated_at = :now
                             WHERE id = :id AND status = 'in_progress' AND claim_run_id = :run""",
                         {"now": _stamp(now), "u": int(user["id"]), "prs": "\n".join(urls), "sha": head_sha,
                          "evidence": evidence, "id": int(ticket["id"]), "run": run_id},
@@ -940,7 +1071,9 @@ def report_review(db: sqlite3.Connection, user: dict, run_id: str, outcome: str,
     """The reviewer's result, verified through the App before anything changes:
     - merged: the pull request is merged -> done;
     - approved (not merged): this user's GitHub account approved it (in a single-member project, reviewed or
-      commented on it during this job) -> stays in review, CI passed;
+      commented on it during this job) -> stays in review, approved at the pull request's head commit; a merge
+      job (any member's trun) merges it once CI passed and it is mergeable. It is not reviewed again unless a
+      new commit voids the approval;
     - changes_requested: this user's account requested changes (single member: commented during this job) ->
       back to to-do ahead of the queue with the comments stored, the original author's agent first."""
     from .github_app import GitHubAppError
@@ -1033,8 +1166,11 @@ def report_review(db: sqlite3.Connection, user: dict, run_id: str, outcome: str,
             result, status = "merged", "done"
         elif outcome in ("approved", "commented_approve"):
             # The review's own comments are not feedback: the epoch moves past them.
-            db.execute(f"""UPDATE tickets SET ci_state = 'passed', review_epoch = :now, {CLEAR_REVIEWER}, updated_at = :now
-                           WHERE id = :id""", {"now": stamp, "id": int(ticket["id"])})
+            sha = ",".join(str((p.get("head") or {}).get("sha") or "") for p in prs)
+            db.execute(f"""UPDATE tickets SET review_epoch = :now, {CLEAR_REVIEWER}, approved_by_user_id = :u,
+                           approved_head_sha = :sha, approved_at = :now, merge_run_id = '', merge_lease_expires_at = '',
+                           merge_failures = 0, updated_at = :now WHERE id = :id""",
+                       {"now": stamp, "u": int(user["id"]), "sha": sha, "id": int(ticket["id"])})
             result, status = "approved", "in_review"
         else:
             comments = merge_pr_comments(pr_comments_list(to_str(ticket.get("pr_comments") or "")), live_comments)
@@ -1049,7 +1185,91 @@ def report_review(db: sqlite3.Connection, user: dict, run_id: str, outcome: str,
             result, status = "changes_requested", "todo"
         _close_run(db, run_id, result, now, note)
         log_event(db, int(project["id"]), key, user, "review_" + result, {"run_id": run_id, "note": note})
-    return {"run_id": run_id, "key": key, "status": status, "notice": key + ": " + result.replace("_", " ") + "."}
+    notice = key + ": " + result.replace("_", " ") + "."
+    if result == "approved":
+        notice = key + ": approved. A merge job merges it when CI is green and it is mergeable."
+    return {"run_id": run_id, "key": key, "status": status, "notice": notice}
+
+
+def report_merge(db: sqlite3.Connection, user: dict, run_id: str, merged: bool, error: str = "", usage: Any = None,
+                 lookup: Any = None, now: datetime | None = None) -> dict:
+    """The result of a merge job (`gh pr merge` run by trun, no agent).
+    - merged: checked through the App (every pull request of the ticket is merged) -> done;
+    - not merged, with the error: the merge is released for the next member. After MERGE_RETRIES failures in a
+      row the ticket is blocked for a person with the error, so a merge that cannot work does not loop."""
+    from .github_app import GitHubAppError
+    from .github_sync import upsert_pr
+    from .review import ticket_pr_list
+
+    now = _utc(now)
+    cleaned = clean_usage(usage)
+    error = trim(to_str(error))[:2000]
+    run = _own_run(db, user, run_id, open_only=False)
+    _require_kind(run, "merge")
+    key = to_str(run["ticket_key"])
+    if to_str(run["ended_at"]) != "" and to_str(run["outcome"]) == "merged" and merged:
+        _store_usage(db, run_id, cleaned)  # the merge webhook got here first
+        return {"run_id": run_id, "key": key, "status": "done", "notice": key + ": merged."}
+    if to_str(run["ended_at"]) != "":
+        raise JobEnded("This job has ended (" + (to_str(run["outcome"]) or "closed") + "). Ask for the next job.")
+    ticket = _run_ticket(db, run, "in_review", "merge_run_id")
+    project = _project_of(db, run)
+    login = to_str(user.get("login") or "")
+    stamp = _stamp(now)
+    if not merged:
+        with transaction(db):
+            ticket = _run_ticket(db, run, "in_review", "merge_run_id")
+            _store_usage(db, run_id, cleaned)
+            failures = to_int(ticket.get("merge_failures") or 0) + 1
+            line = "Merging failed on " + (login or "an agent") + "'s machine: " + (error or "no reason given") + "."
+            if failures >= MERGE_RETRIES:
+                note = line + f" It failed {failures} times in a row; it needs a person to look."
+                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, {CLEAR_APPROVAL}, merge_failures = 0,
+                               queue_order = NULL, updated_at = :now WHERE id = :id""",
+                           {"note": _note_with(ticket.get("help_note"), note), "now": stamp, "id": int(ticket["id"])})
+                status = "need_help"
+            else:
+                db.execute("""UPDATE tickets SET merge_run_id = '', merge_lease_expires_at = '', merge_failures = :f,
+                              updated_at = :now WHERE id = :id""", {"f": failures, "now": stamp, "id": int(ticket["id"])})
+                status = "in_review"
+            _close_run(db, run_id, "merge_failed", now, error)
+            log_event(db, int(project["id"]), key, user, "merge_failed", {"run_id": run_id, "error": error})
+        return {"run_id": run_id, "key": key, "status": status,
+                "notice": key + (": merging failed; it is blocked for a person." if status == "need_help"
+                                 else ": merging failed; another member's trun will try again.")}
+    repo, owner, name, inst = _project_repo(project)
+    problems: list[str] = []
+    prs: list[dict] = []
+    with _App(lookup) as client:
+        for url in ticket_pr_list(to_str(ticket.get("pr_urls") or "")):
+            parsed = _parse_pr_url(url)
+            if parsed is None or parsed[0].lower() != repo.lower():
+                problems.append(url + " is not a pull request of " + repo + ".")
+                continue
+            try:
+                pr = client.pull_request(inst, owner, name, parsed[1])
+            except GitHubAppError as e:
+                problems.append(url + " could not be read through the GitHub App: " + str(e))
+                continue
+            if pr is None:
+                problems.append(url + " was not found on GitHub.")
+            elif _pr_state_word(pr) != "MERGED":
+                problems.append(url + " is not merged on GitHub.")
+            else:
+                prs.append(pr)
+    if problems:
+        if cleaned:
+            _store_usage(db, run_id, cleaned)
+        raise ValueError("Not reported. " + " ".join(problems))
+    with transaction(db):
+        ticket = _run_ticket(db, run, "in_review", "merge_run_id")
+        _store_usage(db, run_id, cleaned)
+        for pr in prs:
+            upsert_pr(db, repo, pr)
+        _mark_done(db, ticket, now)
+        _close_run(db, run_id, "merged", now)
+        log_event(db, int(project["id"]), key, user, "job_merged", {"run_id": run_id})
+    return {"run_id": run_id, "key": key, "status": "done", "notice": key + ": merged."}
 
 
 def report_draft(db: sqlite3.Connection, user: dict, run_id: str, answer: Any, usage: Any = None,
@@ -1082,14 +1302,17 @@ def report_draft(db: sqlite3.Connection, user: dict, run_id: str, answer: Any, u
 def _mark_done(db: sqlite3.Connection, ticket: dict, now: datetime) -> None:
     """Merged: the ticket is done. No local worktree to apply: the merge happened on GitHub."""
     db.execute(f"""UPDATE tickets SET status = 'done', claim_boost = 0, queue_order = NULL, {CLEAR_CLAIM}, {CLEAR_REVIEWER},
-                   updated_at = :now WHERE id = :id AND status IN ('in_review', 'todo', 'in_progress')""",
+                   {CLEAR_APPROVAL}, merge_failures = 0, updated_at = :now
+                   WHERE id = :id AND status IN ('in_review', 'todo', 'in_progress')""",
                {"now": _stamp(now), "id": int(ticket["id"])})
 
 
 def _close_review_run(db: sqlite3.Connection, ticket: dict, outcome: str, now: datetime) -> None:
-    run_id = to_str(ticket.get("review_run_id") or "")
-    if run_id != "":
-        _close_run(db, run_id, outcome, now)
+    """Close the ticket's open review run and merge run (the work moved on without them)."""
+    for column in ("review_run_id", "merge_run_id"):
+        run_id = to_str(ticket.get(column) or "")
+        if run_id != "":
+            _close_run(db, run_id, outcome, now)
 
 
 def _required_checks(project: dict) -> list[str]:
@@ -1189,8 +1412,8 @@ def evaluate_ticket(db: sqlite3.Connection, ticket: dict, now: datetime | None =
             log_event(db, pid, key, None, "merged", {"pr": [r["number"] for r in rows]})
             return "done"
         if any(str(r.get("state") or "") == "closed" and not r.get("merged") for r in rows):
-            db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, {CLEAR_REVIEWER}, queue_order = NULL,
-                           claim_boost = 0, updated_at = :now WHERE id = :id""",
+            db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, {CLEAR_REVIEWER}, {CLEAR_APPROVAL},
+                           queue_order = NULL, claim_boost = 0, updated_at = :now WHERE id = :id""",
                        {"note": _note_with(ticket.get("help_note"), CLOSED_NOTE), "now": stamp, "id": int(ticket["id"])})
             _close_review_run(db, ticket, "pr_closed", now)
             log_event(db, pid, key, None, "pr_closed", {})
@@ -1210,25 +1433,39 @@ def evaluate_ticket(db: sqlite3.Connection, ticket: dict, now: datetime | None =
                                          [c for r in rows for c in r.get("comments") or []] + feedback)
             boost = to_int(ticket.get("claim_boost") or 0) or int(time.time())
             db.execute(f"""UPDATE tickets SET status = 'todo', pr_comments = :c, claim_boost = :boost, queue_order = NULL,
-                           ci_state = '', {CLEAR_REVIEWER}, updated_at = :now WHERE id = :id""",
+                           ci_state = '', {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, updated_at = :now WHERE id = :id""",
                        {"c": review_comments_json(comments), "boost": boost, "now": stamp, "id": int(ticket["id"])})
             _close_review_run(db, ticket, "changes_requested_by_others", now)
             log_event(db, pid, key, None, "changes_requested", {"by": sorted({str(c.get("author")) for c in feedback})})
             return "todo"
+        sha = ",".join(str(r.get("head_sha") or "") for r in rows)
+        voided = False
+        approved = to_str(ticket.get("approved_head_sha") or "")
+        if approved != "" and sha != approved:
+            # A new commit after the approval: what was approved is not what would be merged. Review it again.
+            db.execute(f"""UPDATE tickets SET {CLEAR_APPROVAL}, ci_state = 'pending', ci_since = :now, head_sha = :sha,
+                           updated_at = :now WHERE id = :id""", {"now": stamp, "sha": sha, "id": int(ticket["id"])})
+            merge_run = to_str(ticket.get("merge_run_id") or "")
+            if merge_run != "":
+                _close_run(db, merge_run, "approval_void", now)
+            log_event(db, pid, key, None, "approval_void", {"approved": approved, "head": sha})
+            ticket = {**ticket, "approved_by_user_id": None, "approved_head_sha": "", "approved_at": "", "merge_run_id": "",
+                      "merge_lease_expires_at": "", "ci_state": "pending", "ci_since": stamp, "head_sha": sha}
+            voided = True
         if any(r.get("mergeable") == 0 for r in rows) and to_str(ticket.get("reviewer_user_id") or "") == "":
             base = str(project.get("base_branch") or "main")
             note = (f"The pull request has conflicts with {base}. Rebase the branch on {base}, resolve them, push, "
                     "and report done again. Keep the same pull request.")
             boost = to_int(ticket.get("claim_boost") or 0) or int(time.time())
-            db.execute("""UPDATE tickets SET status = 'todo', help_note = :note, claim_boost = :boost, queue_order = NULL,
-                          ci_state = '', updated_at = :now WHERE id = :id""",
+            db.execute(f"""UPDATE tickets SET status = 'todo', help_note = :note, claim_boost = :boost, queue_order = NULL,
+                           ci_state = '', {CLEAR_APPROVAL}, updated_at = :now WHERE id = :id""",
                        {"note": _note_with(ticket.get("help_note"), note), "boost": boost, "now": stamp, "id": int(ticket["id"])})
+            _close_review_run(db, ticket, "not_mergeable", now)
             log_event(db, pid, key, None, "not_mergeable", {})
             return "todo"
         required = _required_checks(project)
         verdicts = [ci_verdict(r.get("checks") or {}, required) for r in rows]
         failed = [(r, names) for r, (state, names) in zip(rows, verdicts) if state == "failed"]
-        sha = ",".join(str(r.get("head_sha") or "") for r in rows)
         if failed:
             parts = []
             for r, names in failed:
@@ -1238,7 +1475,8 @@ def evaluate_ticket(db: sqlite3.Connection, ticket: dict, now: datetime | None =
                     + ". Fix the failures on the same branch and pull request, then report done again.")
             boost = to_int(ticket.get("claim_boost") or 0) or int(time.time())
             db.execute(f"""UPDATE tickets SET status = 'todo', ci_state = 'failed', help_note = :note, claim_boost = :boost,
-                           queue_order = NULL, head_sha = :sha, {CLEAR_REVIEWER}, updated_at = :now WHERE id = :id""",
+                           queue_order = NULL, head_sha = :sha, {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, updated_at = :now
+                           WHERE id = :id""",
                        {"note": note, "boost": boost, "sha": sha, "now": stamp, "id": int(ticket["id"])})
             _close_review_run(db, ticket, "ci_failed", now)
             log_event(db, pid, key, None, "ci_failed", {"checks": [p for p in parts]})
@@ -1251,12 +1489,12 @@ def evaluate_ticket(db: sqlite3.Connection, ticket: dict, now: datetime | None =
                 if to_str(ticket.get("ci_state")) != "passed":
                     log_event(db, pid, key, None, "ci_passed", {})
                 return "passed"
-            return ""
+            return "approval_void" if voided else ""
         if "none" in states and states <= {"none", "passed"}:
             since = _unix(to_str(ticket.get("ci_since") or "")) or now.timestamp()
             if now.timestamp() - since > ci_none_minutes() * 60:
                 db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, ci_state = 'none', {CLEAR_REVIEWER},
-                               queue_order = NULL, updated_at = :now WHERE id = :id""",
+                               {CLEAR_APPROVAL}, queue_order = NULL, updated_at = :now WHERE id = :id""",
                            {"note": _note_with(ticket.get("help_note"), NO_CI_NOTE), "now": stamp, "id": int(ticket["id"])})
                 _close_review_run(db, ticket, "ci_none", now)
                 log_event(db, pid, key, None, "ci_none", {})
@@ -1266,6 +1504,8 @@ def evaluate_ticket(db: sqlite3.Connection, ticket: dict, now: datetime | None =
             db.execute("UPDATE tickets SET ci_state = 'pending', head_sha = :sha, updated_at = :now WHERE id = :id",
                        {"sha": sha, "now": stamp, "id": int(ticket["id"])})
             return "pending"
+        if voided:
+            return "approval_void"
     return ""
 
 
@@ -1293,8 +1533,8 @@ def board_fields(db: sqlite3.Connection, tickets: list[dict]) -> dict[str, dict]
     usage_total, for the cards."""
     keys = [str(t["ticket_key"]) for t in tickets]
     users: dict[int, dict] = {}
-    ids = {int(t[c]) for t in tickets for c in ("claim_user_id", "reviewer_user_id", "author_user_id", "assignee_id")
-           if t.get(c) is not None}
+    ids = {int(t[c]) for t in tickets for c in ("claim_user_id", "reviewer_user_id", "author_user_id", "assignee_id",
+                                                "approved_by_user_id") if t.get(c) is not None}
     for uid in ids:
         found = _user_brief(db, uid)
         if found:
@@ -1327,6 +1567,8 @@ def board_fields(db: sqlite3.Connection, tickets: list[dict]) -> dict[str, dict]
             "reviewer": reviewer,
             "author": person(t.get("author_user_id")),
             "assignee": person(t.get("assignee_id")),
+            "approved_by": person(t.get("approved_by_user_id")) if to_str(t.get("approved_head_sha") or "") != "" else None,
+            "merging": to_str(t.get("merge_run_id") or "") != "",
             "ci_state": str(t.get("ci_state") or ""),
             "review_rounds": to_int(t.get("review_rounds") or 0),
             "usage_total": usage.get(key),

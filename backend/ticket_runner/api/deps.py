@@ -110,7 +110,7 @@ def session_user(db: sqlite3.Connection, request: Request) -> dict | None:
     if token is not None:
         user = user_for_token(db, token)
         if user is None:
-            raise ApiError(401, "That API token is not valid. Run tr login again.")
+            raise ApiError(401, "That API token is not valid. Run trun login again.")
         request.state.via_bearer = True
     else:
         user_id = request.session.get("user_id")

@@ -1,4 +1,4 @@
-"""The jobs API (routers/jobs.py) with bearer tokens, as `tr` uses it. GitHub is a FakeGitHub."""
+"""The jobs API (routers/jobs.py) with bearer tokens, as `trun` uses it. GitHub is a FakeGitHub."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def test_next_heartbeat_log_and_chat(client, shop):
     assert r.status_code == 200, r.text
     job = r.json()
     assert job["kind"] == "implement" and job["ticket"]["key"] == "S-1" and job["project"]["github_repo"] == REPO
-    assert "tr report done" in job["brief"]
+    assert "trun report done" in job["brief"]
     run_id = job["run_id"]
     assert client.post("/api/jobs/next", json={"machine": "box", "agent": "codex"}, headers=shop["bob"]["h"]).status_code == 204
     assert client.post("/api/jobs/next", json={"machine": "box", "agent": "codex"}, headers=shop["zed"]["h"]).status_code == 403

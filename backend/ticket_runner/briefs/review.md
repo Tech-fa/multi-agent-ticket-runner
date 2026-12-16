@@ -21,8 +21,9 @@ ${skills}
 ${review_commands}
    Comments must be specific: the file, the line, what is wrong and what to do.
 5. If you approved, CI is green and the pull request is mergeable, merge it: `gh pr merge ${pr_number} --${merge_method}`.
+   If it cannot be merged yet, do not wait for it: report it approved. A merge job merges it later, as long as no new commit lands.
 6. Report:
 ${report_commands}
 
 Do not push commits to the pull request; the author's agent fixes what you ask for. Never print a token.
-If you cannot review it (the tests cannot run here, the ticket is unclear), report `tr report need-help --note "<why>"`.
+If you cannot review it (the tests cannot run here, the ticket is unclear), report `trun report need-help --note "<why>"`.

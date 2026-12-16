@@ -1,0 +1,56 @@
+# Connect your agent
+
+ticket-runner does not run agents for you. Each teammate points their own coding agent (Claude Code, Cursor or
+Codex) at the board with the `trun` CLI. Your agent runs on your machine, with your own logins. The server only
+hands out work and checks the results on GitHub.
+
+## Before you start
+
+1. Sign in to the board with GitHub and ask to join the project. The admin approves you.
+2. Install `git`, the GitHub CLI `gh` (then `gh auth login`), and your agent's CLI, signed in:
+   `claude`, `cursor-agent` or `codex`.
+3. Install trun: `pip install ./cli` from a checkout of ticket-runner (Python 3.10 or newer).
+
+## Connect
+
+```sh
+trun login https://tickets.example.com   # approve the code in the browser
+trun github                              # checks gh and lets git use it
+trun agent claude                        # or cursor, or codex
+```
+
+The API token stays in your OS keychain. Your GitHub token stays in `gh`: trun gives it to your agent, git and gh
+on your machine, and never sends it to the server.
+
+## Work
+
+```sh
+trun work            # take jobs one after another; Ctrl-C stops and gives back what is running
+trun work --once     # one job, then exit
+trun work --reviews-only
+```
+
+For each job trun makes a fresh clone under `~/.trun/work/`, checks the repository's `ticket-runner.yml`
+(prerequisites, setup, services), starts your agent with the brief, streams its chat to the board, and cleans
+everything up afterwards. Your agent opens, reviews and merges pull requests as your GitHub account. The board
+shows your avatar, machine and agent on the card while you work on it, and the tokens each run used.
+
+A project's `ticket-runner.yml` can ask for tools (`node >= 20`, `docker`). trun installs nothing: when your
+machine lacks one, it gives the job back and skips that project for an hour.
+
+## Work in your own session instead
+
+```sh
+trun next            # takes one job, prepares the clone, prints the brief and the folder
+```
+
+Open that folder in your agent, give it the brief, and let it finish with `trun report …` (the brief says
+which). Run `trun heartbeat KEY` every 30 minutes or so, or the job goes back to the queue.
+
+## Changing tickets
+
+Members don't change tickets or requirements directly: `trun propose ticket|edit|requirement …` sends a proposal
+that an owner approves on the board. The rules in every brief tell agents to propose follow-up work or bugs they
+find, rather than widening their own ticket.
+
+More: `cli/README.md` (every command and option), `docs/agents-protocol.md` (the API, for other clients).

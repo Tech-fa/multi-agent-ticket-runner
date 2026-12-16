@@ -1,4 +1,4 @@
-// /device: approve a `tr login`. Type the code the CLI shows, check the machine name, approve.
+// /device: approve a `trun login`. Type the code the CLI shows, check the machine name, approve.
 
 import { useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
@@ -48,7 +48,7 @@ export function DevicePage() {
     <Shell section="device">
       <main className="page">
         <h1>Approve a device</h1>
-        <p className="lede">Running <code>tr login</code> shows a code. Type it here to let that machine act as you. Only approve a code you started yourself.</p>
+        <p className="lede">Running <code>trun login</code> shows a code. Type it here to let that machine act as you. Only approve a code you started yourself.</p>
         {approved !== '' && <p className="notice" role="status">{approved} is signed in. You can close this page.</p>}
         {error !== '' && <p className="error" role="alert">{error}</p>}
         <form className="panel" onSubmit={(e) => void lookUp(e)}>
@@ -60,7 +60,7 @@ export function DevicePage() {
         {found !== null && (
           <section className="panel">
             <h2>Sign in {found.machine}?</h2>
-            <p>The <code>tr</code> CLI on <strong>{found.machine}</strong> gets an API token that acts as you. You can revoke it on your Profile page.</p>
+            <p>The <code>trun</code> CLI on <strong>{found.machine}</strong> gets an API token that acts as you. You can revoke it on your Profile page.</p>
             <div className="token-value">
               <button type="button" disabled={busy} onClick={() => void approve()}>Approve</button>
               <button type="button" className="ghost" onClick={() => setFound(null)}>Cancel</button>

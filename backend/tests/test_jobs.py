@@ -223,7 +223,7 @@ def test_draft_only_when_nothing_else(team):
     job = nxt(db, team["bob"])
     assert job["kind"] == "draft" and job["draft"]["requirement_ids"] == ["FR-1"]
     assert fetch_one(db, "SELECT status FROM drafts")["status"] == "running"
-    assert "tr report draft" in job["brief"] and "please" in job["brief"]
+    assert "trun report draft" in job["brief"] and "please" in job["brief"]
 
 
 # --- leases ----------------------------------------------------------------------------------------------------
@@ -560,6 +560,166 @@ def test_report_review_after_the_merge_webhook(team):
     assert out["status"] == "done" and run(db, job["run_id"])["input_tokens"] == 3
 
 
+# --- approved, then the merge job --------------------------------------------------------------------------------
+
+def approved(team, sha=SHA, checks=None, mergeable=True):
+    """S-1 reviewed by bob and approved, not merged; pr_state knows the pull request with these checks."""
+    db = team["db"]
+    job = reviewing(team)
+    client, _ = app(pr_routes(pr_obj(sha=sha), reviews=[review("bob", "APPROVED", sha=sha)]))
+    out = jobs.report_review(db, team["bob"], job["run_id"], "approved", False, lookup=client, now=at(10))
+    assert out["status"] == "in_review" and "merge job" in out["notice"]
+    github_sync.upsert_pr(db, REPO, pr_obj(sha=sha, mergeable=mergeable))
+    github_sync._save_json(db, REPO, 5, "checks", github_sync.summarize_checks(checks or {"test": "success"}, {}))
+    return job
+
+
+def test_approved_is_not_reviewed_again(team):
+    db = team["db"]
+    approved(team)
+    t = row(db, "S-1")
+    assert t["status"] == "in_review" and t["approved_by_user_id"] == team["bob"]["id"]
+    assert t["approved_head_sha"] == SHA and t["approved_at"] == "2026-12-16T10:10:00+00:00" and t["reviewer_user_id"] is None
+    assert jobs.eligible_reviews(db, team["pid"], int(team["olga"]["id"]), False) == []
+    assert nxt(db, team["olga"], kinds=["review"], now=at(11)) is None
+    fields = jobs.board_fields(db, [t])["S-1"]
+    assert fields["approved_by"]["login"] == "bob" and fields["merging"] is False
+
+
+def test_merge_job_comes_first_and_carries_the_pull_request(team):
+    db = team["db"]
+    approved(team)
+    ticket(db, team["pid"], "S-2")  # an implementation is waiting too
+    job = nxt(db, team["alice"], now=at(11))  # any approved member, the author too
+    assert job["kind"] == "merge" and job["ticket"]["key"] == "S-1"
+    assert (job["pr_url"], job["head_sha"], job["merge_method"]) == (PR, SHA, "squash")
+    assert job["pull_requests"] == [{"pr_url": PR, "head_sha": SHA}]
+    assert f"gh pr merge {PR} --squash --match-head-commit {SHA}" in job["brief"]
+    t = row(db, "S-1")
+    assert t["merge_run_id"] == job["run_id"] and run(db, job["run_id"])["kind"] == "merge"
+    # One merge at a time: the next member gets the implementation.
+    assert nxt(db, team["olga"], now=at(12))["kind"] == "implement"
+    # The heartbeat holds it.
+    jobs.heartbeat(db, team["alice"], job["run_id"], now=at(13))
+    assert row(db, "S-1")["merge_lease_expires_at"] == "2026-12-16T10:43:00+00:00"
+
+
+@pytest.mark.parametrize("case", ["ci_pending", "ci_failed_check", "not_mergeable_unknown", "kinds"])
+def test_merge_job_waits_until_it_can_merge(team, case):
+    db = team["db"]
+    if case == "ci_pending":
+        approved(team, checks={"test": "pending"})
+    elif case == "ci_failed_check":
+        approved(team, checks={"test": "success", "lint": "pending"})
+    elif case == "not_mergeable_unknown":
+        approved(team, mergeable=None)
+    else:
+        approved(team)
+    kinds = ["implement", "review"] if case == "kinds" else None
+    assert nxt(db, team["olga"], now=at(11), **({"kinds": kinds} if kinds else {})) is None
+
+
+def test_report_merge_verified_is_done(team):
+    db = team["db"]
+    approved(team)
+    job = nxt(db, team["olga"], now=at(11))
+    client, _ = app(pr_routes(pr_obj(state="open")))
+    with pytest.raises(ValueError, match="not merged on GitHub"):
+        jobs.report_merge(db, team["olga"], job["run_id"], True, lookup=client, now=at(12))
+    assert row(db, "S-1")["merge_run_id"] == job["run_id"]
+    client, _ = app(pr_routes(pr_obj(state="closed", merged=True)))
+    out = jobs.report_merge(db, team["olga"], job["run_id"], True, lookup=client, now=at(12))
+    assert out["status"] == "done"
+    t = row(db, "S-1")
+    assert t["status"] == "done" and t["merge_run_id"] == "" and t["approved_head_sha"] == ""
+    assert run(db, job["run_id"])["outcome"] == "merged"
+    with pytest.raises(jobs.JobNotFound):
+        jobs.report_merge(db, team["bob"], job["run_id"], True)
+
+
+def test_report_merge_error_releases_then_blocks(team):
+    db = team["db"]
+    approved(team)
+    for attempt in range(1, jobs.MERGE_RETRIES + 1):
+        job = nxt(db, team["olga"], now=at(10 + attempt))
+        assert job["kind"] == "merge", attempt
+        out = jobs.report_merge(db, team["olga"], job["run_id"], False, "Base branch policy prohibits the merge",
+                                usage={"input_tokens": 0}, now=at(10 + attempt))
+        assert run(db, job["run_id"])["outcome"] == "merge_failed"
+        t = row(db, "S-1")
+        if attempt < jobs.MERGE_RETRIES:
+            assert out["status"] == "in_review" and t["merge_run_id"] == "" and t["merge_failures"] == attempt
+            assert t["approved_head_sha"] == SHA
+        else:
+            assert out["status"] == "need_help" and t["status"] == "need_help"
+            assert "Base branch policy prohibits the merge" in t["help_note"] and t["approved_head_sha"] == ""
+
+
+def test_a_new_commit_voids_the_approval(team):
+    db = team["db"]
+    approved(team)
+    job = nxt(db, team["olga"], now=at(11))
+    new = "b" * 40
+    github_sync.upsert_pr(db, REPO, pr_obj(sha=new))
+    jobs.on_pr_state_changed(db, github_sync.pr_state_row(db, REPO, 5), at(12))
+    t = row(db, "S-1")
+    assert t["status"] == "in_review" and t["approved_head_sha"] == "" and t["approved_by_user_id"] is None
+    assert t["merge_run_id"] == "" and t["ci_state"] == "pending"  # the new commit's checks have not run
+    assert run(db, job["run_id"])["outcome"] == "approval_void"
+    with pytest.raises(jobs.JobEnded):
+        jobs.heartbeat(db, team["olga"], job["run_id"], now=at(13))
+    github_sync._save_json(db, REPO, 5, "checks", github_sync.summarize_checks({"test": "success"}, {}))
+    jobs.on_pr_state_changed(db, github_sync.pr_state_row(db, REPO, 5), at(14))
+    t = row(db, "S-1")
+    assert t["ci_state"] == "passed" and t["head_sha"] == new
+    again = nxt(db, team["olga"], kinds=["review", "merge"], now=at(15))  # ready for review again
+    assert again["kind"] == "review" and again["ticket"]["key"] == "S-1"
+
+
+def test_merge_lease_expiry_frees_it_and_conflicts_go_back(team):
+    db = team["db"]
+    approved(team)
+    job = nxt(db, team["olga"], now=at(11))
+    assert "S-1 merge freed (lease)" in jobs.expire_leases(db, at(45))
+    assert row(db, "S-1")["merge_run_id"] == "" and run(db, job["run_id"])["outcome"] == "expired"
+    assert row(db, "S-1")["approved_head_sha"] == SHA
+    again = nxt(db, team["alice"], now=at(46))
+    assert again["kind"] == "merge"
+    github_sync.upsert_pr(db, REPO, pr_obj(mergeable=False))
+    jobs.on_pr_state_changed(db, github_sync.pr_state_row(db, REPO, 5), at(47))
+    t = row(db, "S-1")
+    assert t["status"] == "todo" and "Rebase" in t["help_note"] and t["approved_head_sha"] == "" and t["merge_run_id"] == ""
+    assert run(db, again["run_id"])["outcome"] == "not_mergeable"
+
+
+def test_release_of_a_merge_and_the_webhook_merge(team):
+    db = team["db"]
+    approved(team)
+    job = nxt(db, team["olga"], now=at(11))
+    jobs.release(db, team["olga"], job["run_id"], "Stopped by the user", now=at(12))
+    t = row(db, "S-1")
+    assert t["status"] == "in_review" and t["merge_run_id"] == "" and "Released" not in (t["help_note"] or "")
+    job = nxt(db, team["olga"], now=at(13))
+    gate(db, state="closed", merged=True, now=at(14))
+    assert row(db, "S-1")["status"] == "done" and run(db, job["run_id"])["outcome"] == "merged"
+    out = jobs.report_merge(db, team["olga"], job["run_id"], True, usage={"input_tokens": 0}, now=at(15))
+    assert out["status"] == "done"
+
+
+def test_final_usage_after_the_report_only_grows(team):
+    db = team["db"]
+    job = claimed(team)
+    jobs.heartbeat(db, team["alice"], job["run_id"], {"input_tokens": 100, "output_tokens": 10}, now=at(1))
+    jobs.release(db, team["alice"], job["run_id"], "done here", now=at(2))
+    out = jobs.final_usage(db, team["alice"], job["run_id"], {"input_tokens": 150, "output_tokens": 5,
+                                                              "model": "opus"}, now=at(3))
+    assert out["usage"]["input_tokens"] == 150 and out["usage"]["output_tokens"] == 10
+    with pytest.raises(jobs.JobNotFound):
+        jobs.final_usage(db, team["bob"], job["run_id"], {"input_tokens": 1}, now=at(3))
+    with pytest.raises(jobs.JobEnded):
+        jobs.final_usage(db, team["alice"], job["run_id"], {"input_tokens": 1}, now=at(70))
+
+
 # --- drafts, logs, briefs, legacy ------------------------------------------------------------------------------
 
 def test_report_draft_runs_the_draft_checks(team):
@@ -584,6 +744,10 @@ def test_log_append_is_capped_and_owned(team):
         jobs.append_log(db, team["alice"], job["run_id"], ["x" * (256 * 1024 + 1)])
     with pytest.raises(jobs.JobNotFound):
         jobs.append_log(db, team["bob"], job["run_id"], ["hi"])
+    jobs.release(db, team["alice"], job["run_id"], "done", now=at(1))
+    jobs.append_log(db, team["alice"], job["run_id"], ["last words"], now=at(5))  # the agent's last lines, after its report
+    with pytest.raises(jobs.JobEnded):
+        jobs.append_log(db, team["alice"], job["run_id"], ["too late"], now=at(12))
 
 
 def test_brief_has_skills_commands_and_criteria_and_no_server_paths(team, monkeypatch):
@@ -600,7 +764,7 @@ def test_brief_has_skills_commands_and_criteria_and_no_server_paths(team, monkey
     job = nxt(db, team["alice"])
     brief = job["brief"]
     for needle in ("`AGENTS.md`", "`docs/style.md`", "gh pr create --base main --head S-1", "never force-push".lower(),
-                   "tr report done --pr", "tr report need-help", "tr propose ticket", "npm test", "AC-1", "FR-1",
+                   "trun report done --pr", "trun report need-help", "trun propose ticket", "npm test", "AC-1", "FR-1",
                    "## Screenshots", SKILL, "I changed cart.py", "Earlier: tests were red.", "<clone>"):
         assert needle.lower() in brief.lower(), needle
     for secret in (data_dir(), app_root(), "/Users/", "ghs_", "tr_"):
@@ -644,7 +808,7 @@ def test_review_brief_names_the_pull_request_and_earlier_comments(team):
     in_review(db, team["pid"], "S-1", team["alice"], pr_comments=comments)
     brief = nxt(db, team["bob"], kinds=["review"])["brief"]
     for needle in ("gh pr checkout 5", "gh pr review 5 --approve", "--request-changes", "gh pr merge 5 --squash",
-                   "tr report review --approved --merged", "--changes-requested", "Handle the empty cart.",
+                   "trun report review --approved --merged", "--changes-requested", "Handle the empty cart.",
                    "Check that the pull request addresses each one"):
         assert needle in brief, needle
     assert "Update it. Do not open another" not in brief and "Address every one" not in brief

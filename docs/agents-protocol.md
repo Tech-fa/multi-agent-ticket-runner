@@ -1,11 +1,11 @@
-# The job protocol (for `tr` and other CLI authors)
+# The job protocol (for `trun` and other CLI authors)
 
 How an agent on someone's machine takes work from ticket-runner, keeps it, and reports it. The endpoint
 reference is in `backend/API.md` (section "Jobs"). This page is the lifecycle and examples.
 
 ## Basics
 
-- **Auth.** Every call sends `Authorization: Bearer tr_…`, the API token from `tr login` (device flow). No CSRF
+- **Auth.** Every call sends `Authorization: Bearer tr_…`, the API token from `trun login` (device flow). No CSRF
   header is needed with a bearer token. The user's GitHub token never goes to the server: no request body has a
   field for it.
 - **Who gets jobs.** An approved member (or owner) of a project, for that project. A user has one project at a
@@ -24,8 +24,9 @@ POST /api/jobs/next ──► 200 job (or 204: nothing to do; wait and ask again
    ├── every ~60 s while the agent runs:  POST /api/jobs/{run}/heartbeat {usage}
    ├── as the agent prints:               POST /api/jobs/{run}/log {lines}
    │
-   ├── finished:     POST /api/jobs/{run}/report {kind: done | need_help | review | draft, …, usage}
-   └── giving up:    POST /api/jobs/{run}/release {reason, usage}
+   ├── finished:     POST /api/jobs/{run}/report {kind: done | need_help | review | draft | merge, …, usage}
+   ├── giving up:    POST /api/jobs/{run}/release {reason, usage}
+   └── agent exited: POST /api/jobs/{run}/usage {usage}   (the final totals, after the report)
 ```
 
 - **Lease.** A job comes with `lease_expires_at` (`lease_seconds`, 30 minutes by default). Each heartbeat extends
@@ -42,6 +43,9 @@ POST /api/jobs/next ──► 200 job (or 204: nothing to do; wait and ask again
 
 ## What job comes next
 
+0. A merge job before anything else: an approved ticket whose CI passed, whose pull request is open and
+   mergeable, and whose head is still the commit that was approved. Any approved member may take it; it needs no
+   agent.
 1. If the project has at least `review_threshold` (default 3) pull requests ready for review that this user did
    not author, the oldest one (by when its CI went green) is a review job.
 2. Otherwise the kinds alternate: after the user's last implementation, a review if there is one; after a
@@ -52,7 +56,7 @@ POST /api/jobs/next ──► 200 job (or 204: nothing to do; wait and ask again
    in progress, from everyone.
 4. A queued requirement draft only when there is nothing else.
 
-`kinds` narrows it: `{"kinds": ["review"]}` for a reviews-only machine.
+`kinds` narrows it: `{"kinds": ["review", "merge"]}` for a reviews-only machine (`trun work --reviews-only`).
 
 ## The job
 
@@ -75,17 +79,19 @@ POST /api/jobs/next ──► 200 job (or 204: nothing to do; wait and ask again
   the standing rules. It holds no server path and no token. `<clone>` stands for the agent's working folder;
   replace it with the real path.
 - `config` is the project's `ticket-runner.yml`, normalised: `requires`, `setup`, `services`, `cleanup` and `test`
-  are for `tr` to run around the agent.
+  are for `trun` to run around the agent.
 - A review job adds `review_mode` (`approve`, or `comment` in a single-member project, where GitHub forbids
   approving your own pull request) and `merge_method`.
 - A draft job has `draft: {id, requirement_ids, note}` instead of `ticket`.
+- A merge job adds `merge_method`, `pr_url`, `head_sha` and `pull_requests: [{pr_url, head_sha}]`.
 
-## Workspace (what `tr` does around the agent)
+## Workspace (what `trun` does around the agent)
 
-1. A fresh clone per job, e.g. `~/.ticket-runner/work/<KEY>-<random>/`, with its own `TMPDIR`.
-   - implement: branch `KEY` from `base_branch`, or check out the existing branch when `pr_urls` is not empty;
-   - review: `gh pr checkout N`;
-   - draft: the base branch, read-only.
+1. A fresh clone per job, e.g. `~/.trun/work/<KEY>-<random>/`, with its own `TMPDIR`.
+   - implement: branch `KEY` from `base_branch`, or the existing `origin/KEY` on a re-run;
+   - review: the pull request's head (`refs/pull/N/head`, what `gh pr checkout N` fetches);
+   - draft: the base branch, read-only;
+   - merge: no clone (see below).
 2. Check `config.requires`. If this machine lacks one, release the job (`reason`: what is missing) and skip the
    project.
 3. Run `setup` and `services.up`, then the agent with the brief (`GH_TOKEN` only in the agent's and git's
@@ -141,7 +147,8 @@ GitHub first and changes nothing when it does not match:
 
 - `merged: true`: the pull request is merged. The ticket is done.
 - `approved`: the reviewer's GitHub account (the user's login) approved the latest commit. The ticket stays in
-  review, ready to merge.
+  review, approved at that commit, and is not offered for review again. A merge job merges it once CI passed and
+  it is mergeable. A new commit voids the approval: the ticket is ready for review again when its CI passes.
 - `changes_requested`: that account requested changes. The ticket goes back to to-do ahead of the queue, with
   the review comments, and its author's agent gets it first.
 - `commented_approve` / single-member `changes_requested`: a review or comment by that account since the job
@@ -152,6 +159,17 @@ Merging and reviewing are done by the agent with the user's own token (`gh pr re
 
 A person's comment or changes-requested review on GitHub, after the review started, also sends the ticket back
 to to-do.
+
+### merge
+
+```http
+POST /api/jobs/run_M3…/report
+{"kind": "merge", "merged": true}
+```
+
+`trun` runs `gh pr merge <pr_url> --<merge_method> --match-head-commit <head_sha>` with the user's own token (no
+agent). `merged: true` is checked on GitHub: done. `{"merged": false, "error": "…"}` gives the merge back for the
+next member; after 3 failures in a row the ticket is blocked with the error for a person.
 
 ### draft
 
@@ -170,19 +188,25 @@ POST /api/jobs/run_V1xk…/release
 {"reason": "node >= 20 is not installed on this machine", "usage": {…}}
 ```
 
+## Final usage and last log lines
+
+The agent usually reports before it prints its last turn. So after the agent exits, `trun` sends the run's final
+usage totals with `POST /api/jobs/{run}/usage` (allowed up to an hour after the run ended; each count only grows),
+and `POST /api/jobs/{run}/log` still takes lines for 10 minutes after the run ended.
+
 ## Example: a minimal loop
 
 ```sh
-H="Authorization: Bearer $TR_TOKEN"
-job=$(curl -sf -H "$H" -X POST "$TR/api/jobs/next" -d '{"machine":"mbp","agent":"claude"}') || exit 0
+H="Authorization: Bearer $TRUN_TOKEN"
+job=$(curl -sf -H "$H" -X POST "$TRUN_SERVER/api/jobs/next" -d '{"machine":"mbp","agent":"claude"}') || exit 0
 run=$(echo "$job" | jq -r .run_id)
 echo "$job" | jq -r .brief > brief.md
-( while sleep 60; do curl -s -H "$H" -X POST "$TR/api/jobs/$run/heartbeat" -d '{}' >/dev/null; done ) & beat=$!
+( while sleep 60; do curl -s -H "$H" -X POST "$TRUN_SERVER/api/jobs/$run/heartbeat" -d '{}' >/dev/null; done ) & beat=$!
 claude -p "$(cat brief.md)" --output-format stream-json | while read -r line; do
-  jq -n --arg l "$line" '{lines: [$l]}' | curl -s -H "$H" -X POST "$TR/api/jobs/$run/log" -d @- >/dev/null
+  jq -n --arg l "$line" '{lines: [$l]}' | curl -s -H "$H" -X POST "$TRUN_SERVER/api/jobs/$run/log" -d @- >/dev/null
 done
 kill $beat
 ```
 
-The agent itself finishes with `tr report …`, which posts to `/api/jobs/{run}/report` for the run `tr` is
+The agent itself finishes with `trun report …`, which posts to `/api/jobs/{run}/report` for the run `trun` is
 working on.

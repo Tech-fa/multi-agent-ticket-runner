@@ -1,0 +1,9 @@
+{"type":"thread.started","thread_id":"01a280ed-dbcf-7620-ac1a-5d7a7cc21262"}
+{"type":"turn.started"}
+{"type":"error","message":"stream error: Failed to refresh token: 401 Unauthorized; retrying 1/5 in 208ms…"}
+{"type":"error","message":"stream error: Failed to refresh token: 401 Unauthorized; retrying 2/5 in 401ms…"}
+{"type":"error","message":"stream error: Failed to refresh token: 401 Unauthorized; retrying 3/5 in 857ms…"}
+{"type":"error","message":"stream error: Failed to refresh token: 401 Unauthorized; retrying 4/5 in 1.707s…"}
+{"type":"error","message":"stream error: Failed to refresh token: 401 Unauthorized; retrying 5/5 in 3.363s…"}
+{"type":"error","message":"Failed to refresh token: 401 Unauthorized"}
+{"type":"turn.failed","error":{"message":"Failed to refresh token: 401 Unauthorized"}}

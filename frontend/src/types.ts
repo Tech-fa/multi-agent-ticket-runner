@@ -237,6 +237,9 @@ export interface Card {
   reviewer?: JobPerson | null
   author?: Person | null
   assignee?: Person | null
+  /** Approved, not merged yet: a merge job merges it (merging while one runs). */
+  approved_by?: Person | null
+  merging?: boolean
   ci_state?: '' | 'pending' | 'passed' | 'failed' | 'none'
   review_rounds?: number
   usage_total?: UsageTotal | null

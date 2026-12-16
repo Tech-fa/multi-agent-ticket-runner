@@ -1,4 +1,4 @@
-"""The jobs API: how `tr` on someone's machine takes work, keeps its lease, streams its log and reports.
+"""The jobs API: how `trun` on someone's machine takes work, keeps its lease, streams its log and reports.
 
 Every route needs a login (a bearer API token, or the cookie session with CSRF). A run belongs to the user who
 took it: anyone else gets 404. See docs/agents-protocol.md.
@@ -44,7 +44,7 @@ async def jobs_next(request: Request, db: sqlite3.Connection = Db):
     body, _ = await read_body(request)
     kinds = body.get("kinds")
     if kinds is not None and (not isinstance(kinds, list) or not all(isinstance(k, str) for k in kinds)):
-        raise ValueError("kinds must be a list of implement, review, draft.")
+        raise ValueError("kinds must be a list of implement, review, draft, merge.")
     project_id = body.get("project_id")
     if project_id is not None and (isinstance(project_id, bool) or not isinstance(project_id, int)):
         raise ValueError("project_id must be a number.")
@@ -71,6 +71,15 @@ async def jobs_log(run_id: str, request: Request, db: sqlite3.Connection = Db):
     return ok(_call(append_log, db, user_of(request), run_id, body.get("lines")))
 
 
+@router.post("/jobs/{run_id}/usage")
+async def jobs_usage(run_id: str, request: Request, db: sqlite3.Connection = Db):
+    """{usage}: the final totals of a run that may already have ended (within the hour)."""
+    from ...services.jobs import final_usage
+
+    body, _ = await read_body(request)
+    return ok(_call(final_usage, db, user_of(request), run_id, _usage(body)))
+
+
 @router.post("/jobs/{run_id}/release")
 async def jobs_release(run_id: str, request: Request, db: sqlite3.Connection = Db):
     from ...services.jobs import release
@@ -86,6 +95,7 @@ async def jobs_report(run_id: str, request: Request, db: sqlite3.Connection = Db
     - need_help: {note}
     - review: {outcome: approved|changes_requested|commented_approve, merged?: bool, note?}
     - draft: {answer: object|string}
+    - merge: {merged: bool, error?} (a merge job: trun ran `gh pr merge` itself)
     Each may carry usage."""
     from ...services import jobs
 
@@ -112,7 +122,12 @@ async def jobs_report(run_id: str, request: Request, db: sqlite3.Connection = Db
         if not isinstance(answer, (dict, str)):
             raise ValueError("answer must be the JSON object (or the agent's output text).")
         return ok(_call(jobs.report_draft, db, user, run_id, answer, usage))
-    raise ValueError("kind must be done, need_help, review or draft.")
+    if kind == "merge":
+        merged = body.get("merged", False)
+        if not isinstance(merged, bool):
+            raise ValueError("merged must be true or false.")
+        return ok(_call(jobs.report_merge, db, user, run_id, merged, text(body, "error"), usage))
+    raise ValueError("kind must be done, need_help, review, draft or merge.")
 
 
 @router.get("/jobs/mine")

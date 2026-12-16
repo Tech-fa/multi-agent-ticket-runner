@@ -1,4 +1,4 @@
-"""API tokens (the Profile page) and the device login of `tr login`."""
+"""API tokens (the Profile page) and the device login of `trun login`."""
 
 from __future__ import annotations
 
@@ -108,7 +108,7 @@ async def device_approve(request: Request, db: sqlite3.Connection = Db, user: di
     body, _ = await read_body(request)
     approved = approve(db, text(body, "user_code"), int(user["id"]))
     return ok({"machine": approved["machine"],
-               "notice": "Approved " + approved["machine"] + ". tr finishes signing in on that machine."})
+               "notice": "Approved " + approved["machine"] + ". trun finishes signing in on that machine."})
 
 
 @device_router.post("/token")

@@ -1,0 +1,10 @@
+{"type":"system","subtype":"init","apiKeySource":"login","cwd":"/home/dev/.trun/work/S-1-a1b2c3/repo","session_id":"67850211-6ff0-4ab2-9036-58d15f940823","model":"Composer 2.5 Fast","permissionMode":"default"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Reply with the single word ok. Do not use any tools."}]},"session_id":"67850211-6ff0-4ab2-9036-58d15f940823"}
+{"type":"thinking","subtype":"delta","text":"The","session_id":"67850211-6ff0-4ab2-9036-58d15f940823","timestamp_ms":1797459387962}
+{"type":"thinking","subtype":"delta","text":" user","session_id":"67850211-6ff0-4ab2-9036-58d15f940823","timestamp_ms":1797459388013}
+{"type":"thinking","subtype":"delta","text":" is","session_id":"67850211-6ff0-4ab2-9036-58d15f940823","timestamp_ms":1797459388091}
+{"type":"thinking","subtype":"delta","text":" asking","session_id":"67850211-6ff0-4ab2-9036-58d15f940823","timestamp_ms":1797459388185}
+{"type":"thinking","subtype":"delta","text":" me to reply with the single word \"ok\" and explicitly says not to use any tools.","session_id":"67850211-6ff0-4ab2-9036-58d15f940823","timestamp_ms":1797459388317}
+{"type":"thinking","subtype":"completed","session_id":"67850211-6ff0-4ab2-9036-58d15f940823","timestamp_ms":1797459388317}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]},"session_id":"67850211-6ff0-4ab2-9036-58d15f940823"}
+{"type":"result","subtype":"success","duration_ms":1341,"duration_api_ms":1341,"is_error":false,"result":"ok","session_id":"67850211-6ff0-4ab2-9036-58d15f940823","request_id":"32f0361d-f875-41d4-a48c-e918ef78ddd7","usage":{"inputTokens":7647,"outputTokens":39,"cacheReadTokens":4608,"cacheWriteTokens":0,"reasoningTokens":35}}

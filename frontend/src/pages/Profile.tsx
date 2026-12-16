@@ -1,4 +1,4 @@
-// Profile: who you are, and your API tokens for the tr CLI (create one, shown once; revoke).
+// Profile: who you are, and your API tokens for the trun CLI (create one, shown once; revoke).
 
 import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -27,9 +27,10 @@ export function ProfilePage() {
             <p className="hint">{user.role === 'admin' ? 'Admin: you see and change every project.' : 'Signed in with GitHub. The server only knows who you are; it has no access to your repositories.'}</p>
           </section>
         )}
+        <ConnectAgent />
         <section className="panel">
           <h2>API tokens</h2>
-          <p className="hint">The <code>tr</code> CLI uses a token to act as you. <code>tr login</code> makes one for its machine; you can also make one here. Revoke a token you no longer use.</p>
+          <p className="hint">The <code>trun</code> CLI uses a token to act as you. <code>trun login</code> makes one for its machine; you can also make one here. Revoke a token you no longer use.</p>
           {tokens.isError && <p className="error" role="alert">{messageOf(tokens.error)}</p>}
           {tokens.data && tokens.data.tokens.length === 0 && <p className="hint">No tokens yet.</p>}
           {tokens.data && tokens.data.tokens.length > 0 && (
@@ -41,6 +42,30 @@ export function ProfilePage() {
         </section>
       </main>
     </Shell>
+  )
+}
+
+/** How to point your own coding agent (Claude Code, Cursor, Codex) at this server with the trun CLI. */
+function ConnectAgent() {
+  const server = window.location.origin
+  const steps = [
+    ['pip install ./cli', 'from a checkout of ticket-runner: installs the trun command'],
+    ['trun login ' + server, 'opens this site to approve the machine; the API token stays in your keychain'],
+    ['trun github', 'checks that gh is signed in; your GitHub token never leaves this machine'],
+    ['trun agent claude', 'or cursor, or codex: the agent trun runs for you'],
+    ['trun work', 'takes tickets, reviews and merges one after another until you press Ctrl-C'],
+  ]
+  return (
+    <section className="panel">
+      <h2>Connect your agent</h2>
+      <p className="hint">Your agent runs on your machine, with your own logins. <code>trun</code> takes a job, makes a fresh clone, starts the agent, streams its chat here and cleans up.</p>
+      <ol className="rows">
+        {steps.map(([command, why]) => (
+          <li key={command}><span className="grow"><code>{command}</code><br /><span className="hint">{why}</span></span></li>
+        ))}
+      </ol>
+      <p className="hint">To work in your own agent session instead: <code>trun next</code> prints the brief and the clone&apos;s path, and the agent finishes with <code>trun report …</code>. See <code>docs/agents.md</code>.</p>
+    </section>
   )
 }
 

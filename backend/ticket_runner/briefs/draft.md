@@ -13,6 +13,6 @@ ${context}
 
 Write the JSON object to a file and report it:
 
-    tr report draft --answer-file <file.json>
+    trun report draft --answer-file <file.json>
 
-If you cannot draft it, say why: `tr report need-help --note "<why>"`.
+If you cannot draft it, say why: `trun report need-help --note "<why>"`.

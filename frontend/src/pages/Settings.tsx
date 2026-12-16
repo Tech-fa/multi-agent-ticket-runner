@@ -255,7 +255,7 @@ function ExportPanel({ projectId }: { projectId: number }) {
   return (
     <section className="editor" id="export">
       <h2>Export to repo</h2>
-      <p className="hint">The skills, knowledge hub and style page held here, as files to add to the repository, plus a first ticket-runner.yml built from these settings. The server never writes to GitHub: commit them in a pull request (a later <code>tr export</code> does this).</p>
+      <p className="hint">The skills, knowledge hub and style page held here, as files to add to the repository, plus a first ticket-runner.yml built from these settings. The server never writes to GitHub: commit them in a pull request (a later <code>trun export</code> does this).</p>
       <p>
         <a className="button-link" href={`/api/projects/${projectId}/export?format=zip`} download>Download zip</a>{' '}
         <button type="button" className="secondary" disabled={busy} onClick={() => void preview()}>Preview files</button>

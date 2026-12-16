@@ -12,7 +12,7 @@ under `/api/` is JSON. OpenAPI: `/api/docs`.
   0600). A session expires 14 days after login.
 - **CSRF:** call `GET /api/session` first. Every cookie POST/PUT/PATCH/DELETE must send the header
   `X-CSRF-Token: <csrf>`. The token changes on login and on logout. Use the `csrf` in the response.
-- **API tokens (the `tr` CLI):** `Authorization: Bearer tr_…` authenticates any `/api` route as the token's
+- **API tokens (the `trun` CLI):** `Authorization: Bearer tr_…` authenticates any `/api` route as the token's
   user. A bearer request needs no CSRF header, and it neither reads nor sets the session cookie. An unknown or
   revoked token gets 401, even when a cookie is also sent.
 - **Errors:** always `{"error": "message for the person"}`.
@@ -89,7 +89,7 @@ not set). The GitHub token is used once to read `/user` and is not kept.
 | POST | `/api/admin/requests/{id}/approve` | `{note?}` | `{id, notice}`. Admin |
 | POST | `/api/admin/requests/{id}/reject` | `{note?}` | `{id, notice}`. Admin. The note is shown to the person |
 
-## API tokens and device login (`tr login`)
+## API tokens and device login (`trun login`)
 
 `ApiToken` = `{id, machine, prefix, created_at, last_used_at, revoked_at}`. A token is `tr_` + 40 URL-safe
 characters. Only its SHA-256 and its first 8 characters (`prefix`) are stored. `last_used_at` is updated at
@@ -257,6 +257,8 @@ It returns:
  reviewer: Person+Run|null,   // in review: who is reviewing it
  author: Person|null,         // whose agent opened the pull request
  assignee: Person|null,       // an owner's assignment: that member's agent gets it first, nobody else's
+ approved_by: Person|null,    // in review: approved, waiting for a merge job
+ merging: bool,               // a merge job holds it
  ci_state: ""|"pending"|"passed"|"failed"|"none", review_rounds,
  usage_total: {input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, total_tokens, cost_usd, runs}|null,
  // board only:
@@ -281,7 +283,7 @@ dod, requirements, criteria: [{id, criterion, verification, threshold, covers}],
 | GET | `/api/projects/{id}/board?epic=` | | see above |
 | GET | `/api/projects/{id}/ticket-form?epic=&bug_of=KEY` | | `{input: TicketInput, details_open, options}`. `bug_of` pre-fills "Report a bug" |
 | POST | `/api/projects/{id}/tickets` | `TicketInput` (JSON), or multipart with field `data` = TicketInput JSON plus `files` | 201 `{key, notice}`. If the files fail, you get 400 `{error, key}` and the ticket stays |
-| GET | `/api/tickets/{key}` | | `{ticket: Card, editable, role, can_edit, can_propose, input: TicketInput\|null, details_open, needed_by: [{id, title}], options\|null}`. `input` is null while the ticket is in progress |
+| GET | `/api/tickets/{key}` | | `{ticket: Card, editable, role, can_edit, can_propose, input: TicketInput\|null, details_open, needed_by: [{id, title}], options\|null}`. `input` is null while the ticket is in progress. `input` is the ticket's form JSON: `trun propose edit` merges a partial change over it and sends it back with `PUT` |
 | PUT | `/api/tickets/{key}` | `TicketInput` (JSON or multipart like create) | `{key, notice}` |
 | DELETE | `/api/tickets/{key}?confirm=yes` | | `{notice, affected: [keys that lost the dependency]}` |
 | POST | `/api/tickets/{key}/move` | `{direction: "up"\|"down"\|"place", position?: 1-based}` | `{key}` |
@@ -298,8 +300,8 @@ Kinds: `proposal_created|proposal_approved|proposal_rejected|proposal_withdrawn`
 made by an owner directly or by an approved proposal (`detail.proposal` then names it): `ticket_created`,
 `ticket_edited`, `ticket_deleted`, `ticket_requeued`, `ticket_assigned`, `requirement_added|edited|deleted`, `import`,
 `draft_queued`. The jobs API adds `job_claimed`, `job_released`, `job_expired`, `job_done`, `job_need_help`,
-`job_draft`, `review_approved|changes_requested|merged`, and the CI gate's own (no user): `ci_passed`, `ci_failed`,
-`ci_none`, `merged`, `pr_closed`, `changes_requested`, `not_mergeable`.
+`job_draft`, `job_merged`, `merge_failed`, `review_approved|changes_requested|merged`, and the CI gate's own (no user): `ci_passed`, `ci_failed`,
+`ci_none`, `merged`, `pr_closed`, `changes_requested`, `not_mergeable`, `approval_void`.
 Events with no ticket (requirements, imports, drafts) have `ticket_key: ""`.
 
 `options` = `{epics: [{id, name, description}], dependency_groups: [{group, label, tickets: [{key, summary,
@@ -406,27 +408,36 @@ project the agent was working on). For `DELETE`, pass them as query parameters.
 
 ## Jobs (agents on people's machines)
 
-For projects with a `github_repo`, the server never starts an agent. Members' `tr` take jobs here; the full
+For projects with a `github_repo`, the server never starts an agent. Members' `trun` take jobs here; the full
 protocol, with examples, is in `docs/agents-protocol.md`. Projects without a `github_repo` keep the server-run
 agent (the worker's `run_once`) exactly as before.
 
 A project hands out jobs only when it has a `github_repo`, the App installed, no `config_error`, and `runner` is
 `on`. The ticket statuses stay the same five; in review, `ci_state` says `pending` (awaiting CI) or `passed`
-(ready for review), and `reviewer` is set while someone reviews it.
+(ready for review), `reviewer` is set while someone reviews it, and `approved_by` is set once a reviewer approved
+it but did not merge it (a **merge job** then merges it; `merging` while one runs).
+
+Job kinds: `implement`, `review`, `draft` and `merge`. A merge job is offered **first**, before everything else (it
+needs no agent): to any approved member, for an approved ticket whose CI passed, whose pull request is open and
+mergeable, whose head is still the approved commit, and that no other merge job holds. `trun` runs
+`gh pr merge <pr_url> --<merge_method> --match-head-commit <head_sha>` itself and reports `merge`. A new commit after
+the approval voids it: the ticket is ready for review again once its CI passes.
 
 `Usage` = `{input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd?, model?, source:
 "measured"|"self_reported"}`: the run's running totals so far (not deltas). Every body below may carry `usage`.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `/api/jobs/next` | `{machine, agent, kinds?: ["implement","review","draft"], project_id?}` | 200 `Job`, or 204 when there is nothing to do. 403 when the caller is not an approved member (the admin may name any project) |
+| POST | `/api/jobs/next` | `{machine, agent, kinds?: ["implement","review","draft","merge"], project_id?}` | 200 `Job`, or 204 when there is nothing to do. 403 when the caller is not an approved member (the admin may name any project) |
 | POST | `/api/jobs/{run_id}/heartbeat` | `{usage?}` | `{run_id, lease_expires_at}`. Extends the lease by `JOB_LEASE_SECONDS` (1800) |
-| POST | `/api/jobs/{run_id}/log` | `{lines: [string]}` | `{run_id, bytes}`. Appended to the ticket's agent log (the chat view). At most 256 KB a call |
+| POST | `/api/jobs/{run_id}/log` | `{lines: [string]}` | `{run_id, bytes}`. Appended to the ticket's agent log (the chat view). At most 256 KB a call. Also within 10 minutes after the run ended (the agent's last words come after its report) |
+| POST | `/api/jobs/{run_id}/usage` | `{usage}` | `{run_id, usage}`. The run's final totals, open or ended within the hour: `trun` sends them when the agent exits, after its report. Each count only grows |
 | POST | `/api/jobs/{run_id}/release` | `{reason, usage?}` | `{run_id, notice}`. Implement: back to to-do, branch and pull request kept. Review: the reviewer is cleared. Draft: queued again |
 | POST | `/api/jobs/{run_id}/report` | `{kind: "done", pr_urls: [url], test_cmd, test_output?}` | `{run_id, key, status: "in_review", ci_state, notice}`. 400 with every problem; the ticket stays in progress |
 | POST | `/api/jobs/{run_id}/report` | `{kind: "need_help", note}` | `{run_id, notice}`. The ticket is blocked with the note (a draft fails) |
-| POST | `/api/jobs/{run_id}/report` | `{kind: "review", outcome: "approved"\|"changes_requested"\|"commented_approve", merged?, note?}` | `{run_id, key, status, notice}`. Verified on GitHub first: 400 when it does not match |
+| POST | `/api/jobs/{run_id}/report` | `{kind: "review", outcome: "approved"\|"changes_requested"\|"commented_approve", merged?, note?}` | `{run_id, key, status, notice}`. Verified on GitHub first: 400 when it does not match. Approved but not merged: the ticket stays in review, approved at the pull request's head commit, and is not reviewed again; a merge job merges it |
 | POST | `/api/jobs/{run_id}/report` | `{kind: "draft", answer: object\|string}` | `{run_id, draft_id, status: "ready"\|"failed", error, notice}` |
+| POST | `/api/jobs/{run_id}/report` | `{kind: "merge", merged: bool, error?}` | `{run_id, key, status, notice}`. `merged: true` is checked on GitHub (every pull request of the ticket merged): done, else 400. `merged: false` releases the merge for the next member, with the error kept; after 3 failures in a row the ticket is blocked (`need_help`) with the error |
 | GET | `/api/jobs/mine` | | `{runs: [{run_id, kind, project_id, ticket_key, draft_id, machine, agent, started_at, last_heartbeat, lease_expires_at, ended_at, outcome, usage}]}`: the caller's open runs |
 
 A run belongs to whoever took it: anyone else gets 404. A run that ended (reported, released, expired, or its
@@ -435,13 +446,14 @@ ticket moved on) gets 409.
 `Job`:
 
 ```
-{run_id, kind: "implement"|"review"|"draft", project: {id, name, github_repo, base_branch},
+{run_id, kind: "implement"|"review"|"draft"|"merge", project: {id, name, github_repo, base_branch},
  lease_expires_at, lease_seconds, config: <the normalised ticket-runner.yml>,
  ticket?: {key, summary, description, status, branch, pr_urls, depends_on, acceptance_criteria, requirements,
-           review_rounds, files: [{id, filename, url}]},
+           review_rounds, max_minutes: int|null, files: [{id, filename, url}]},
  draft?: {id, requirement_ids, note},
  review_mode?: "approve"|"comment",    // review jobs: "comment" in a single-member project
- merge_method?: "merge"|"squash"|"rebase",
+ merge_method?: "merge"|"squash"|"rebase",   // review and merge jobs
+ pr_url?, head_sha?, pull_requests?: [{pr_url, head_sha}],   // merge jobs: what to merge, at which commit
  brief: "<markdown for the agent: the ticket, the skills, the rules, the commands>"}
 ```
 
@@ -456,13 +468,16 @@ proof; CI is)".
 - merged: done; closed without merge: need_help;
 - a changes-requested review or a comment after the review started, by someone other than the author or the
   active reviewer: back to to-do, ahead of the queue, with the comments;
-- conflicts (`mergeable` false): back to to-do with a "rebase on the base branch" note;
+- a new commit after an approval: the approval is void (and a running merge job ends); ready for review again
+  when the new commit's CI passes;
+- conflicts (`mergeable` false): back to to-do with a "rebase on the base branch" note (any approval is dropped);
 - any failed check (only `required_checks` when listed): back to to-do with the failed checks and their links;
 - every check passed: `ci_state` passed (ready for review);
 - no checks for `CI_NONE_MINUTES` (30): need_help "This repository has no CI checks on the pull request.".
 
 The worker also expires leases every tick: an implementation goes back to to-do with a "continue" note (after
-`AGENT_QUIET_RETRIES` returns it is blocked), a review frees the ticket, a draft is queued again.
+`AGENT_QUIET_RETRIES` returns it is blocked), a review frees the ticket, a merge is free for the next member, a
+draft is queued again.
 
 ## Map (map.php)
 

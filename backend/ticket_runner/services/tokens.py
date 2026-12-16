@@ -1,4 +1,4 @@
-"""API tokens for the `tr` CLI, and the device login that issues them.
+"""API tokens for the `trun` CLI, and the device login that issues them.
 
 A token is `tr_` + 40 URL-safe characters. Only its SHA-256 and its first 8 characters are stored, so the
 value is shown once, when it is made. A request with `Authorization: Bearer tr_…` acts as the token's user.
@@ -153,7 +153,7 @@ def device_start(db: sqlite3.Connection, machine: str, now: float | None = None)
 def _open_device(db: sqlite3.Connection, user_code: str, now: float) -> dict:
     row = fetch_one(db, "SELECT * FROM device_codes WHERE user_code = :c", {"c": normalize_user_code(user_code)})
     if row is None or _parse_iso(str(row["expires_at"])) <= now or int(row["token_issued"]) != 0:
-        raise ValueError("That code is wrong or has expired. Run tr login again.")
+        raise ValueError("That code is wrong or has expired. Run trun login again.")
     return row
 
 

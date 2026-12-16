@@ -1,0 +1,4 @@
+{"id": "0", "msg": {"type": "agent_message", "message": "Looking at the cart."}}
+{"id": "0", "msg": {"type": "exec_command_begin", "call_id": "c1", "command": ["bash", "-lc", "npm test"], "cwd": "/home/dev/.trun/work/S-1-a1b2c3/repo"}}
+{"id": "0", "msg": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 5000, "cached_input_tokens": 3000, "output_tokens": 200, "reasoning_output_tokens": 50, "total_tokens": 5200}}}}
+{"id": "0", "msg": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 9000, "cached_input_tokens": 6000, "output_tokens": 400, "reasoning_output_tokens": 80, "total_tokens": 9400}}}}

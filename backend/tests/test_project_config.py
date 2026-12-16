@@ -24,7 +24,7 @@ from ticket_runner.services.project_config import (
 
 FULL = """version: 1
 base_branch: main
-requires:                 # tr checks; it never installs anything
+requires:                 # trun checks; it never installs anything
   - git
   - node >= 20
   - docker

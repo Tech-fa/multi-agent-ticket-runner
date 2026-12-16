@@ -4,7 +4,7 @@ The templates are ticket_runner/briefs/*.md (string.Template, `${name}`). A brie
 (the same ones the server-run agent's prompt has, from agent.ticket_prompt_blocks), the project's skills from
 ticket-runner.yml, and the standing rules (rules.md, the remote version of docs/skill.md).
 
-A brief never holds a server path or a token. `<clone>` stands for the agent's own clone; `tr` may replace it.
+A brief never holds a server path or a token. `<clone>` stands for the agent's own clone; `trun` may replace it.
 """
 
 from __future__ import annotations
@@ -149,9 +149,9 @@ def review_brief(db: sqlite3.Connection, project: dict, ticket: dict, config: di
             f"     or, with changes: `gh pr review {number} --comment --body \"Changes requested: <the list>\"`."
         )
         report_commands = (
-            "   - approved and merged: `tr report review --commented-approve --merged`\n"
-            "   - approved, not merged (CI or conflicts): `tr report review --commented-approve`\n"
-            "   - changes needed: `tr report review --changes-requested`"
+            "   - approved and merged: `trun report review --commented-approve --merged`\n"
+            "   - approved, not merged yet (CI still running, or the branch is behind): `trun report review --commented-approve`\n"
+            "   - changes needed: `trun report review --changes-requested`"
         )
     else:
         review_commands = (
@@ -159,9 +159,9 @@ def review_brief(db: sqlite3.Connection, project: dict, ticket: dict, config: di
             f"   - or request changes: `gh pr review {number} --request-changes --body \"<the specific changes>\"`"
         )
         report_commands = (
-            "   - approved and merged: `tr report review --approved --merged`\n"
-            "   - approved, not merged (CI or conflicts): `tr report review --approved`\n"
-            "   - changes requested: `tr report review --changes-requested`"
+            "   - approved and merged: `trun report review --approved --merged`\n"
+            "   - approved, not merged yet (CI still running, or the branch is behind): `trun report review --approved`\n"
+            "   - changes requested: `trun report review --changes-requested`"
         )
     return _render("review", {
         "key": key, "summary": to_str(ticket.get("summary")), "project": to_str(project.get("name")),
