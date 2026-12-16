@@ -1,0 +1,183 @@
+"""Briefs: what an agent on someone's machine is told for a job (implement, review, draft).
+
+The templates are ticket_runner/briefs/*.md (string.Template, `${name}`). A brief holds the ticket's own blocks
+(the same ones the server-run agent's prompt has, from agent.ticket_prompt_blocks), the project's skills from
+ticket-runner.yml, and the standing rules (rules.md, the remote version of docs/skill.md).
+
+A brief never holds a server path or a token. `<clone>` stands for the agent's own clone; `tr` may replace it.
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from string import Template
+from typing import Any
+
+from ..php import to_int, to_str, trim
+
+BRIEFS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "briefs")
+
+
+def template(name: str) -> Template:
+    with open(os.path.join(BRIEFS_DIR, name + ".md"), encoding="utf-8") as fh:
+        return Template(fh.read())
+
+
+def _render(name: str, values: dict[str, Any]) -> str:
+    return template(name).safe_substitute({k: to_str(v) for k, v in values.items()})
+
+
+def skills_block(config: dict) -> str:
+    """The skills ticket-runner.yml lists, paths in the clone."""
+    skills = config.get("skills") if isinstance(config.get("skills"), dict) else {}
+    always = [str(p) for p in skills.get("always") or []]
+    relevant = [str(p) for p in skills.get("when_relevant") or []]
+    lines = []
+    if always:
+        lines.append("Always read (paths in the clone; a path ending in / is every .md file under it):")
+        lines += ["- always: `" + p + "`" for p in always]
+    if relevant:
+        lines.append("Read when the work touches what it covers:")
+        lines += ["- when_relevant: `" + p + "`" for p in relevant]
+    return "\n".join(lines) if lines else "None listed. Read `AGENTS.md` if the clone has one."
+
+
+def _test_cmd(config: dict) -> str:
+    return trim(to_str(config.get("test") or ""))
+
+
+def _pr_config(config: dict) -> dict:
+    return config.get("pull_request") if isinstance(config.get("pull_request"), dict) else {}
+
+
+def _ticket_for_blocks(db: sqlite3.Connection, ticket: dict) -> dict:
+    """The ticket with what ticket_prompt_blocks reads: work item, bug reference, attachments as API URLs."""
+    from .runner import bug_reference
+    from .tickets import list_ticket_attachments
+    from .workitems import list_epics, ticket_spec, work_item_meta
+
+    out = dict(ticket)
+    key = to_str(ticket.get("ticket_key"))
+    out["attachments"] = [{"filename": str(f["filename"]), "url": "/api/files/" + str(int(f["id"]))}
+                          for f in list_ticket_attachments(db, key)]
+    spec = ticket_spec(ticket)
+    project_id = to_int(ticket.get("project_id") or 0)
+    if spec is not None:
+        out["work_item"] = {"spec": spec, "epic": list_epics(db, project_id).get(to_str(ticket.get("epic") or "")),
+                            "meta": work_item_meta(db, project_id)}
+    if trim(to_str(ticket.get("bug_of") or "")) != "":
+        ref = bug_reference(db, to_str(ticket["bug_of"]), None)
+        if isinstance(ref, dict):
+            ref.update({"log_path": "", "log_bytes": 0, "commits": []})  # no server paths
+        out["bug_ref"] = ref
+    return out
+
+
+def _blocks(db: sqlite3.Connection, ticket: dict, review: bool = False) -> tuple[str, str]:
+    from .agent import ticket_prompt_blocks
+
+    source = _ticket_for_blocks(db, ticket)
+    if review:
+        source["pr_urls"] = ""  # the reviewer's brief names the pull request itself
+    b = ticket_prompt_blocks(source, remote=True)
+    parts = [b["dependencies"], b["bug"], b["work_item"], b["attachments"]]
+    if not review:
+        parts += [b["previous"], b["chat"], b["review"]]
+    elif b["review"]:
+        parts.append(b["review"].replace(REVIEW_HEADER, "Earlier review comments. Check that the pull request addresses each one.", 1))
+    return b["description"] or "(no description)", "".join(p for p in parts if p)
+
+
+REVIEW_HEADER = ("Review comments on the open pull request. Address every one. They are saved on this ticket, and they are"
+                 " why it is back in to-do. Keep the same branch and update the same pull request.")
+
+
+def rules_block(key: str, base: str, config: dict, ticket: dict | None = None) -> str:
+    from .workitems import ticket_acceptance_ids, ticket_requirement_ids
+
+    test = _test_cmd(config)
+    sections = ["  - `## Testing`: the exact test command."]
+    if ticket is not None and ticket_acceptance_ids(ticket):
+        sections.append("  - `## Acceptance criteria`: one line per criterion (" + ", ".join(ticket_acceptance_ids(ticket))
+                        + "), how it was verified and the result.")
+    if ticket is not None and ticket_requirement_ids(ticket):
+        sections.append("  - `## Requirements`: one line per requirement (" + ", ".join(ticket_requirement_ids(ticket))
+                        + "), how it is met.")
+    for name in _pr_config(config).get("required_sections") or []:
+        if str(name).lower() not in ("testing", "acceptance criteria", "requirements"):
+            sections.append("  - `## " + str(name) + "` (ticket-runner.yml requires it).")
+    skill = trim(to_str(_pr_config(config).get("skill_must_change") or ""))
+    skill_rule = ("" if skill == "" else
+                  "- Update `" + skill + "` in this pull request: what the ticket added or changed (structure, commands, "
+                  "decisions, gotchas) and a changelog line `" + key + ": what changed`. Done is refused without it.\n")
+    build = [str(c) for c in config.get("build") or []]
+    if build:
+        skill_rule += "- The project must build. Run " + "; ".join("`" + c + "`" for c in build) + " and fix every error before you push.\n"
+    test_rule = ("- Run the project's tests: `" + test + "` (the `test` of ticket-runner.yml). Put it under `## Testing` and pass it as `--test-cmd`."
+                 if test else
+                 "- ticket-runner.yml names no test command. Use the project's real test suite (not `true` or `echo`), "
+                 "the smallest one that covers this ticket.")
+    return _render("rules", {"key": key, "base": base, "sections": "\n".join(sections), "skill_rule": skill_rule,
+                             "test_rule": test_rule})
+
+
+def implement_brief(db: sqlite3.Connection, project: dict, ticket: dict, config: dict) -> str:
+    key = to_str(ticket.get("ticket_key"))
+    base = to_str(project.get("base_branch") or "main")
+    description, blocks = _blocks(db, ticket)
+    return _render("implement", {
+        "key": key, "summary": to_str(ticket.get("summary")), "project": to_str(project.get("name")),
+        "repo": to_str(project.get("github_repo")), "base": base, "description": description, "blocks": blocks,
+        "skills": skills_block(config), "rules": rules_block(key, base, config, ticket),
+        "test_cmd": _test_cmd(config) or "<the test command>",
+    })
+
+
+def review_brief(db: sqlite3.Connection, project: dict, ticket: dict, config: dict, solo: bool) -> str:
+    from .review import ticket_pr_list
+
+    key = to_str(ticket.get("ticket_key"))
+    urls = ticket_pr_list(to_str(ticket.get("pr_urls") or ""))
+    number = urls[0].rstrip("/").rsplit("/", 1)[-1] if urls else "<number>"
+    description, blocks = _blocks(db, ticket, review=True)
+    merge_method = to_str((config.get("review") or {}).get("merge_method") or "merge")
+    if solo:
+        review_commands = (
+            "   - This project has one member, so you review your own account's pull request. GitHub does not let you approve it:\n"
+            f"     post a comment review instead: `gh pr review {number} --comment --body \"Approved: <what you checked>\"`,\n"
+            f"     or, with changes: `gh pr review {number} --comment --body \"Changes requested: <the list>\"`."
+        )
+        report_commands = (
+            "   - approved and merged: `tr report review --commented-approve --merged`\n"
+            "   - approved, not merged (CI or conflicts): `tr report review --commented-approve`\n"
+            "   - changes needed: `tr report review --changes-requested`"
+        )
+    else:
+        review_commands = (
+            f"   - approve: `gh pr review {number} --approve --body \"<what you checked>\"`\n"
+            f"   - or request changes: `gh pr review {number} --request-changes --body \"<the specific changes>\"`"
+        )
+        report_commands = (
+            "   - approved and merged: `tr report review --approved --merged`\n"
+            "   - approved, not merged (CI or conflicts): `tr report review --approved`\n"
+            "   - changes requested: `tr report review --changes-requested`"
+        )
+    return _render("review", {
+        "key": key, "summary": to_str(ticket.get("summary")), "project": to_str(project.get("name")),
+        "repo": to_str(project.get("github_repo")), "pr_urls": " ".join(urls) or "(none)", "pr_number": number,
+        "description": description, "blocks": blocks, "skills": skills_block(config),
+        "test_cmd": _test_cmd(config) or "the project's test suite",
+        "merge_method": merge_method, "review_commands": review_commands, "report_commands": report_commands,
+    })
+
+
+def draft_brief(db: sqlite3.Connection, project: dict, draft: dict, config: dict) -> str:
+    from .drafts import draft_context_markdown
+
+    context = draft_context_markdown(db, project, draft, remote=True)
+    return _render("draft", {
+        "draft_id": to_int(draft.get("id")), "project": to_str(project.get("name")),
+        "repo": to_str(project.get("github_repo")), "base": to_str(project.get("base_branch") or "main"),
+        "skills": skills_block(config), "context": context.replace("# Draft tickets for requirements\n", "", 1),
+    })

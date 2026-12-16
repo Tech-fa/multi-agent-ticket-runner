@@ -37,6 +37,9 @@ from .watchdog import pid_matches, stop_process
 from .workitems import criterion_covers, item_requirement_ids, list_epics, ticket_spec, work_item_meta
 
 DRAFT_OPEN_STATUSES = ["queued", "running", "ready", "failed"]
+# The server-run draft agent only takes drafts of projects without a GitHub repository. A GitHub project's
+# drafts are jobs for its members' agents (services/jobs.py).
+LEGACY_DRAFTS = " AND project_id NOT IN (SELECT id FROM projects WHERE github_repo <> '')"
 
 
 def drafts_root() -> str:
@@ -87,7 +90,8 @@ def queue_draft(db: sqlite3.Connection, project_id: int, ids: Any, note: str) ->
     if project is None:
         raise ValueError("That project does not exist.")
     directory = to_str(project["directory"])
-    if trim(directory) == "" or not os.path.isdir(directory):
+    # A GitHub project's draft is a job for a teammate's agent, which reads its own clone.
+    if to_str(get(project, "github_repo", "")) == "" and (trim(directory) == "" or not os.path.isdir(directory)):
         raise ValueError("Set the project directory first. The agent reads the checkout to draft tickets.")
     catalogue = requirement_catalogue(db, project_id)
     clean: list[str] = []
@@ -139,13 +143,16 @@ def retry_draft(db: sqlite3.Connection, id: int, project_id: int) -> None:
     set_draft_status(db, id, "queued", {"pid": 0, "error": "", "result": "", "started_at": ""})
 
 
-def draft_context_markdown(db: sqlite3.Connection, project: dict, draft: dict) -> str:
-    """What the agent is told: the requirements, the project, its tickets and the answer format."""
+def draft_context_markdown(db: sqlite3.Connection, project: dict, draft: dict, remote: bool = False) -> str:
+    """What the agent is told: the requirements, the project, its tickets and the answer format.
+    remote=True (a draft job for an agent on another machine) names the GitHub repository instead of the
+    server's checkout, and leaves out the server's document paths."""
     project_id = to_int(project["id"])
     catalogue = requirement_catalogue(db, project_id)
     meta = work_item_meta(db, project_id)
     lines = ["# Draft tickets for requirements", ""]
-    lines.append("Project: " + to_str(project["name"]) + " (checkout " + to_str(project["directory"]) + ", base branch "
+    where = ("repository " + to_str(get(project, "github_repo", ""))) if remote else ("checkout " + to_str(project["directory"]))
+    lines.append("Project: " + to_str(project["name"]) + " (" + where + ", base branch "
                  + to_str(project["base_branch"]) + ").")
     lines.append("")
     lines.append("## Requirements to deliver")
@@ -186,7 +193,7 @@ def draft_context_markdown(db: sqlite3.Connection, project: dict, draft: dict) -
         value = trim(to_str(meta.get(key, "")))
         if value not in ("", "{}", "[]"):
             lines += ["", "## " + title, "", "```json", value, "```"]
-    docs = materialize_project_documents(db, project_id)
+    docs = [] if remote else materialize_project_documents(db, project_id)
     if docs:
         lines += ["", "## Project documents (read the knowledge documents before drafting)", ""]
         for doc in docs:
@@ -544,9 +551,18 @@ def finish_draft(db: sqlite3.Connection, draft: dict) -> str:
     id = to_int(draft["id"])
     dir = draft_dir(id)
     output = _read(dir + "/output.json") if os.path.isfile(dir + "/output.json") else ""
+    stderr = ""
+    if trim(output) == "":
+        stderr = trim(_read(dir + "/error.log")) if os.path.isfile(dir + "/error.log") else ""
+    return finish_draft_output(db, draft, output, stderr)
+
+
+def finish_draft_output(db: sqlite3.Connection, draft: dict, output: str, stderr: str = "") -> str:
+    """Check an agent's answer (its output text) and store the draft as ready or failed. The draft job's
+    report uses this too."""
+    id = to_int(draft["id"])
     try:
         if trim(output) == "":
-            stderr = trim(_read(dir + "/error.log")) if os.path.isfile(dir + "/error.log") else ""
             raise RuntimeError("The agent ended without an answer." + ("" if stderr == "" else " " + stderr[-800:]))
         answer = extract_draft_json(output)
         plan = plan_draft(db, to_int(draft["project_id"]), answer, draft_requirement_ids(draft))
@@ -570,7 +586,7 @@ def stop_running_drafts(db: sqlite3.Connection) -> int:
     """Stop every running draft agent. The draft goes back to the queue, so it runs again later."""
     bin = _agent_bin_name()
     stopped = 0
-    for draft in fetch_all(db, "SELECT * FROM drafts WHERE status = 'running'"):
+    for draft in fetch_all(db, "SELECT * FROM drafts WHERE status = 'running'" + LEGACY_DRAFTS):
         pid = to_int(draft["pid"])
         if pid_matches(pid, bin):
             stop_process(pid)
@@ -597,7 +613,7 @@ def draft_once(db: sqlite3.Connection, project_ids: list[int] | None = None) -> 
     Returns a status line, or '' when there is nothing to do."""
     # A draft already running is finished even if its project was stopped afterwards.
     # A new draft is started only for a running project when project_ids is set.
-    running = fetch_one(db, "SELECT * FROM drafts WHERE status = 'running' ORDER BY id LIMIT 1")
+    running = fetch_one(db, "SELECT * FROM drafts WHERE status = 'running'" + LEGACY_DRAFTS + " ORDER BY id LIMIT 1")
     if running:
         pid = to_int(running["pid"])
         if pid_matches(pid, _agent_bin_name()):
@@ -614,7 +630,7 @@ def draft_once(db: sqlite3.Connection, project_ids: list[int] | None = None) -> 
         return finish_draft(db, running)
     if project_ids is not None and len(project_ids) == 0:
         return ""
-    sql = "SELECT * FROM drafts WHERE status = 'queued'"
+    sql = "SELECT * FROM drafts WHERE status = 'queued'" + LEGACY_DRAFTS
     params: dict[str, int] = {}
     if project_ids is not None:
         holders, params = sql_int_in("project", project_ids)

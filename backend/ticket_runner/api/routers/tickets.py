@@ -230,6 +230,7 @@ def _log(db: sqlite3.Connection, request: Request, project_id: int, key: str, ki
 @router.get("/projects/{project_id}/board")
 def board(project_id: int, request: Request, epic: str = "", db: sqlite3.Connection = Db):
     from ...services.forge import forge_checkout_problem
+    from ...services.jobs import board_fields
     from ...services.projects import project_by_id
     from ...services.tickets import attachments_by_ticket, list_tickets, order_column, ticket_columns
     from ...services.workitems import list_epics
@@ -258,6 +259,7 @@ def board(project_id: int, request: Request, epic: str = "", db: sqlite3.Connect
         columns.setdefault(str(t["status"]), []).append(t)
     files = attachments_by_ticket(db)
     req_text = requirement_text(db, project_id)
+    job_fields = board_fields(db, all_tickets)
     out_columns = []
     for status, label in ticket_columns().items():
         cards = order_column(columns.get(status, []), status)
@@ -265,6 +267,7 @@ def board(project_id: int, request: Request, epic: str = "", db: sqlite3.Connect
         for i, t in enumerate(cards):
             card = ticket_out(t, status_by_key=status_by_key, files=files.get(str(t["ticket_key"]), []), epics=epics,
                               req_text=req_text)
+            card.update(job_fields.get(str(t["ticket_key"]), {}))
             boosted = php.to_int(t.get("claim_boost") or 0) > 0
             prev = cards[i - 1] if i > 0 else None
             nxt = cards[i + 1] if i + 1 < len(cards) else None
@@ -365,8 +368,11 @@ def ticket_get(key: str, request: Request, db: sqlite3.Connection = Db):
 
     ticket, role = _ticket_for(db, request, key)
     project_id = php.to_int(ticket.get("project_id") or 0)
+    from ...services.jobs import board_fields
+
     card = ticket_out(ticket, status_by_key=ticket_status_map(db), files=list_ticket_attachments(db, key),
                       epics=list_epics(db, project_id), req_text=requirement_text(db, project_id))
+    card.update(board_fields(db, [ticket]).get(key, {}))
     editable = ticket["status"] != "in_progress"
     input = ticket_input_from_row(ticket) if editable else None
     spec = ticket_spec(ticket)

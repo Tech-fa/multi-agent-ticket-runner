@@ -1,0 +1,18 @@
+# Requirement draft ${draft_id} for ${project}
+
+You are drafting tickets for **${project}** (GitHub `${repo}`). You are in a fresh clone at `<clone>` of `${base}`.
+Read it, and the project skills, so the tickets fit how the project is built. Change nothing and push nothing.
+
+## Project skills
+
+${skills}
+
+${context}
+
+## Finish
+
+Write the JSON object to a file and report it:
+
+    tr report draft --answer-file <file.json>
+
+If you cannot draft it, say why: `tr report need-help --note "<why>"`.

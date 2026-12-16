@@ -27,6 +27,23 @@ EVENT_LABELS = {
     "requirement_deleted": "Deleted a requirement",
     "import": "Imported a work items file",
     "draft_queued": "Queued a requirement draft",
+    "ticket_assigned": "Assigned the ticket",
+    "job_claimed": "Took the job",
+    "job_released": "Gave the job back",
+    "job_expired": "The job lease expired",
+    "job_done": "Opened the pull request for review",
+    "job_need_help": "Asked for help",
+    "job_draft": "Answered the requirement draft",
+    "review_approved": "Approved the pull request",
+    "review_changes_requested": "Requested changes",
+    "review_merged": "Approved and merged the pull request",
+    "ci_passed": "CI passed",
+    "ci_failed": "CI failed",
+    "ci_none": "No CI checks on the pull request",
+    "merged": "The pull request was merged",
+    "pr_closed": "The pull request was closed",
+    "changes_requested": "Changes were requested on GitHub",
+    "not_mergeable": "The pull request has conflicts",
 }
 
 

@@ -209,6 +209,61 @@ def migrate(db: sqlite3.Connection) -> None:
     _migrate_users(db)
     _migrate_github(db)
     _migrate_proposals(db)
+    _migrate_jobs(db)
+
+
+def _migrate_jobs(db: sqlite3.Connection) -> None:
+    """Phase 2 step 4: agents on people's machines take jobs (implement, review, draft) through the API.
+
+    The five ticket statuses stay. The sub-states are columns: in_progress with a claim is implementing;
+    in_review with ci_state 'pending' awaits CI, with 'passed' and no reviewer is ready for review, and with a
+    reviewer lease is being reviewed."""
+    add_missing_columns(db, "tickets", {
+        "assignee_id": "INTEGER",
+        "author_user_id": "INTEGER",
+        "claim_user_id": "INTEGER",
+        "claim_machine": "TEXT NOT NULL DEFAULT ''",
+        "claim_agent": "TEXT NOT NULL DEFAULT ''",
+        "claim_run_id": "TEXT NOT NULL DEFAULT ''",
+        "lease_expires_at": "TEXT NOT NULL DEFAULT ''",
+        "reviewer_user_id": "INTEGER",
+        "review_run_id": "TEXT NOT NULL DEFAULT ''",
+        "review_lease_expires_at": "TEXT NOT NULL DEFAULT ''",
+        # '' (no pull request yet) | pending | passed | failed | none
+        "ci_state": "TEXT NOT NULL DEFAULT ''",
+        "ci_since": "TEXT NOT NULL DEFAULT ''",
+        "head_sha": "TEXT NOT NULL DEFAULT ''",
+        "review_rounds": "INTEGER NOT NULL DEFAULT 0",
+    })
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS job_runs (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            project_id INTEGER NOT NULL,
+            ticket_key TEXT NOT NULL DEFAULT '',
+            draft_id INTEGER,
+            user_id INTEGER NOT NULL,
+            machine TEXT NOT NULL DEFAULT '',
+            agent TEXT NOT NULL DEFAULT '',
+            model TEXT NOT NULL DEFAULT '',
+            started_at TEXT NOT NULL,
+            ended_at TEXT NOT NULL DEFAULT '',
+            last_heartbeat TEXT NOT NULL DEFAULT '',
+            lease_expires_at TEXT NOT NULL DEFAULT '',
+            outcome TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            input_tokens INTEGER NOT NULL DEFAULT 0,
+            output_tokens INTEGER NOT NULL DEFAULT 0,
+            cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+            cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+            cost_usd REAL,
+            usage_source TEXT NOT NULL DEFAULT 'unavailable'
+        )"""
+    )
+    db.execute("CREATE INDEX IF NOT EXISTS job_runs_open ON job_runs (ended_at, lease_expires_at)")
+    db.execute("CREATE INDEX IF NOT EXISTS job_runs_user ON job_runs (user_id, ended_at)")
+    db.execute("CREATE INDEX IF NOT EXISTS job_runs_ticket ON job_runs (ticket_key)")
+    add_missing_columns(db, "pr_state", {"comments": "TEXT NOT NULL DEFAULT '[]'"})
 
 
 def _migrate_proposals(db: sqlite3.Connection) -> None:

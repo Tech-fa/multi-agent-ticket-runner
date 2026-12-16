@@ -170,6 +170,8 @@ def handle_event(db: sqlite3.Connection, event: str, payload: dict, client: GitH
         return _on_pull_request(db, event, payload)
     if event in ("check_run", "check_suite", "status"):
         return _on_checks(db, event, payload, client)
+    if event in ("issue_comment", "pull_request_review_comment"):
+        return _on_comment(db, event, payload)
     return "ignored"
 
 
@@ -247,6 +249,11 @@ def pr_state_row(db: sqlite3.Connection, repo: str, number: int) -> dict | None:
         return None
     row["reviews"] = _loads(row.get("reviews"))
     row["checks"] = _loads(row.get("checks"))
+    try:
+        comments = json.loads(str(row.get("comments") or "[]"))
+    except ValueError:
+        comments = []
+    row["comments"] = [c for c in comments if isinstance(c, dict)] if isinstance(comments, list) else []
     return row
 
 
@@ -286,12 +293,45 @@ def _add_review(by_user: dict, review: dict) -> None:
                       "commit_id": str(review.get("commit_id") or "")}
 
 
-def summarize_checks(runs: dict[str, str]) -> dict:
-    """{total, pending, success, failure, names_failed, runs: {name: pending|success|failure}}."""
+def summarize_checks(runs: dict[str, str], urls: dict[str, str] | None = None) -> dict:
+    """{total, pending, success, failure, names_failed, runs: {name: pending|success|failure}, urls: {name: url}}."""
     failed = sorted(n for n, s in runs.items() if s == "failure")
     return {"total": len(runs), "pending": sum(1 for s in runs.values() if s == "pending"),
             "success": sum(1 for s in runs.values() if s == "success"), "failure": len(failed),
-            "names_failed": failed, "runs": runs}
+            "names_failed": failed, "runs": runs,
+            "urls": {n: u for n, u in (urls or {}).items() if n in runs and isinstance(u, str) and u.startswith("https://")}}
+
+
+def comment_from_github(row: dict, kind: str) -> dict | None:
+    """One pull request comment or review in the shape review.py stores on a ticket
+    ({id, author, body, created_at, url, kind, state, bot}). None for something that is not one."""
+    from .review import review_author_is_bot
+
+    raw_id = row.get("id")
+    if raw_id is None:
+        return None
+    user = row.get("user") if isinstance(row.get("user"), dict) else {}
+    prefix = {"review": "review:", "inline": "inline:", "comment": "comment:"}[kind]
+    return {
+        "id": prefix + str(raw_id),
+        "author": str(user.get("login") or ""),
+        "body": str(row.get("body") or ""),
+        "created_at": str((row.get("submitted_at") if kind == "review" else row.get("created_at")) or ""),
+        "url": str(row.get("html_url") or ""),
+        "kind": kind,
+        "state": str(row.get("state") or "").upper() if kind == "review" else "",
+        "bot": review_author_is_bot({"login": user.get("login"), "type": user.get("type")}),
+    }
+
+
+def merge_comments(old: list[dict], new: list[dict]) -> list[dict]:
+    """Comments by id, the newest copy winning, in time order. At most 200 are kept."""
+    by_id: dict[str, dict] = {}
+    for c in list(old) + list(new):
+        if isinstance(c, dict) and c.get("id"):
+            by_id[str(c["id"])] = c
+    rows = sorted(by_id.values(), key=lambda c: (str(c.get("created_at") or ""), str(c["id"])))
+    return rows[-200:]
 
 
 def check_run_state(run: dict) -> str:
@@ -338,8 +378,11 @@ def _save_json(db: sqlite3.Connection, repo: str, number: int, field: str, value
 
 
 def on_pr_state_changed(db: sqlite3.Connection, row: dict) -> None:
-    """Called after every pr_state change. Step 4 (the jobs API and the CI gate) fills this in."""
-    return None
+    """Called after every pr_state change: the CI gate and the review rules for the tickets of that pull
+    request (services.jobs.on_pr_state_changed)."""
+    from .jobs import on_pr_state_changed as gate
+
+    gate(db, row)
 
 
 def _on_pull_request(db: sqlite3.Connection, event: str, payload: dict) -> str:
@@ -355,8 +398,40 @@ def _on_pull_request(db: sqlite3.Connection, event: str, payload: dict) -> str:
             review["state"] = "DISMISSED"
         _add_review(by_user, review)
         row = _save_json(db, repo, int(row["number"]), "reviews", summarize_reviews(by_user))
+        comment = comment_from_github(review, "review")
+        if comment is not None and str(payload.get("action") or "") != "dismissed":
+            row = _save_comments(db, repo, int(row["number"]), merge_comments(row.get("comments") or [], [comment]))
     on_pr_state_changed(db, row)
     return f"{event} #{row.get('number')}"
+
+
+def _save_comments(db: sqlite3.Connection, repo: str, number: int, comments: list[dict]) -> dict:
+    db.execute("UPDATE pr_state SET comments = :v, updated_at = :now WHERE repo = :r AND number = :n",
+               {"v": json.dumps(comments), "now": now_iso(), "r": repo, "n": int(number)})
+    return pr_state_row(db, repo, number) or {}
+
+
+def _on_comment(db: sqlite3.Connection, event: str, payload: dict) -> str:
+    """issue_comment (on a pull request) and pull_request_review_comment: the comment is kept on the pull
+    request's pr_state, for the review rules."""
+    repo = _repo_name(payload)
+    if repo == "" or not projects_for_repo(db, repo) or str(payload.get("action") or "") not in ("created", "edited"):
+        return "ignored"
+    if event == "issue_comment":
+        issue = payload.get("issue") if isinstance(payload.get("issue"), dict) else {}
+        if not isinstance(issue.get("pull_request"), dict):
+            return "ignored"
+        number, kind = int(issue.get("number") or 0), "comment"
+    else:
+        pr = payload.get("pull_request") if isinstance(payload.get("pull_request"), dict) else {}
+        number, kind = int(pr.get("number") or 0), "inline"
+    row = pr_state_row(db, repo, number)
+    comment = comment_from_github(payload.get("comment") if isinstance(payload.get("comment"), dict) else {}, kind)
+    if row is None or comment is None:
+        return "ignored"
+    row = _save_comments(db, repo, number, merge_comments(row.get("comments") or [], [comment]))
+    on_pr_state_changed(db, row)
+    return f"{event} #{number}"
 
 
 def _check_targets(db: sqlite3.Connection, repo: str, sha: str, prs: Any) -> list[int]:
@@ -370,13 +445,16 @@ def _on_checks(db: sqlite3.Connection, event: str, payload: dict, client: GitHub
     repo = _repo_name(payload)
     if repo == "" or not projects_for_repo(db, repo):
         return "ignored"
+    url: dict[str, str] = {}
     if event == "check_run":
         run = payload.get("check_run") if isinstance(payload.get("check_run"), dict) else {}
         sha, prs = str(run.get("head_sha") or ""), run.get("pull_requests")
         update: dict[str, str] | None = {str(run.get("name") or "check"): check_run_state(run)}
+        url = {str(run.get("name") or "check"): str(run.get("html_url") or "")}
     elif event == "status":
         sha, prs = str(payload.get("sha") or ""), None
         update = {str(payload.get("context") or "status"): status_state(str(payload.get("state") or ""))}
+        url = {str(payload.get("context") or "status"): str(payload.get("target_url") or "")}
     else:
         suite = payload.get("check_suite") if isinstance(payload.get("check_suite"), dict) else {}
         sha, prs = str(suite.get("head_sha") or ""), suite.get("pull_requests")
@@ -389,7 +467,9 @@ def _on_checks(db: sqlite3.Connection, event: str, payload: dict, client: GitHub
         if update is not None:
             runs = dict((row.get("checks") or {}).get("runs") or {})
             runs.update(update)
-            row = _save_json(db, repo, number, "checks", summarize_checks(runs))
+            urls = dict((row.get("checks") or {}).get("urls") or {})
+            urls.update(url)
+            row = _save_json(db, repo, number, "checks", summarize_checks(runs, urls))
         elif client is not None:
             row = refresh_checks(db, client, repo, number, sha, _installation_for(db, repo, payload))
         on_pr_state_changed(db, row)
@@ -411,11 +491,14 @@ def refresh_checks(db: sqlite3.Connection, client: GitHubApp, repo: str, number:
     """Read every check run and commit status of sha and store the summary."""
     owner, name = split_repo(repo)
     runs: dict[str, str] = {}
+    urls: dict[str, str] = {}
     for run in client.check_runs(installation_id, owner, name, sha):
         runs[str(run.get("name") or "check")] = check_run_state(run)
+        urls[str(run.get("name") or "check")] = str(run.get("html_url") or "")
     for status in client.combined_status(installation_id, owner, name, sha)["statuses"]:
         runs[str(status.get("context") or "status")] = status_state(str(status.get("state") or ""))
-    return _save_json(db, repo, number, "checks", summarize_checks(runs))
+        urls[str(status.get("context") or "status")] = str(status.get("target_url") or "")
+    return _save_json(db, repo, number, "checks", summarize_checks(runs, urls))
 
 
 def refresh_pr(db: sqlite3.Connection, client: GitHubApp, repo: str, number: int, installation_id: int) -> dict | None:
@@ -426,9 +509,21 @@ def refresh_pr(db: sqlite3.Connection, client: GitHubApp, repo: str, number: int
         return None
     row = upsert_pr(db, repo, pr)
     by_user: dict[str, dict] = {}
+    comments: list[dict] = []
     for review in client.pull_request_reviews(installation_id, owner, name, number):
         _add_review(by_user, review)
-    _save_json(db, repo, number, "reviews", summarize_reviews(by_user))
+        comment = comment_from_github(review, "review")
+        if comment is not None:
+            comments.append(comment)
+    row = _save_json(db, repo, number, "reviews", summarize_reviews(by_user))
+    try:
+        comments += [c for c in (comment_from_github(r, "inline") for r in
+                                 client.pull_request_review_comments(installation_id, owner, name, number)) if c]
+        comments += [c for c in (comment_from_github(r, "comment") for r in
+                                 client.issue_comments(installation_id, owner, name, number)) if c]
+    except GitHubAppError:
+        pass  # the comments stay as the webhooks left them
+    row = _save_comments(db, repo, number, merge_comments(row.get("comments") or [], comments))
     if row.get("head_sha"):
         row = refresh_checks(db, client, repo, number, str(row["head_sha"]), installation_id)
     on_pr_state_changed(db, row)

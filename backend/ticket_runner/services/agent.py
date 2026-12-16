@@ -129,22 +129,18 @@ def install_skill_rule(config: dict) -> None:
         raise RuntimeError("Could not write the skills rule.") from None
 
 
-def agent_command(config: dict, ticket: dict) -> list[str]:
-    cli = to_str(config.get("cli_command") or "") or cli_command()
-    app = to_str(config.get("app_root"))
+def ticket_prompt_blocks(ticket: dict, remote: bool = False) -> dict[str, str]:
+    """The ticket's parts of the agent prompt, shared by the server-run agent (agent_command) and the jobs
+    API briefs. remote=True leaves out server paths: the chat block names no log file and attachments are
+    listed with their API URL (ticket["attachments"] items carry "url" instead of "path")."""
     key = to_str(ticket["ticket_key"])
-    report = cli + " report --key " + key
-    ghpr = cli + " pr"
-    resource = cli + " resource --key " + key
-    base = to_str(config.get("base_branch"))
-    skill = to_str(config.get("skill_path"))
     previous = trim(to_str(_get(ticket, "help_note")))
     previous_block = (
         ""
         if previous == ""
         else f"\nThis ticket was run before and stopped. The earlier note and the answer, if any:\n{previous}\n\nThe branch or a pull request may already exist. Follow the skill's re-run rules.\n"
     )
-    chat_block = ticket_chat_prompt(key)
+    chat_block = ticket_chat_prompt(key, with_path=not remote)
     review_block = ""
     existing_prs = trim(to_str(_get(ticket, "pr_urls")))
     comment_block = review_comments_prompt(to_str(_get(ticket, "pr_comments")))
@@ -165,7 +161,8 @@ def agent_command(config: dict, ticket: dict) -> list[str]:
         for file in files:
             if not isinstance(file, dict):
                 continue
-            lines.append("- " + to_str(_get(file, "filename")) + " (" + to_str(_get(file, "path")) + ")")
+            where = to_str(_get(file, "url")) if remote else to_str(_get(file, "path"))
+            lines.append("- " + to_str(_get(file, "filename")) + " (" + where + ")")
         if lines:
             attachment_block = "\nAttachments, read these files, they are part of the ticket:\n" + "\n".join(lines) + "\n"
     work_item_block = ""
@@ -194,6 +191,37 @@ def agent_command(config: dict, ticket: dict) -> list[str]:
         deps = ticket_dependencies(ticket)
         if deps:
             dependency_line = "\nDepends on (done before this ticket starts): " + ", ".join(deps) + ".\n"
+    return {
+        "summary": summary,
+        "description": description,
+        "previous": previous_block,
+        "chat": chat_block,
+        "review": review_block,
+        "attachments": attachment_block,
+        "work_item": work_item_block,
+        "dependencies": dependency_line,
+        "bug": bug_prompt_block(ticket),
+    }
+
+
+def agent_command(config: dict, ticket: dict) -> list[str]:
+    cli = to_str(config.get("cli_command") or "") or cli_command()
+    app = to_str(config.get("app_root"))
+    key = to_str(ticket["ticket_key"])
+    report = cli + " report --key " + key
+    ghpr = cli + " pr"
+    resource = cli + " resource --key " + key
+    base = to_str(config.get("base_branch"))
+    skill = to_str(config.get("skill_path"))
+    blocks = ticket_prompt_blocks(ticket)
+    summary = blocks["summary"]
+    description = blocks["description"]
+    previous_block = blocks["previous"]
+    chat_block = blocks["chat"]
+    review_block = blocks["review"]
+    attachment_block = blocks["attachments"]
+    work_item_block = blocks["work_item"]
+    dependency_line = blocks["dependencies"]
     document_block = ""
     skill_docs: list[str] = []
     knowledge_docs: list[str] = []
@@ -372,8 +400,9 @@ def command_output(command: str, seconds: int) -> str:
         return out.read().decode("utf-8", errors="replace")
 
 
-def ticket_chat_prompt(key: str) -> str:
-    """The saved conversation, so a stopped ticket continues instead of starting over."""
+def ticket_chat_prompt(key: str, with_path: bool = True) -> str:
+    """The saved conversation, so a stopped ticket continues instead of starting over. with_path=False leaves
+    out the log file's server path (briefs for agents on other machines)."""
     try:
         from .runner import ticket_agent_file, ticket_chat_entries
     except ImportError:
@@ -412,7 +441,8 @@ def ticket_chat_prompt(key: str) -> str:
     body = "\n\n".join(lines)
     if omitted:
         body = "Earlier messages were omitted. Continue from the latest part:\n\n" + body
-    return f"\nEarlier conversation for this ticket. Continue from it. Do not start the ticket over. The full log is {path}.\n\n{body}\n"
+    where = f" The full log is {path}." if with_path else ""
+    return f"\nEarlier conversation for this ticket. Continue from it. Do not start the ticket over.{where}\n\n{body}\n"
 
 
 def agent_shell(config: dict, ticket: dict) -> str:

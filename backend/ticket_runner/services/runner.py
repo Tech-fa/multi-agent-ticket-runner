@@ -32,7 +32,9 @@ from .agent import agent_config, prepare_ticket_worktree, start_agent
 from .drafts import draft_once, stop_running_drafts
 from .github import exec_lines
 from .projects import (
+    REPO_PROJECTS_SQL,
     active_project_ids,
+    legacy_project_ids,
     agent_config_for_project,
     project_by_id,
     project_ids_in_states,
@@ -176,7 +178,9 @@ def app_server_pid() -> int:
 def stop_all_agents(db: sqlite3.Connection, reason: str) -> str:
     """Stop every agent: ticket agents put their ticket back in todo with reason, draft agents requeue.
     Returns a status line."""
-    keys = [r["ticket_key"] for r in fetch_all(db, "SELECT ticket_key FROM tickets WHERE status = 'in_progress' ORDER BY id")]
+    # Only the server's own agents: a GitHub project's tickets are worked on people's machines.
+    keys = [r["ticket_key"] for r in fetch_all(
+        db, "SELECT ticket_key FROM tickets WHERE status = 'in_progress' AND project_id NOT IN " + REPO_PROJECTS_SQL + " ORDER BY id")]
     notes: list[str] = []
     for key in keys:
         try:
@@ -198,7 +202,8 @@ def worker_takeover(db: sqlite3.Connection) -> str:
     agents a previous worker left are stopped, so nothing runs until a project is started again."""
     from ..config import now_iso
 
-    db.execute("UPDATE projects SET runner_on = 0, updated_at = :now WHERE runner_on <> 0", {"now": now_iso()})
+    # A GitHub project keeps running: its agents are on people's machines, not in this process.
+    db.execute("UPDATE projects SET runner_on = 0, updated_at = :now WHERE runner_on <> 0 AND github_repo = ''", {"now": now_iso()})
     return stop_all_agents(db, "Stopped because the app was restarted.")
 
 
@@ -294,7 +299,7 @@ def release_runner_blocks(db: sqlite3.Connection) -> str:
     """Put blocked tickets back to to-do when the checker can repair the failure. One automatic return each."""
     from .agent import dirty_directory_ticket_key, repair_dirty_ticket_checkout
 
-    rows = fetch_all(db, "SELECT * FROM tickets WHERE status = 'need_help'")
+    rows = fetch_all(db, "SELECT * FROM tickets WHERE status = 'need_help' AND project_id NOT IN " + REPO_PROJECTS_SQL)
     keys: list[str] = []
     for row in rows:
         note = to_str(get(row, "help_note", ""))
@@ -443,7 +448,8 @@ def ticket_agent_file(key: str, suffix: str) -> str:
 
 def watch_once(db: sqlite3.Connection) -> str:
     """Mark a dead or overrun in-progress ticket need_help. Returns a short status line."""
-    rows = fetch_all(db, "SELECT * FROM tickets WHERE status = 'in_progress' ORDER BY updated_at ASC, id ASC")
+    rows = fetch_all(db, "SELECT * FROM tickets WHERE status = 'in_progress' AND project_id NOT IN " + REPO_PROJECTS_SQL
+                     + " ORDER BY updated_at ASC, id ASC")
     if not rows:
         return "nothing in progress"
     notes: list[str] = []
@@ -577,7 +583,9 @@ def ticket_attachment_files(db: sqlite3.Connection, key: str) -> list[dict[str, 
 
 
 def run_once(db: sqlite3.Connection, project_ids: list[int] | None = None) -> str:
-    """One pass: drafts, then tickets. None checks every project; the worker passes the running ones."""
+    """One pass: drafts, then tickets. None checks every project; the worker passes the running ones.
+    Only projects without a GitHub repository: the others are worked through the jobs API."""
+    project_ids = legacy_project_ids(db, project_ids)
     # A draft agent only reads (plan mode), so it runs beside a ticket agent. Its errors never stop tickets.
     try:
         draft = draft_once(db, project_ids)

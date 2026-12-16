@@ -27,7 +27,7 @@ Organization settings → Developer settings instead.
 
   Leave everything else at "No access".
 - **Subscribe to events:** Installation (always on), Installation repositories, Push, Pull request, Pull
-  request review, Check suite, Check run, Status.
+  request review, Pull request review comment, Issue comment, Check suite, Check run, Status.
 - **Where can this App be installed:** "Only on this account" is enough when every project repository is
   under one account.
 
@@ -62,7 +62,9 @@ Webhooks keep that copy up to date:
 
 - **installation and installation_repositories:** the App was added to or removed from a repository;
 - **push** to the base branch: the config and skills are read again on the worker's next tick;
-- **pull_request, pull_request_review, check_suite, check_run and status:** the pull request cache.
+- **pull_request, pull_request_review, pull_request_review_comment, issue_comment, check_suite, check_run and
+  status:** the pull request cache, which drives the CI gate and the review rules of the jobs API
+  (docs/agents-protocol.md).
 
 The worker also polls every few minutes, in case a webhook is missed.
 

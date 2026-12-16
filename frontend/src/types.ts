@@ -232,10 +232,42 @@ export interface Card {
   editable: boolean
   created_at: string
   updated_at: string
+  /** Jobs API (GitHub projects): who implements it, reviews it, authored the pull request, is assigned. */
+  claim?: JobPerson | null
+  reviewer?: JobPerson | null
+  author?: Person | null
+  assignee?: Person | null
+  ci_state?: '' | 'pending' | 'passed' | 'failed' | 'none'
+  review_rounds?: number
+  usage_total?: UsageTotal | null
   position?: number
   movable?: boolean
   can_move_up?: boolean
   can_move_down?: boolean
+}
+
+export interface Person {
+  id: number
+  login: string
+  avatar_url: string
+}
+
+export interface JobPerson extends Person {
+  machine: string
+  agent: string
+  since: string
+  last_heartbeat: string
+  lease_expires_at: string
+}
+
+export interface UsageTotal {
+  input_tokens: number
+  output_tokens: number
+  cache_read_tokens: number
+  cache_write_tokens: number
+  total_tokens: number
+  cost_usd: number | null
+  runs: number
 }
 
 export interface Epic {

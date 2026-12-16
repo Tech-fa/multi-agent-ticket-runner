@@ -55,7 +55,7 @@ def test_valid_file_normalises():
     assert c["services"] == {"up": "docker compose up -d db", "down": "docker compose down -v"}
     assert c["cleanup"] == ['pkill -f "vite --port"']
     assert c["pull_request"] == {"required_sections": ["Testing", "Acceptance criteria", "Requirements"],
-                                 "skill_must_change": ".agents/skills/project/SKILL.md"}
+                                 "skill_must_change": ".agents/skills/project/SKILL.md", "required_checks": []}
     assert c["review"] == {"merge_method": "squash"} and c["version"] == 1 and c["base_branch"] == "main"
     # A single command may be a string.
     assert parse_config("setup: npm ci\n").setup == ["npm ci"]

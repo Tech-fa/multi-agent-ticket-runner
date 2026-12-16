@@ -1,0 +1,660 @@
+"""The jobs service (services/jobs.py): next job, leases, reports checked through the App, the CI gate.
+GitHub is a FakeGitHub; the database is a temp file so threads can share it."""
+
+from __future__ import annotations
+
+import json
+import threading
+
+import pytest
+
+from _jobs_fixtures import (
+    REPO, SHA, SKILL, app, at, changed, check, member, pr_obj, pr_routes, project, review, row, run,
+    ticket, user,
+)
+from ticket_runner.db import fetch_all, fetch_one, open_database
+from ticket_runner.services import github_sync, jobs
+
+PR = f"https://github.com/{REPO}/pull/5"
+
+
+@pytest.fixture
+def dbpath(tmp_path, monkeypatch):
+    path = str(tmp_path / "jobs.sqlite")
+    monkeypatch.setenv("SQLITE_PATH", path)
+    monkeypatch.delenv("AGENT_QUIET_RETRIES", raising=False)
+    monkeypatch.delenv("JOB_LEASE_SECONDS", raising=False)
+    monkeypatch.delenv("CI_NONE_MINUTES", raising=False)
+    return path
+
+
+@pytest.fixture
+def db(dbpath):
+    conn = open_database(dbpath)
+    yield conn
+    conn.close()
+
+
+@pytest.fixture
+def team(db):
+    """A running GitHub project with two members (alice, bob) and an owner (olga)."""
+    pid = project(db)
+    people = {name: user(db, name, gid) for name, gid in (("alice", 1), ("bob", 2), ("olga", 3), ("zed", 4))}
+    member(db, pid, people["olga"], "owner")
+    member(db, pid, people["alice"])
+    member(db, pid, people["bob"])
+    return {"db": db, "pid": pid, **people}
+
+
+def nxt(db, u, now=None, **kw):
+    return jobs.next_job(db, u, "laptop", "claude", now=now or at(0), **kw)
+
+
+def in_review(db, pid, key, author, ci_state="passed", ci_since="2026-12-16T09:00:00+00:00", **cols):
+    return ticket(db, pid, key, "in_review", pr_urls=f"https://github.com/{REPO}/pull/{cols.pop('number', 5)}",
+                  author_user_id=int(author["id"]), ci_state=ci_state, ci_since=ci_since,
+                  review_epoch="2026-12-16T09:00:00+00:00", **cols)
+
+
+# --- who gets jobs ---------------------------------------------------------------------------------------------
+
+def test_two_users_at_once_never_get_the_same_ticket(team, dbpath):
+    db = team["db"]
+    db.execute("UPDATE projects SET parallel = 1 WHERE id = :p", {"p": team["pid"]})
+    for i in range(1, 4):
+        ticket(db, team["pid"], f"S-{i}")
+    for round_ in range(3):
+        db.execute("UPDATE tickets SET status = 'todo', claim_run_id = '', claim_user_id = NULL")
+        db.execute("DELETE FROM job_runs")
+        results: dict[str, object] = {}
+        barrier = threading.Barrier(2)
+
+        def take(name: str) -> None:
+            conn = open_database(dbpath)
+            try:
+                barrier.wait()
+                results[name] = jobs.next_job(conn, team[name], name + "-box", "claude", now=at(0))
+            finally:
+                conn.close()
+
+        threads = [threading.Thread(target=take, args=(n,)) for n in ("alice", "bob")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        got = [r for r in results.values() if r is not None]
+        assert len(got) == 1, results
+        assert len(fetch_all(db, "SELECT * FROM tickets WHERE status = 'in_progress'")) == 1
+
+
+def test_parallel_limit_counts_everyone(team):
+    db = team["db"]
+    for i in range(1, 4):
+        ticket(db, team["pid"], f"S-{i}")
+    a = nxt(db, team["alice"])
+    b = nxt(db, team["bob"])
+    assert a["ticket"]["key"] == "S-1" and b["ticket"]["key"] == "S-2"
+    assert nxt(db, team["olga"]) is None  # parallel is 2
+    assert row(db, "S-1")["claim_user_id"] == team["alice"]["id"] and row(db, "S-1")["claim_machine"] == "laptop"
+    assert row(db, "S-1")["claim_run_id"] == a["run_id"] and run(db, a["run_id"])["kind"] == "implement"
+
+
+def test_assignee_first_and_others_assignment_skipped(team):
+    db = team["db"]
+    ticket(db, team["pid"], "S-1", assignee_id=int(team["bob"]["id"]))
+    ticket(db, team["pid"], "S-2")
+    ticket(db, team["pid"], "S-3", assignee_id=int(team["alice"]["id"]))
+    assert nxt(db, team["alice"])["ticket"]["key"] == "S-3"
+    assert nxt(db, team["olga"]) is not None
+    db.execute("UPDATE projects SET parallel = 5")
+    assert nxt(db, team["olga"]) is None  # S-1 is bob's
+    assert nxt(db, team["bob"])["ticket"]["key"] == "S-1"
+
+
+def test_dependencies_must_be_done(team):
+    db = team["db"]
+    ticket(db, team["pid"], "S-1", status="in_review", ci_state="pending")
+    ticket(db, team["pid"], "S-2", depends_on="S-1")
+    assert nxt(db, team["alice"]) is None
+    db.execute("UPDATE tickets SET status = 'done' WHERE ticket_key = 'S-1'")
+    assert nxt(db, team["alice"])["ticket"]["key"] == "S-2"
+
+
+def test_not_a_member_is_refused(team):
+    db = team["db"]
+    ticket(db, team["pid"], "S-1")
+    with pytest.raises(jobs.JobForbidden):
+        nxt(db, team["zed"])
+    with pytest.raises(jobs.JobForbidden):
+        nxt(db, team["zed"], project_id=team["pid"])
+    member(db, team["pid"], team["zed"], status="pending")
+    with pytest.raises(jobs.JobForbidden):
+        nxt(db, team["zed"])
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE projects SET runner_on = 0", "UPDATE projects SET runner_on = 2", "UPDATE projects SET installation_id = NULL",
+    "UPDATE projects SET config_error = 'ticket-runner.yml line 1: bad'", "UPDATE projects SET github_repo = ''",
+])
+def test_projects_not_ready_give_no_jobs(team, change):
+    db = team["db"]
+    ticket(db, team["pid"], "S-1")
+    db.execute(change)
+    assert nxt(db, team["alice"]) is None
+    assert row(db, "S-1")["status"] == "todo"
+
+
+def test_admin_may_take_jobs_in_any_project(team):
+    db = team["db"]
+    boss = user(db, "boss", 99, admin=True)
+    ticket(db, team["pid"], "S-1")
+    assert nxt(db, boss)["ticket"]["key"] == "S-1"
+
+
+# --- reviews ---------------------------------------------------------------------------------------------------
+
+def test_a_reviewer_is_never_the_author(team):
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"])
+    assert nxt(db, team["alice"], kinds=["review"]) is None
+    job = nxt(db, team["bob"], kinds=["review"])
+    assert job["kind"] == "review" and job["ticket"]["key"] == "S-1" and job["review_mode"] == "approve"
+    assert row(db, "S-1")["reviewer_user_id"] == team["bob"]["id"]
+
+
+def test_single_member_project_reviews_its_own_tickets(db):
+    pid = project(db)
+    solo = user(db, "solo", 7)
+    member(db, pid, solo, "owner")
+    in_review(db, pid, "S-1", solo)
+    job = nxt(db, solo, kinds=["review"])
+    assert job["ticket"]["key"] == "S-1" and job["review_mode"] == "comment"
+    assert "--comment" in job["brief"] and "--approve" not in job["brief"]
+
+
+def test_one_reviewer_at_a_time(team):
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"])
+    assert nxt(db, team["bob"], kinds=["review"]) is not None
+    assert nxt(db, team["olga"], kinds=["review"]) is None
+
+
+def test_review_waits_for_ci(team):
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"], ci_state="pending")
+    assert nxt(db, team["bob"]) is None
+
+
+def test_threshold_puts_reviews_first(team):
+    db = team["db"]
+    ticket(db, team["pid"], "S-9")
+    for i, since in ((1, "2026-12-16T09:03:00+00:00"), (2, "2026-12-16T09:01:00+00:00"), (3, "2026-12-16T09:02:00+00:00")):
+        in_review(db, team["pid"], f"S-{i}", team["alice"], ci_since=since, number=i)
+    job = nxt(db, team["bob"])  # no history would prefer an implementation; 3 >= threshold 3
+    assert job["kind"] == "review" and job["ticket"]["key"] == "S-2"  # the oldest green CI
+
+
+def test_alternation_after_implement_and_after_review(team):
+    db = team["db"]
+    ticket(db, team["pid"], "S-1")
+    ticket(db, team["pid"], "S-2")
+    in_review(db, team["pid"], "S-7", team["alice"], number=7)
+    in_review(db, team["pid"], "S-8", team["alice"], number=8)
+    first = nxt(db, team["bob"])
+    assert first["kind"] == "implement"  # no history: implement
+    jobs.release(db, team["bob"], first["run_id"], "testing", now=at(1))
+    second = nxt(db, team["bob"], now=at(2))
+    assert second["kind"] == "review"  # after an implementation: a review
+    jobs.release(db, team["bob"], second["run_id"], "testing", now=at(3))
+    third = nxt(db, team["bob"], now=at(4))
+    assert third["kind"] == "implement"  # after a review: an implementation
+    jobs.release(db, team["bob"], third["run_id"], now=at(5))
+    db.execute("UPDATE tickets SET status = 'done' WHERE status = 'in_review'")
+    # After an implementation with no review waiting: falls back to an implementation.
+    assert nxt(db, team["bob"], now=at(6))["kind"] == "implement"
+
+
+def test_draft_only_when_nothing_else(team):
+    db = team["db"]
+    db.execute("""INSERT INTO drafts (project_id, requirement_ids, note, status, created_at, updated_at)
+                  VALUES (:p, 'FR-1', 'please', 'queued', '2026-01-01', '2026-01-01')""", {"p": team["pid"]})
+    ticket(db, team["pid"], "S-1")
+    assert nxt(db, team["alice"])["kind"] == "implement"
+    job = nxt(db, team["bob"])
+    assert job["kind"] == "draft" and job["draft"]["requirement_ids"] == ["FR-1"]
+    assert fetch_one(db, "SELECT status FROM drafts")["status"] == "running"
+    assert "tr report draft" in job["brief"] and "please" in job["brief"]
+
+
+# --- leases ----------------------------------------------------------------------------------------------------
+
+def test_heartbeat_extends_the_lease_and_records_usage(team):
+    db = team["db"]
+    ticket(db, team["pid"], "S-1")
+    job = nxt(db, team["alice"])
+    assert job["lease_expires_at"] == "2026-12-16T10:30:00+00:00"
+    out = jobs.heartbeat(db, team["alice"], job["run_id"], {"input_tokens": 100, "output_tokens": 20,
+                                                             "cache_read_tokens": 5, "model": "opus"}, now=at(20))
+    assert out["lease_expires_at"] == "2026-12-16T10:50:00+00:00" == row(db, "S-1")["lease_expires_at"]
+    jobs.heartbeat(db, team["alice"], job["run_id"], {"input_tokens": 300, "output_tokens": 40}, now=at(21))
+    r = run(db, job["run_id"])
+    assert (r["input_tokens"], r["output_tokens"], r["usage_source"], r["model"]) == (300, 40, "measured", "opus")
+    with pytest.raises(jobs.JobNotFound):
+        jobs.heartbeat(db, team["bob"], job["run_id"], now=at(22))
+    with pytest.raises(ValueError):
+        jobs.heartbeat(db, team["alice"], job["run_id"], {"input_tokens": -1}, now=at(22))
+    jobs.expire_leases(db, at(45))
+    assert row(db, "S-1")["status"] == "in_progress"  # still leased until 10:51
+
+
+def test_expired_implement_goes_back_then_blocks_after_the_retries(team, monkeypatch):
+    db = team["db"]
+    monkeypatch.setenv("AGENT_QUIET_RETRIES", "1")
+    ticket(db, team["pid"], "S-1", pr_urls=PR)
+    job = nxt(db, team["alice"])
+    jobs.heartbeat(db, team["alice"], job["run_id"], {"input_tokens": 50, "output_tokens": 5}, now=at(1))
+    assert "S-1 to-do" in jobs.expire_leases(db, at(40))
+    t = row(db, "S-1")
+    assert t["status"] == "todo" and t["claim_run_id"] == "" and t["quiet_returns"] == 1 and t["pr_urls"] == PR
+    assert "Continue the existing branch" in t["help_note"]
+    r = run(db, job["run_id"])
+    assert r["outcome"] == "expired" and r["input_tokens"] == 50  # the crashed run still counts
+    with pytest.raises(jobs.JobEnded):
+        jobs.heartbeat(db, team["alice"], job["run_id"], now=at(41))
+    again = nxt(db, team["bob"], now=at(50))
+    assert again["ticket"]["key"] == "S-1"
+    jobs.expire_leases(db, at(90))
+    assert row(db, "S-1")["status"] == "need_help" and "needs a person" in row(db, "S-1")["help_note"]
+
+
+def test_expired_review_clears_the_reviewer_and_draft_requeues(team):
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"])
+    job = nxt(db, team["bob"], kinds=["review"])
+    db.execute("""INSERT INTO drafts (project_id, requirement_ids, status, created_at, updated_at)
+                  VALUES (:p, 'FR-1', 'queued', '2026-01-01', '2026-01-01')""", {"p": team["pid"]})
+    draft = nxt(db, team["olga"], kinds=["draft"])
+    jobs.expire_leases(db, at(31))
+    t = row(db, "S-1")
+    assert t["status"] == "in_review" and t["reviewer_user_id"] is None and t["review_run_id"] == ""
+    assert fetch_one(db, "SELECT status FROM drafts")["status"] == "queued"
+    assert run(db, job["run_id"])["outcome"] == run(db, draft["run_id"])["outcome"] == "expired"
+    assert nxt(db, team["olga"], kinds=["review"], now=at(32))["ticket"]["key"] == "S-1"
+
+
+def test_release_keeps_the_branch_and_frees_reviews(team):
+    db = team["db"]
+    ticket(db, team["pid"], "S-1", pr_urls=PR)
+    job = nxt(db, team["alice"])
+    jobs.release(db, team["alice"], job["run_id"], "machine lacks docker", {"input_tokens": 7}, now=at(2))
+    t = row(db, "S-1")
+    assert t["status"] == "todo" and t["pr_urls"] == PR and "machine lacks docker" in t["help_note"]
+    assert run(db, job["run_id"])["outcome"] == "released" and run(db, job["run_id"])["input_tokens"] == 7
+    with pytest.raises(jobs.JobEnded):
+        jobs.release(db, team["alice"], job["run_id"], now=at(3))
+
+
+# --- report done -----------------------------------------------------------------------------------------------
+
+def claimed(team):
+    db = team["db"]
+    ticket(db, team["pid"], "S-1")
+    return nxt(db, team["alice"])
+
+
+@pytest.mark.parametrize("routes, expected", [
+    (pr_routes(pr_obj(ref="feature-x")), "branch must be S-1"),
+    (pr_routes(pr_obj(body="## Testing\n\n`npm test`\n")), "## Screenshots section"),
+    (pr_routes(pr_obj(body="## Screenshots\n\nnone\n")), "## Testing section"),
+    (pr_routes(pr_obj(), files=changed("src/a.py")), "does not change " + SKILL),
+    (pr_routes(pr_obj(), files=changed("src/a.py", "src/A.py", SKILL)), "differ only by letter case"),
+    (pr_routes(pr_obj(), files=changed(SKILL, patch="@@ -1,1 +1,3 @@\n a\n+<<<<<<< HEAD\n+b")), "conflict markers: .agents"),
+    (pr_routes(pr_obj(state="closed")), "is closed"),
+    ({}, "was not found"),
+])
+def test_report_done_checks_keep_the_ticket_in_progress(team, routes, expected):
+    db = team["db"]
+    job = claimed(team)
+    client, _ = app(routes)
+    with pytest.raises(ValueError) as e:
+        jobs.report_done(db, team["alice"], job["run_id"], [PR], "npm test", "ok", lookup=client, now=at(5))
+    assert expected in str(e.value)
+    t = row(db, "S-1")
+    assert t["status"] == "in_progress" and t["claim_run_id"] == job["run_id"]
+    assert run(db, job["run_id"])["ended_at"] == ""
+
+
+def test_report_done_refuses_another_repo_and_a_fake_test_command(team):
+    db = team["db"]
+    job = claimed(team)
+    client, _ = app(pr_routes(pr_obj()))
+    with pytest.raises(ValueError, match="not a pull request of acme/shop"):
+        jobs.report_done(db, team["alice"], job["run_id"], ["https://github.com/evil/repo/pull/5"], "npm test", lookup=client)
+    with pytest.raises(ValueError, match="does not test"):
+        jobs.report_done(db, team["alice"], job["run_id"], [PR], "true", lookup=client)
+    with pytest.raises(jobs.JobNotFound):
+        jobs.report_done(db, team["bob"], job["run_id"], [PR], "npm test", lookup=client)
+
+
+def test_report_done_moves_to_review_waiting_for_ci(team):
+    db = team["db"]
+    job = claimed(team)
+    client, fake = app(pr_routes(pr_obj(), checks=[check("ci/test", None, status="in_progress")]))
+    out = jobs.report_done(db, team["alice"], job["run_id"], [PR], "npm test", "12 passed",
+                           {"input_tokens": 1000, "output_tokens": 200, "cost_usd": 0.5}, lookup=client, now=at(5))
+    assert out["status"] == "in_review" and out["ci_state"] == "pending"
+    t = row(db, "S-1")
+    assert t["status"] == "in_review" and t["ci_state"] == "pending" and t["author_user_id"] == team["alice"]["id"]
+    assert t["claim_run_id"] == "" and t["claim_user_id"] is None and t["pr_urls"] == PR and t["head_sha"] == SHA
+    assert t["evidence"].startswith("Agent-reported test run (not proof; CI is)") and "12 passed" in t["evidence"]
+    r = run(db, job["run_id"])
+    assert r["outcome"] == "done" and r["input_tokens"] == 1000 and r["cost_usd"] == 0.5
+    assert all(p.startswith("GET") or "access_tokens" in p for p in fake.paths())  # the server only reads GitHub
+    state = github_sync.pr_state_row(db, REPO, 5)
+    assert state["head_ref"] == "S-1" and state["checks"]["pending"] == 1
+
+
+def test_report_done_with_green_checks_is_ready_for_review(team):
+    db = team["db"]
+    job = claimed(team)
+    client, _ = app(pr_routes(pr_obj(), checks=[check("ci/test", "success")]))
+    jobs.report_done(db, team["alice"], job["run_id"], [PR], "npm test", "ok", lookup=client, now=at(5))
+    assert row(db, "S-1")["ci_state"] == "passed"
+    assert nxt(db, team["bob"], kinds=["review"], now=at(6))["ticket"]["key"] == "S-1"
+
+
+def test_report_need_help_blocks_the_ticket(team):
+    db = team["db"]
+    job = claimed(team)
+    with pytest.raises(ValueError):
+        jobs.report_need_help(db, team["alice"], job["run_id"], "  ")
+    jobs.report_need_help(db, team["alice"], job["run_id"], "Which service owns this?", now=at(3))
+    t = row(db, "S-1")
+    assert t["status"] == "need_help" and t["help_note"] == "Which service owns this?" and t["claim_run_id"] == ""
+
+
+# --- the CI gate -----------------------------------------------------------------------------------------------
+
+def gate(db, *, checks=None, urls=None, state="open", merged=False, reviews=None, comments=None, now=None, mergeable=1):
+    github_sync.upsert_pr(db, REPO, pr_obj(state=state, merged=merged, mergeable=bool(mergeable)))
+    if checks is not None:
+        github_sync._save_json(db, REPO, 5, "checks", github_sync.summarize_checks(checks, urls or {}))
+    if reviews is not None:
+        github_sync._save_json(db, REPO, 5, "reviews", github_sync.summarize_reviews(reviews))
+    if comments is not None:
+        github_sync._save_comments(db, REPO, 5, comments)
+    jobs.on_pr_state_changed(db, github_sync.pr_state_row(db, REPO, 5), now or at(5))
+
+
+def test_ci_gate_passed_then_idempotent(team):
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"], ci_state="pending")
+    gate(db, checks={"test": "success", "lint": "success"})
+    t = row(db, "S-1")
+    assert t["ci_state"] == "passed" and t["status"] == "in_review"
+    before = (t["updated_at"], len(fetch_all(db, "SELECT * FROM events")))
+    gate(db, checks={"test": "success", "lint": "success"})
+    assert (row(db, "S-1")["updated_at"], len(fetch_all(db, "SELECT * FROM events"))) == before
+
+
+def test_ci_gate_failed_goes_back_with_the_check_names(team):
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"], ci_state="pending")
+    gate(db, checks={"test": "failure", "lint": "success"}, urls={"test": "https://github.com/acme/shop/runs/9"})
+    t = row(db, "S-1")
+    assert t["status"] == "todo" and t["ci_state"] == "failed" and t["claim_boost"] > 0
+    assert "test (https://github.com/acme/shop/runs/9)" in t["help_note"] and "lint" not in t["help_note"]
+
+
+def test_ci_gate_required_checks_only(team):
+    db = team["db"]
+    cfg = json.loads(fetch_one(db, "SELECT config_json FROM projects")["config_json"])
+    cfg["pull_request"]["required_checks"] = ["test"]
+    db.execute("UPDATE projects SET config_json = :c", {"c": json.dumps(cfg)})
+    in_review(db, team["pid"], "S-1", team["alice"], ci_state="pending")
+    gate(db, checks={"test": "success", "flaky": "failure"})
+    assert row(db, "S-1")["ci_state"] == "passed"
+
+
+def test_ci_gate_no_checks_blocks_after_the_timeout(team):
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"], ci_state="pending", ci_since="2026-12-16T10:00:00+00:00")
+    gate(db, checks={}, now=at(10))
+    assert row(db, "S-1")["status"] == "in_review"
+    assert "S-1 need_help" in jobs.ci_tick(db, at(31))
+    t = row(db, "S-1")
+    assert t["status"] == "need_help" and t["help_note"] == jobs.NO_CI_NOTE
+
+
+def test_ci_gate_merged_is_done_and_closed_needs_help(team):
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"])
+    gate(db, state="closed", merged=True)
+    assert row(db, "S-1")["status"] == "done"
+    db.execute("UPDATE tickets SET status = 'in_review' WHERE ticket_key = 'S-1'")
+    gate(db, state="closed", merged=False)
+    t = row(db, "S-1")
+    assert t["status"] == "need_help" and jobs.CLOSED_NOTE in t["help_note"]
+
+
+def test_ci_gate_human_changes_requested_goes_back(team):
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"])
+    # An approval, and the author's own comment, do not send it back.
+    gate(db, checks={"test": "success"}, reviews={"bob": {"state": "APPROVED", "submitted_at": "2026-12-16T09:30:00Z"}},
+         comments=[{"id": "comment:1", "author": "alice", "body": "Pushed a fix.", "created_at": "2026-12-16T09:40:00Z",
+                    "url": "", "kind": "comment", "state": ""}])
+    assert row(db, "S-1")["status"] == "in_review"
+    gate(db, checks={"test": "success"},
+         reviews={"carol": {"state": "CHANGES_REQUESTED", "submitted_at": "2026-12-16T09:50:00Z"}},
+         comments=[{"id": "review:2", "author": "carol", "body": "Rename the flag.", "created_at": "2026-12-16T09:50:00Z",
+                    "url": "", "kind": "review", "state": "CHANGES_REQUESTED"}])
+    t = row(db, "S-1")
+    assert t["status"] == "todo" and t["claim_boost"] > 0 and "Rename the flag." in t["pr_comments"]
+
+
+def test_ci_gate_comment_after_the_epoch_goes_back(team):
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"])
+    gate(db, comments=[{"id": "comment:9", "author": "carol", "body": "Old note", "created_at": "2026-12-16T08:00:00Z",
+                        "url": "", "kind": "comment", "state": ""}], checks={"t": "success"})
+    assert row(db, "S-1")["status"] == "in_review"
+    gate(db, comments=[{"id": "comment:10", "author": "carol", "body": "This breaks login.", "created_at": "2026-12-16T09:10:00Z",
+                        "url": "", "kind": "comment", "state": ""}], checks={"t": "success"})
+    assert row(db, "S-1")["status"] == "todo"
+
+
+def test_webhook_check_run_drives_the_gate(team):
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"], ci_state="pending")
+    github_sync.upsert_pr(db, REPO, pr_obj())
+    payload = {"action": "completed", "repository": {"full_name": REPO},
+               "check_run": {"name": "test", "status": "completed", "conclusion": "success", "head_sha": SHA,
+                             "html_url": "https://github.com/acme/shop/runs/1", "pull_requests": [{"number": 5}]}}
+    github_sync.handle_event(db, "check_run", payload, None)
+    assert row(db, "S-1")["ci_state"] == "passed"
+
+
+# --- report review ---------------------------------------------------------------------------------------------
+
+def reviewing(team, **cols):
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"], **cols)
+    return nxt(db, team["bob"], kinds=["review"])
+
+
+def test_report_review_merged_verified_is_done(team):
+    db = team["db"]
+    job = reviewing(team)
+    client, _ = app(pr_routes(pr_obj(state="closed", merged=True), reviews=[review("bob", "APPROVED")]))
+    out = jobs.report_review(db, team["bob"], job["run_id"], "approved", True, usage={"output_tokens": 9},
+                             lookup=client, now=at(10))
+    assert out["status"] == "done"
+    t = row(db, "S-1")
+    assert t["status"] == "done" and t["reviewer_user_id"] is None
+    assert run(db, job["run_id"])["outcome"] == "merged" and run(db, job["run_id"])["output_tokens"] == 9
+
+
+def test_report_review_claim_not_verified_changes_nothing(team):
+    db = team["db"]
+    job = reviewing(team)
+    client, _ = app(pr_routes(pr_obj(), reviews=[review("carol", "APPROVED")]))
+    with pytest.raises(ValueError, match="not merged"):
+        jobs.report_review(db, team["bob"], job["run_id"], "approved", True, lookup=client, now=at(10))
+    with pytest.raises(ValueError, match="no approving review by bob"):
+        jobs.report_review(db, team["bob"], job["run_id"], "approved", False, lookup=client, now=at(10))
+    with pytest.raises(ValueError, match="no changes-requested review by bob"):
+        jobs.report_review(db, team["bob"], job["run_id"], "changes_requested", lookup=client, now=at(10))
+    with pytest.raises(ValueError, match="single member"):
+        jobs.report_review(db, team["bob"], job["run_id"], "commented_approve", lookup=client, now=at(10))
+    t = row(db, "S-1")
+    assert t["status"] == "in_review" and t["reviewer_user_id"] == team["bob"]["id"]
+    assert run(db, job["run_id"])["ended_at"] == ""
+
+
+def test_report_review_approved_not_merged_stays_ready(team):
+    db = team["db"]
+    job = reviewing(team)
+    client, _ = app(pr_routes(pr_obj(), reviews=[review("bob", "APPROVED")]))
+    jobs.report_review(db, team["bob"], job["run_id"], "approved", False, lookup=client, now=at(10))
+    t = row(db, "S-1")
+    assert t["status"] == "in_review" and t["ci_state"] == "passed" and t["reviewer_user_id"] is None
+
+
+def test_report_review_changes_requested_goes_back_to_the_author_first(team):
+    db = team["db"]
+    db.execute("UPDATE projects SET parallel = 5")
+    ticket(db, team["pid"], "S-0")  # older, not boosted
+    job = reviewing(team)
+    client, _ = app(pr_routes(pr_obj(), reviews=[review("bob", "CHANGES_REQUESTED", body="Handle the empty cart.")]))
+    out = jobs.report_review(db, team["bob"], job["run_id"], "changes_requested", note="See inline.", lookup=client, now=at(10))
+    assert out["status"] == "todo"
+    t = row(db, "S-1")
+    assert t["status"] == "todo" and t["claim_boost"] > 0 and t["review_rounds"] == 1 and t["reviewer_user_id"] is None
+    assert "Handle the empty cart." in t["pr_comments"]
+    # Another boosted ticket by bob: alice's own comes first for alice.
+    ticket(db, team["pid"], "S-2", claim_boost=1, author_user_id=int(team["bob"]["id"]))
+    job2 = nxt(db, team["alice"], now=at(11))
+    assert job2["ticket"]["key"] == "S-1" and "Handle the empty cart." in job2["brief"]
+    assert nxt(db, team["olga"], now=at(12))["ticket"]["key"] == "S-2"
+
+
+def test_report_review_single_member_comment(db):
+    pid = project(db)
+    solo = user(db, "solo", 7)
+    member(db, pid, solo, "owner")
+    in_review(db, pid, "S-1", solo)
+    job = nxt(db, solo, kinds=["review"], now=at(0))
+    client, _ = app(pr_routes(pr_obj(state="closed", merged=True),
+                              reviews=[review("solo", "COMMENTED", when="2026-12-16T10:03:00Z", body="Approved: tests pass.")]))
+    jobs.report_review(db, solo, job["run_id"], "commented_approve", True, lookup=client, now=at(5))
+    assert row(db, "S-1")["status"] == "done"
+
+
+def test_report_review_after_the_merge_webhook(team):
+    db = team["db"]
+    job = reviewing(team)
+    gate(db, state="closed", merged=True)
+    assert row(db, "S-1")["status"] == "done"
+    out = jobs.report_review(db, team["bob"], job["run_id"], "approved", True, usage={"input_tokens": 3})
+    assert out["status"] == "done" and run(db, job["run_id"])["input_tokens"] == 3
+
+
+# --- drafts, logs, briefs, legacy ------------------------------------------------------------------------------
+
+def test_report_draft_runs_the_draft_checks(team):
+    db = team["db"]
+    db.execute("""INSERT INTO drafts (project_id, requirement_ids, status, created_at, updated_at)
+                  VALUES (:p, 'FR-1', 'queued', '2026-01-01', '2026-01-01')""", {"p": team["pid"]})
+    job = nxt(db, team["alice"], kinds=["draft"])
+    out = jobs.report_draft(db, team["alice"], job["run_id"], {"summary": "x", "links": [], "tickets": []})
+    assert out["status"] == "failed" and fetch_one(db, "SELECT status FROM drafts")["status"] == "failed"
+    assert run(db, job["run_id"])["outcome"] == "draft_failed"
+
+
+def test_log_append_is_capped_and_owned(team):
+    from ticket_runner.services.runner import ticket_agent_file
+
+    db = team["db"]
+    job = claimed(team)
+    jobs.append_log(db, team["alice"], job["run_id"], ['{"type":"assistant","message":{"content":"Hello"}}'])
+    with open(ticket_agent_file("S-1", "log"), encoding="utf-8") as fh:
+        assert fh.read().endswith('{"type":"assistant","message":{"content":"Hello"}}\n')
+    with pytest.raises(ValueError, match="256 KB"):
+        jobs.append_log(db, team["alice"], job["run_id"], ["x" * (256 * 1024 + 1)])
+    with pytest.raises(jobs.JobNotFound):
+        jobs.append_log(db, team["bob"], job["run_id"], ["hi"])
+
+
+def test_brief_has_skills_commands_and_criteria_and_no_server_paths(team, monkeypatch):
+    from ticket_runner.config import app_root, data_dir
+    from ticket_runner.services.runner import ticket_agent_file
+
+    db = team["db"]
+    spec = {"id": "WI-1", "title": "Do", "acceptance_criteria": [{"id": "AC-1", "criterion": "Works", "verification": "unit",
+                                                                   "threshold": "100%", "covers": ["FR-1"]}],
+            "requirements": ["FR-1"]}
+    ticket(db, team["pid"], "S-1", spec=json.dumps(spec), help_note="Earlier: tests were red.")
+    with open(ticket_agent_file("S-1", "log"), "w", encoding="utf-8") as fh:
+        fh.write('{"type":"assistant","message":{"content":"I changed cart.py"}}\n')
+    job = nxt(db, team["alice"])
+    brief = job["brief"]
+    for needle in ("`AGENTS.md`", "`docs/style.md`", "gh pr create --base main --head S-1", "never force-push".lower(),
+                   "tr report done --pr", "tr report need-help", "tr propose ticket", "npm test", "AC-1", "FR-1",
+                   "## Screenshots", SKILL, "I changed cart.py", "Earlier: tests were red.", "<clone>"):
+        assert needle.lower() in brief.lower(), needle
+    for secret in (data_dir(), app_root(), "/Users/", "ghs_", "tr_"):
+        assert secret not in brief, secret
+    assert job["config"]["test"] == "npm test" and job["ticket"]["acceptance_criteria"] == ["AC-1"]
+
+
+def test_legacy_projects_are_not_jobs_and_repo_tickets_are_not_watched(db, monkeypatch):
+    from ticket_runner.services.runner import run_once, watch_once
+
+    legacy = db.execute("""INSERT INTO projects (name, directory, base_branch, key_prefix, created_at, updated_at, runner_on)
+                           VALUES ('Old', '', 'main', 'O', '2026-01-01', '2026-01-01', 1)""").lastrowid
+    owner = user(db, "olga", 3)
+    member(db, legacy, owner, "owner")
+    ticket(db, legacy, "O-1")
+    assert nxt(db, owner) is None  # legacy projects keep the server-run path
+    pid = project(db)
+    member(db, pid, user(db, "amy", 5))
+    ticket(db, pid, "S-1", status="in_progress", claim_run_id="run_x", claim_user_id=1)
+    ticket(db, pid, "S-2")
+    assert "S-1" not in watch_once(db)
+    run_once(db, [pid])
+    assert row(db, "S-1")["status"] == "in_progress" and row(db, "S-2")["status"] == "todo"
+
+
+def test_board_fields(team):
+    db = team["db"]
+    ticket(db, team["pid"], "S-1", assignee_id=int(team["alice"]["id"]))
+    job = nxt(db, team["alice"])
+    jobs.heartbeat(db, team["alice"], job["run_id"], {"input_tokens": 10, "output_tokens": 2}, now=at(1))
+    fields = jobs.board_fields(db, [row(db, "S-1")])["S-1"]
+    assert fields["claim"]["login"] == "alice" and fields["claim"]["machine"] == "laptop" and fields["claim"]["agent"] == "claude"
+    assert fields["claim"]["last_heartbeat"] == "2026-12-16T10:01:00+00:00"
+    assert fields["assignee"]["login"] == "alice" and fields["usage_total"]["total_tokens"] == 12
+
+
+def test_review_brief_names_the_pull_request_and_earlier_comments(team):
+    db = team["db"]
+    comments = json.dumps([{"id": "1", "author": "carol", "body": "Handle the empty cart.", "created_at": "2026-12-16T08:00:00Z",
+                            "url": "", "kind": "comment", "state": ""}])
+    in_review(db, team["pid"], "S-1", team["alice"], pr_comments=comments)
+    brief = nxt(db, team["bob"], kinds=["review"])["brief"]
+    for needle in ("gh pr checkout 5", "gh pr review 5 --approve", "--request-changes", "gh pr merge 5 --squash",
+                   "tr report review --approved --merged", "--changes-requested", "Handle the empty cart.",
+                   "Check that the pull request addresses each one"):
+        assert needle in brief, needle
+    assert "Update it. Do not open another" not in brief and "Address every one" not in brief
+
+
+def test_worker_jobs_tick_expires_and_checks_ci(team):
+    from ticket_runner.worker import tick_jobs_step
+
+    db = team["db"]
+    ticket(db, team["pid"], "S-1")
+    nxt(db, team["alice"], now=at(0))
+    assert "S-1 to-do (lease)" in jobs.tick(db, at(31))
+    assert tick_jobs_step(db) == ""

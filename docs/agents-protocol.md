@@ -1,0 +1,188 @@
+# The job protocol (for `tr` and other CLI authors)
+
+How an agent on someone's machine takes work from ticket-runner, keeps it, and reports it. The endpoint
+reference is in `backend/API.md` (section "Jobs"). This page is the lifecycle and examples.
+
+## Basics
+
+- **Auth.** Every call sends `Authorization: Bearer tr_…`, the API token from `tr login` (device flow). No CSRF
+  header is needed with a bearer token. The user's GitHub token never goes to the server: no request body has a
+  field for it.
+- **Who gets jobs.** An approved member (or owner) of a project, for that project. A user has one project at a
+  time, so `project_id` is optional. The admin may pass any `project_id`.
+- **Which projects.** A project linked to a GitHub repository, with the App installed, a valid
+  `ticket-runner.yml`, and started by an owner. Anything else gives 204 (no job).
+- **A run.** Each job is a run with a random `run_id`. Only the user who took it can use it (others get 404).
+  Once it has ended (reported, released, expired, or its ticket moved on) every call gets 409: stop the agent and
+  ask for the next job.
+
+## Lifecycle
+
+```
+POST /api/jobs/next ──► 200 job (or 204: nothing to do; wait and ask again)
+   │
+   ├── every ~60 s while the agent runs:  POST /api/jobs/{run}/heartbeat {usage}
+   ├── as the agent prints:               POST /api/jobs/{run}/log {lines}
+   │
+   ├── finished:     POST /api/jobs/{run}/report {kind: done | need_help | review | draft, …, usage}
+   └── giving up:    POST /api/jobs/{run}/release {reason, usage}
+```
+
+- **Lease.** A job comes with `lease_expires_at` (`lease_seconds`, 30 minutes by default). Each heartbeat extends
+  it. A run whose lease passes is expired by the server: an implementation goes back to to-do with a "continue the
+  existing branch and pull request" note (after a few expiries the ticket is blocked for a person), a review frees
+  the ticket for another reviewer, a draft is queued again.
+- **Usage.** Send the run's running totals (not deltas) with every heartbeat, report and release:
+  `{input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd?, model?, source}`. `source` is
+  `measured` when read from the agent CLI's output, `self_reported` when the agent gave the numbers. A crashed run
+  still counts what its last heartbeat sent.
+- **Log.** Lines are appended to the ticket's agent log, which the board's chat view reads. Stream-json lines
+  (`{"type":"assistant",…}`, `{"type":"tool_call",…}`, `{"type":"result",…}`) show as chat entries; other lines show
+  as notes. At most 256 KB a call.
+
+## What job comes next
+
+1. If the project has at least `review_threshold` (default 3) pull requests ready for review that this user did
+   not author, the oldest one (by when its CI went green) is a review job.
+2. Otherwise the kinds alternate: after the user's last implementation, a review if there is one; after a
+   review (or the first time), an implementation if there is one; else the other kind.
+3. Implementations follow the board's claim order: tickets assigned to this user first (tickets assigned to
+   someone else are skipped), then tickets sent back by review (the original author first), then the board
+   position, age and file order. Dependencies must be done, and the project's parallel limit counts every ticket
+   in progress, from everyone.
+4. A queued requirement draft only when there is nothing else.
+
+`kinds` narrows it: `{"kinds": ["review"]}` for a reviews-only machine.
+
+## The job
+
+```json
+{
+  "run_id": "run_V1xk…",
+  "kind": "implement",
+  "project": {"id": 3, "name": "Shop", "github_repo": "acme/shop", "base_branch": "main"},
+  "lease_expires_at": "2026-12-16T10:30:00+00:00",
+  "lease_seconds": 1800,
+  "config": {"test": "npm test", "skills": {"always": ["AGENTS.md"], "when_relevant": []}, "pull_request": {…}, …},
+  "ticket": {"key": "S-12", "summary": "Empty cart message", "branch": "S-12", "pr_urls": [], "depends_on": [],
+             "acceptance_criteria": ["AC-1"], "requirements": ["FR-3"], "review_rounds": 0,
+             "files": [{"id": 9, "filename": "mock.png", "url": "/api/files/9"}]},
+  "brief": "# Ticket S-12: Empty cart message\n…"
+}
+```
+
+- `brief` is the agent's prompt: the ticket, earlier notes and chat, review comments, the skills to read and
+  the standing rules. It holds no server path and no token. `<clone>` stands for the agent's working folder;
+  replace it with the real path.
+- `config` is the project's `ticket-runner.yml`, normalised: `requires`, `setup`, `services`, `cleanup` and `test`
+  are for `tr` to run around the agent.
+- A review job adds `review_mode` (`approve`, or `comment` in a single-member project, where GitHub forbids
+  approving your own pull request) and `merge_method`.
+- A draft job has `draft: {id, requirement_ids, note}` instead of `ticket`.
+
+## Workspace (what `tr` does around the agent)
+
+1. A fresh clone per job, e.g. `~/.ticket-runner/work/<KEY>-<random>/`, with its own `TMPDIR`.
+   - implement: branch `KEY` from `base_branch`, or check out the existing branch when `pr_urls` is not empty;
+   - review: `gh pr checkout N`;
+   - draft: the base branch, read-only.
+2. Check `config.requires`. If this machine lacks one, release the job (`reason`: what is missing) and skip the
+   project.
+3. Run `setup` and `services.up`, then the agent with the brief (`GH_TOKEN` only in the agent's and git's
+   environment).
+4. Heartbeat and stream the log while it runs.
+5. Afterwards: `cleanup`, `services.down`, stop what the agent left running, delete the folder.
+
+## Reports
+
+### done (implement)
+
+```http
+POST /api/jobs/run_V1xk…/report
+{"kind": "done", "pr_urls": ["https://github.com/acme/shop/pull/41"], "test_cmd": "npm test",
+ "test_output": "…last lines of the run…", "usage": {"input_tokens": 182000, "output_tokens": 9100, "source": "measured"}}
+```
+
+The server checks the pull request through its GitHub App before it accepts:
+
+- it is an open pull request of the project's repository, from branch `KEY`;
+- its body has `## Testing` with the exact `test_cmd`, `## Acceptance criteria` and `## Requirements` when the
+  ticket has them, and the sections `pull_request.required_sections` names;
+- `pull_request.skill_must_change` is among its changed files;
+- no two paths differ only by letter case, and no added line is a conflict marker.
+
+A problem gives 400 with every problem in `error`; the job stays yours (fix the pull request and report again).
+Accepted: the ticket is in review and waits for CI (`ci_state: pending`). The test output is kept as notes; CI is
+the proof:
+
+- all checks pass (or the config's `pull_request.required_checks`): ready for review;
+- a check fails: back to to-do, ahead of the queue, with the failed checks and their links;
+- no checks for 30 minutes: blocked ("This repository has no CI checks on the pull request.");
+- conflicts with the base branch: back to to-do with a "rebase" note.
+
+### need_help
+
+```http
+POST /api/jobs/run_V1xk…/report
+{"kind": "need_help", "note": "Which service owns the cart total?"}
+```
+
+The ticket is blocked with the note until an owner answers it. The branch and pull request stay.
+
+### review
+
+```http
+POST /api/jobs/run_Q9…/report
+{"kind": "review", "outcome": "approved", "merged": true}
+```
+
+`outcome` is `approved`, `changes_requested`, or `commented_approve` (single-member projects). The server checks
+GitHub first and changes nothing when it does not match:
+
+- `merged: true`: the pull request is merged. The ticket is done.
+- `approved`: the reviewer's GitHub account (the user's login) approved the latest commit. The ticket stays in
+  review, ready to merge.
+- `changes_requested`: that account requested changes. The ticket goes back to to-do ahead of the queue, with
+  the review comments, and its author's agent gets it first.
+- `commented_approve` / single-member `changes_requested`: a review or comment by that account since the job
+  started.
+
+Merging and reviewing are done by the agent with the user's own token (`gh pr review`, `gh pr merge
+--<merge_method>`). The server only reads GitHub.
+
+A person's comment or changes-requested review on GitHub, after the review started, also sends the ticket back
+to to-do.
+
+### draft
+
+```http
+POST /api/jobs/run_D2…/report
+{"kind": "draft", "answer": {"summary": "…", "links": [], "tickets": [{…}]}}
+```
+
+The answer is checked like a server-run draft: `status` is `ready` (an owner accepts it on the Requirements
+page) or `failed` with `error`.
+
+## Release
+
+```http
+POST /api/jobs/run_V1xk…/release
+{"reason": "node >= 20 is not installed on this machine", "usage": {…}}
+```
+
+## Example: a minimal loop
+
+```sh
+H="Authorization: Bearer $TR_TOKEN"
+job=$(curl -sf -H "$H" -X POST "$TR/api/jobs/next" -d '{"machine":"mbp","agent":"claude"}') || exit 0
+run=$(echo "$job" | jq -r .run_id)
+echo "$job" | jq -r .brief > brief.md
+( while sleep 60; do curl -s -H "$H" -X POST "$TR/api/jobs/$run/heartbeat" -d '{}' >/dev/null; done ) & beat=$!
+claude -p "$(cat brief.md)" --output-format stream-json | while read -r line; do
+  jq -n --arg l "$line" '{lines: [$l]}' | curl -s -H "$H" -X POST "$TR/api/jobs/$run/log" -d @- >/dev/null
+done
+kill $beat
+```
+
+The agent itself finishes with `tr report …`, which posts to `/api/jobs/{run}/report` for the run `tr` is
+working on.

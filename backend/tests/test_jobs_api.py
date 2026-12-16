@@ -1,0 +1,109 @@
+"""The jobs API (routers/jobs.py) with bearer tokens, as `tr` uses it. GitHub is a FakeGitHub."""
+
+from __future__ import annotations
+
+import pytest
+
+from _api_fixtures import client, env, sign_in  # noqa: F401
+from _github_fixtures import app_env, repo_routes  # noqa: F401
+from _jobs_fixtures import REPO, check, member, pr_obj, pr_routes, ticket, user
+from ticket_runner.db import open_database
+from ticket_runner.services.tokens import create_token
+
+PR = f"https://github.com/{REPO}/pull/5"
+
+
+@pytest.fixture
+def shop(client, app_env):
+    """acme/shop with the App installed, started, two members with API tokens, one ticket."""
+    app_env.routes.update(repo_routes(REPO, {"ticket-runner.yml": "test: npm test\n", "AGENTS.md": "# A\n"}))
+    h = sign_in(client)
+    r = client.post("/api/projects", json={"name": "Shop", "key_prefix": "S", "github_repo": REPO}, headers=h)
+    assert r.status_code == 201, r.text
+    pid = r.json()["project"]["id"]
+    assert client.post(f"/api/projects/{pid}/start", headers=h).status_code == 200
+    db = open_database()
+    try:
+        people = {}
+        for login, gid in (("alice", 1), ("bob", 2), ("olga", 3), ("zed", 4)):
+            u = user(db, login, gid)
+            _, token = create_token(db, int(u["id"]), login + "-laptop")
+            people[login] = {"id": int(u["id"]), "h": {"Authorization": "Bearer " + token}}
+        member(db, pid, {"id": people["alice"]["id"]})
+        member(db, pid, {"id": people["bob"]["id"]})
+        member(db, pid, {"id": people["olga"]["id"]}, "owner")
+        ticket(db, pid, "S-1")
+    finally:
+        db.close()
+    return {"pid": pid, "admin": h, "fake": app_env, **people}
+
+
+def test_next_heartbeat_log_and_chat(client, shop):
+    a = shop["alice"]["h"]
+    r = client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude"}, headers=a)
+    assert r.status_code == 200, r.text
+    job = r.json()
+    assert job["kind"] == "implement" and job["ticket"]["key"] == "S-1" and job["project"]["github_repo"] == REPO
+    assert "tr report done" in job["brief"]
+    run_id = job["run_id"]
+    assert client.post("/api/jobs/next", json={"machine": "box", "agent": "codex"}, headers=shop["bob"]["h"]).status_code == 204
+    assert client.post("/api/jobs/next", json={"machine": "box", "agent": "codex"}, headers=shop["zed"]["h"]).status_code == 403
+    r = client.post(f"/api/jobs/{run_id}/heartbeat", json={"usage": {"input_tokens": 5, "output_tokens": 1}}, headers=a)
+    assert r.status_code == 200 and r.json()["lease_expires_at"]
+    assert client.post(f"/api/jobs/{run_id}/heartbeat", json={}, headers=shop["bob"]["h"]).status_code == 404
+    r = client.post(f"/api/jobs/{run_id}/log", json={"lines": ['{"type":"assistant","message":{"content":"Working on it"}}']},
+                    headers=a)
+    assert r.status_code == 200, r.text
+    chat = client.get("/api/tickets/S-1/chat", headers=a).json()
+    assert {"role": "agent", "text": "Working on it"} in chat["entries"]
+    mine = client.get("/api/jobs/mine", headers=a).json()["runs"]
+    assert [m["run_id"] for m in mine] == [run_id] and mine[0]["usage"]["input_tokens"] == 5
+    board = client.get(f"/api/projects/{shop['pid']}/board", headers=shop["admin"]).json()
+    card = board["columns"][1]["tickets"][0]
+    assert card["claim"]["login"] == "alice" and card["claim"]["machine"] == "mbp" and card["usage_total"]["total_tokens"] == 6
+
+
+def test_report_done_through_the_api_and_release(client, shop):
+    a = shop["alice"]["h"]
+    job = client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude"}, headers=a).json()
+    shop["fake"].routes.update(pr_routes(pr_obj(body="## Testing\n\n`npm test`\n"), files=[{"filename": "x.py", "status": "added"}],
+                                         checks=[check("test", "success")]))
+    r = client.post(f"/api/jobs/{job['run_id']}/report", json={"kind": "done", "pr_urls": [PR], "test_cmd": "npm test",
+                                                               "test_output": "ok", "usage": {"output_tokens": 3}}, headers=a)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "in_review" and r.json()["ci_state"] == "passed"
+    card = client.get("/api/tickets/S-1", headers=a).json()["ticket"]
+    assert card["status"] == "in_review" and card["ci_state"] == "passed" and card["author"]["login"] == "alice"
+    assert client.post(f"/api/jobs/{job['run_id']}/release", json={"reason": "x"}, headers=a).status_code == 409
+    review = client.post("/api/jobs/next", json={"machine": "box", "agent": "codex"}, headers=shop["bob"]["h"]).json()
+    assert review["kind"] == "review" and review["merge_method"] == "merge"
+    r = client.post(f"/api/jobs/{review['run_id']}/release", json={"reason": "no time"}, headers=shop["bob"]["h"])
+    assert r.status_code == 200
+    assert client.get("/api/tickets/S-1", headers=a).json()["ticket"]["reviewer"] is None
+
+
+def test_report_done_problems_are_400(client, shop):
+    a = shop["alice"]["h"]
+    job = client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude"}, headers=a).json()
+    shop["fake"].routes.update(pr_routes(pr_obj(ref="other")))
+    r = client.post(f"/api/jobs/{job['run_id']}/report", json={"kind": "done", "pr": PR, "test_cmd": "npm test"}, headers=a)
+    assert r.status_code == 400 and "branch must be S-1" in r.json()["error"]
+    assert client.post(f"/api/jobs/{job['run_id']}/report", json={"kind": "nope"}, headers=a).status_code == 400
+    r = client.post(f"/api/jobs/{job['run_id']}/report", json={"kind": "need_help", "note": "Stuck."}, headers=a)
+    assert r.status_code == 200
+    assert client.get("/api/tickets/S-1", headers=a).json()["ticket"]["status"] == "need_help"
+
+
+def test_assignee(client, shop):
+    o, m = shop["olga"]["h"], shop["alice"]["h"]
+    r = client.put("/api/tickets/S-1/assignee", json={"user_id": shop["bob"]["id"]}, headers=o)
+    assert r.status_code == 200 and r.json()["assignee"]["login"] == "bob"
+    assert client.put("/api/tickets/S-1/assignee", json={"user_id": shop["bob"]["id"]}, headers=m).status_code == 403
+    assert client.put("/api/tickets/S-1/assignee", json={"user_id": shop["zed"]["id"]}, headers=o).status_code == 400
+    assert client.get("/api/tickets/S-1", headers=o).json()["ticket"]["assignee"]["login"] == "bob"
+    assert client.post("/api/jobs/next", json={"machine": "m", "agent": "claude"}, headers=m).status_code == 204
+    assert client.put("/api/tickets/S-1/assignee", json={"user_id": None}, headers=o).json()["assignee"] is None
+
+
+def test_cookie_requests_need_csrf(client, shop):
+    assert client.post("/api/jobs/next", json={"machine": "m", "agent": "claude"}, headers={}).status_code in (401, 403)

@@ -52,9 +52,10 @@ Project-scoped responses carry the caller's `role` (`admin`|`owner`|`member`), `
 | Who | Routes |
 |---|---|
 | anyone | `GET /api/session`, `POST /api/session/login\|logout`, `GET /api/auth/github/*`, `POST /api/device/start\|token`, `POST /api/github/webhook` (HMAC) |
-| signed in | `GET /api/projects` (only visible ones), `GET /api/projects/directory`, `POST /api/projects/{id}/join\|leave`, `/api/tokens*`, `GET /api/device`, `POST /api/device/approve` |
+| signed in | `GET /api/projects` (only visible ones), `GET /api/projects/directory`, `POST /api/projects/{id}/join\|leave`, `/api/tokens*`, `GET /api/device`, `POST /api/device/approve`, `GET /api/jobs/mine`, the caller's own runs under `/api/jobs/{run_id}/*` |
+| member+ (jobs) | `POST /api/jobs/next` for their approved project (the admin: any project) |
 | member+ | `GET` board, ticket-form, ticket, ticket history, chat, map, requirements, project detail, style, style-page, members, file download, github, skills, proposals (members: their own); propose ticket create/edit/delete/requeue, requirement writes, import, drafts queue; withdraw their own proposal; `GET /api/me/proposals` |
-| owner+ | `PUT /api/projects/{id}` and parallel/auto-approve/cypress-directory, start/stop, documents, style writes, `POST github/refresh`, `GET export`, ticket create/edit/delete/move/requeue/stop directly, file upload/delete, import, requirement writes, drafts queue/accept/discard/retry, approve/reject proposals |
+| owner+ | `PUT /api/projects/{id}` and parallel/auto-approve/cypress-directory, start/stop, documents, style writes, `POST github/refresh`, `GET export`, ticket create/edit/delete/move/requeue/stop/assignee directly, file upload/delete, import, requirement writes, drafts queue/accept/discard/retry, approve/reject proposals |
 | admin | `POST /api/projects`, `DELETE /api/projects/{id}`, `/api/admin/requests*`, `PUT\|DELETE /api/projects/{id}/members/{user_id}` |
 
 ## Session and sign-in
@@ -124,7 +125,7 @@ has `pending_proposals` (a count for owners and the admin, null for a member).
 | PUT | `/api/projects/{id}/parallel` | `{parallel: 1-8}` | `{project}` |
 | PUT | `/api/projects/{id}/auto-approve` | `{auto_approve: bool}` | `{project}` |
 | PUT | `/api/projects/{id}/cypress-directory` | `{cypress_directory}` (`""` clears it) | `{project}` |
-| POST | `/api/projects/{id}/start` | | `{project}`. Only turns the project on; the worker (`ticket-runner worker`) claims on its next tick |
+| POST | `/api/projects/{id}/start` | | `{project}`. Only turns the project on; the worker (`ticket-runner worker`) claims on its next tick. A GitHub project instead starts handing out jobs to its members' agents (see Jobs); a worker restart does not turn it off |
 | POST | `/api/projects/{id}/stop` | | `{project}`. `runner` is `stopping` while a ticket is still in progress, else `off` |
 | POST | `/api/projects/{id}/documents` | `{role: "skill"\|"knowledge", title, body}` | 201 `{id, notice}` |
 | PUT | `/api/projects/{id}/documents/{doc_id}` | `{role, title, body}` | `{id, notice}` |
@@ -185,7 +186,8 @@ build: [npm run build]           # must pass before push (was "Required build co
 services: {up: ..., down: ...}
 cleanup: [...]
 after_merge: [...]               # was "After merge command:" in a skill
-pull_request: {required_sections: [Screenshots], skill_must_change: .agents/skills/project/SKILL.md}
+pull_request: {required_sections: [Screenshots], skill_must_change: .agents/skills/project/SKILL.md,
+               required_checks: [test]}   # the CI checks that must pass; default: every check on the pull request
 review: {merge_method: merge|squash|rebase}   # default merge
 ```
 
@@ -212,16 +214,18 @@ review: {merge_method: merge|squash|rebase}   # default merge
   - `installation` (created, deleted, suspend, unsuspend) and `installation_repositories`: set or clear the
     projects' installation id.
   - `push` to a project's base branch: marks the config stale; the worker's next tick reads ticket-runner.yml and the skills again.
-  - `pull_request`, `pull_request_review`, `check_run`, `check_suite` and `status` on a project repository: update
-    the `pr_state` cache:
+  - `pull_request`, `pull_request_review`, `pull_request_review_comment`, `issue_comment` (on a pull request),
+    `check_run`, `check_suite` and `status` on a project repository: update the `pr_state` cache:
     `{repo, number, head_ref, head_sha, state, merged, mergeable, author_login, reviews: {by_user, approved,
-    changes_requested}, checks: {total, pending, success, failure, names_failed, runs}}`.
+    changes_requested}, checks: {total, pending, success, failure, names_failed, runs, urls}, comments: [{id, author,
+    body, created_at, url, kind: review|inline|comment, state, bot}]}`.
     A new head sha starts with no checks. `check_suite` reads every check of the sha again through the App.
+  - Every `pr_state` change runs the CI gate for the in-review tickets of that pull request (see Jobs).
   - Anything else: `result: "ignored"`.
 
 The worker polls as a fallback, without the App it skips this. It reads ticket-runner.yml again for every
-project last checked more than 10 minutes ago. It refreshes `pr_state` for the pull requests of tickets that are
-not done, at most 50 per tick, each at most every 5 minutes.
+project last checked more than 10 minutes ago. It refreshes `pr_state` (reviews, comments and checks) for the pull
+requests of tickets that are not done, at most 50 per tick, each at most every 5 minutes.
 
 ## Board and tickets (index.php, chat.php)
 
@@ -248,9 +252,18 @@ It returns:
  spec: object|null, criteria: [{id, criterion, verification, threshold, covers: []}],
  requirements: [{id, text, proved_by: [ac ids]}], files: [File], has_chat: bool, editable: bool,
  created_at, updated_at,
+ // the jobs API (GitHub projects; null / "" otherwise):
+ claim: Person+Run|null,      // in progress: who is implementing it
+ reviewer: Person+Run|null,   // in review: who is reviewing it
+ author: Person|null,         // whose agent opened the pull request
+ assignee: Person|null,       // an owner's assignment: that member's agent gets it first, nobody else's
+ ci_state: ""|"pending"|"passed"|"failed"|"none", review_rounds,
+ usage_total: {input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, total_tokens, cost_usd, runs}|null,
  // board only:
  position (1-based in its column), movable, can_move_up, can_move_down}
 ```
+
+`Person` = `{id, login, avatar_url}`. `Run` adds `{machine, agent, since, last_heartbeat, lease_expires_at}`.
 
 `File` = `{id, filename, mime, size, is_image, url: "/api/files/{id}", created_at}`
 
@@ -275,6 +288,7 @@ dod, requirements, criteria: [{id, criterion, verification, threshold, covers}],
 | POST | `/api/tickets/{key}/requeue` | `{answer?}` (need_help only) | `{key}` |
 | POST | `/api/tickets/{key}/stop` | | `{key}`. Stops the agent and returns the ticket to to-do. 400 when it is not running |
 | GET | `/api/tickets/{key}/history` | | `{key, events: Event[]}`, oldest first. Members+ |
+| PUT | `/api/tickets/{key}/assignee` | `{user_id: int\|null}` | `{key, assignee: Person\|null, notice}`. Owner+. 400 when the user is not an approved member of the project |
 | GET | `/api/tickets/{key}/chat` | | `{ticket: {key, summary, status, project_id}, entries: [{role: agent\|you\|tool\|note, text}]}` |
 
 For a member, create, edit, delete and requeue return 202 `{proposal, notice}` instead (see Proposals).
@@ -282,7 +296,10 @@ For a member, create, edit, delete and requeue return 202 `{proposal, notice}` i
 `Event` = `{id, project_id, ticket_key, kind, label, detail: object, user: {id, login, avatar_url}|null, created_at}`.
 Kinds: `proposal_created|proposal_approved|proposal_rejected|proposal_withdrawn`, and the changes themselves,
 made by an owner directly or by an approved proposal (`detail.proposal` then names it): `ticket_created`,
-`ticket_edited`, `ticket_deleted`, `ticket_requeued`, `requirement_added|edited|deleted`, `import`, `draft_queued`.
+`ticket_edited`, `ticket_deleted`, `ticket_requeued`, `ticket_assigned`, `requirement_added|edited|deleted`, `import`,
+`draft_queued`. The jobs API adds `job_claimed`, `job_released`, `job_expired`, `job_done`, `job_need_help`,
+`job_draft`, `review_approved|changes_requested|merged`, and the CI gate's own (no user): `ci_passed`, `ci_failed`,
+`ci_none`, `merged`, `pr_closed`, `changes_requested`, `not_mergeable`.
 Events with no ticket (requirements, imports, drafts) have `ticket_key: ""`.
 
 `options` = `{epics: [{id, name, description}], dependency_groups: [{group, label, tickets: [{key, summary,
@@ -386,6 +403,66 @@ project the agent was working on). For `DELETE`, pass them as query parameters.
 | POST | `/api/proposals/{id}/approve` | `{payload?, note?, force?}` | `{proposal, notice}`. Owner+ (a member 403). `payload` replaces the proposal's (edit then approve) and is checked the same way. 400 with the service message when it no longer applies; 409 when stale |
 | POST | `/api/proposals/{id}/reject` | `{note?}` | `{proposal, notice}`. Owner+ |
 | POST | `/api/proposals/{id}/withdraw` | | `{proposal, notice}`. The proposer only (others 403), while pending |
+
+## Jobs (agents on people's machines)
+
+For projects with a `github_repo`, the server never starts an agent. Members' `tr` take jobs here; the full
+protocol, with examples, is in `docs/agents-protocol.md`. Projects without a `github_repo` keep the server-run
+agent (the worker's `run_once`) exactly as before.
+
+A project hands out jobs only when it has a `github_repo`, the App installed, no `config_error`, and `runner` is
+`on`. The ticket statuses stay the same five; in review, `ci_state` says `pending` (awaiting CI) or `passed`
+(ready for review), and `reviewer` is set while someone reviews it.
+
+`Usage` = `{input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd?, model?, source:
+"measured"|"self_reported"}`: the run's running totals so far (not deltas). Every body below may carry `usage`.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| POST | `/api/jobs/next` | `{machine, agent, kinds?: ["implement","review","draft"], project_id?}` | 200 `Job`, or 204 when there is nothing to do. 403 when the caller is not an approved member (the admin may name any project) |
+| POST | `/api/jobs/{run_id}/heartbeat` | `{usage?}` | `{run_id, lease_expires_at}`. Extends the lease by `JOB_LEASE_SECONDS` (1800) |
+| POST | `/api/jobs/{run_id}/log` | `{lines: [string]}` | `{run_id, bytes}`. Appended to the ticket's agent log (the chat view). At most 256 KB a call |
+| POST | `/api/jobs/{run_id}/release` | `{reason, usage?}` | `{run_id, notice}`. Implement: back to to-do, branch and pull request kept. Review: the reviewer is cleared. Draft: queued again |
+| POST | `/api/jobs/{run_id}/report` | `{kind: "done", pr_urls: [url], test_cmd, test_output?}` | `{run_id, key, status: "in_review", ci_state, notice}`. 400 with every problem; the ticket stays in progress |
+| POST | `/api/jobs/{run_id}/report` | `{kind: "need_help", note}` | `{run_id, notice}`. The ticket is blocked with the note (a draft fails) |
+| POST | `/api/jobs/{run_id}/report` | `{kind: "review", outcome: "approved"\|"changes_requested"\|"commented_approve", merged?, note?}` | `{run_id, key, status, notice}`. Verified on GitHub first: 400 when it does not match |
+| POST | `/api/jobs/{run_id}/report` | `{kind: "draft", answer: object\|string}` | `{run_id, draft_id, status: "ready"\|"failed", error, notice}` |
+| GET | `/api/jobs/mine` | | `{runs: [{run_id, kind, project_id, ticket_key, draft_id, machine, agent, started_at, last_heartbeat, lease_expires_at, ended_at, outcome, usage}]}`: the caller's open runs |
+
+A run belongs to whoever took it: anyone else gets 404. A run that ended (reported, released, expired, or its
+ticket moved on) gets 409.
+
+`Job`:
+
+```
+{run_id, kind: "implement"|"review"|"draft", project: {id, name, github_repo, base_branch},
+ lease_expires_at, lease_seconds, config: <the normalised ticket-runner.yml>,
+ ticket?: {key, summary, description, status, branch, pr_urls, depends_on, acceptance_criteria, requirements,
+           review_rounds, files: [{id, filename, url}]},
+ draft?: {id, requirement_ids, note},
+ review_mode?: "approve"|"comment",    // review jobs: "comment" in a single-member project
+ merge_method?: "merge"|"squash"|"rebase",
+ brief: "<markdown for the agent: the ticket, the skills, the rules, the commands>"}
+```
+
+**Server checks on `report done`** (through the App): each URL is an open pull request of the project's
+repository whose head branch is the ticket key; the body has `## Testing` with the exact `test_cmd`, and
+`## Acceptance criteria` / `## Requirements` when the ticket has them, plus `pull_request.required_sections`;
+`pull_request.skill_must_change` is among the changed files; no paths that differ only by case; no conflict markers
+in the added lines. The test output is stored as the ticket's evidence, labelled "Agent-reported test run (not
+proof; CI is)".
+
+**CI gate** (every `pr_state` change, and the worker for the no-CI timeout), for in-review tickets:
+- merged: done; closed without merge: need_help;
+- a changes-requested review or a comment after the review started, by someone other than the author or the
+  active reviewer: back to to-do, ahead of the queue, with the comments;
+- conflicts (`mergeable` false): back to to-do with a "rebase on the base branch" note;
+- any failed check (only `required_checks` when listed): back to to-do with the failed checks and their links;
+- every check passed: `ci_state` passed (ready for review);
+- no checks for `CI_NONE_MINUTES` (30): need_help "This repository has no CI checks on the pull request.".
+
+The worker also expires leases every tick: an implementation goes back to to-do with a "continue" note (after
+`AGENT_QUIET_RETRIES` returns it is blocked), a review frees the ticket, a draft is queued again.
 
 ## Map (map.php)
 

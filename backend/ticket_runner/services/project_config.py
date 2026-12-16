@@ -94,6 +94,8 @@ class Services(_Strict):
 class PullRequest(_Strict):
     required_sections: list[str] = Field(default_factory=list)
     skill_must_change: str | None = None
+    # The CI checks that must pass before review. Empty: every check on the pull request must pass.
+    required_checks: list[str] = Field(default_factory=list)
 
     @field_validator("required_sections", mode="after")
     @classmethod

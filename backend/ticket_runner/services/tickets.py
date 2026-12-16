@@ -82,11 +82,19 @@ def list_tickets(db: sqlite3.Connection, project_id: int | None = None) -> list[
     return fetch_all(db, "SELECT * FROM tickets WHERE project_id = :project ORDER BY created_at ASC, id ASC", {"project": project_id})
 
 
-def claim_next_ticket(db: sqlite3.Connection, project_ids: list[int] | None = None) -> dict | None:
+CLAIM_COLUMNS = ("claim_user_id", "claim_machine", "claim_agent", "claim_run_id", "lease_expires_at")
+
+
+def claim_next_ticket(db: sqlite3.Connection, project_ids: list[int] | None = None, user_id: int | None = None,
+                      claim: dict[str, Any] | None = None) -> dict | None:
     """Claim the next ready to-do ticket.
 
     None claims any project (bin/run.php). A list claims only those projects. Empty claims none.
     A project claims another ticket only while it has fewer in progress than its limit. Dependencies still apply.
+
+    user_id (the jobs API): tickets assigned to that user come first and tickets assigned to someone else are
+    skipped; among tickets sent back by review, the ones this user authored come first. claim sets the claim
+    columns (CLAIM_COLUMNS) in the same UPDATE.
     """
     if project_ids is not None and len(project_ids) == 0:
         return None
@@ -102,7 +110,17 @@ def claim_next_ticket(db: sqlite3.Connection, project_ids: list[int] | None = No
             holders, params = sql_int_in("project", project_ids)
             sql += " AND project_id IN (" + holders + ")"
         # Review feedback first, then a position set on the board, then oldest, then file order.
-        sql += """ ORDER BY CASE WHEN COALESCE(claim_boost, 0) > 0 THEN 0 ELSE 1 END,
+        sql += " ORDER BY "
+        if user_id is not None:
+            # The jobs API: this user's assigned tickets first; someone else's are skipped. Among review
+            # feedback, the original author's own tickets first.
+            sql = sql.replace(" ORDER BY ", " AND (assignee_id IS NULL OR assignee_id = :uid) ORDER BY ")
+            sql += """CASE WHEN assignee_id = :uid THEN 0 ELSE 1 END,
+                      CASE WHEN COALESCE(claim_boost, 0) > 0 THEN 0 ELSE 1 END,
+                      CASE WHEN COALESCE(claim_boost, 0) > 0 AND author_user_id = :uid THEN 0 ELSE 1 END,
+                      """
+            params["uid"] = int(user_id)
+        sql += """CASE WHEN COALESCE(claim_boost, 0) > 0 THEN 0 ELSE 1 END,
                       COALESCE(claim_boost, 0) ASC,
                       CASE WHEN queue_order IS NULL THEN 1 ELSE 0 END,
                       queue_order ASC,
@@ -124,15 +142,23 @@ def claim_next_ticket(db: sqlite3.Connection, project_ids: list[int] | None = No
         if row is None:
             return None
         now = now_iso()
+        sets = ""
+        update: dict[str, Any] = {"now": now, "id": row["id"]}
+        for column, value in (claim or {}).items():
+            if column not in CLAIM_COLUMNS:
+                raise RuntimeError("Unknown claim column " + column)
+            sets += ", " + column + " = :c_" + column
+            update["c_" + column] = value
         cur = db.execute(
-            """UPDATE tickets SET status = 'in_progress', queue_order = NULL, updated_at = :now
-             WHERE id = :id AND status = 'todo'""",
-            {"now": now, "id": row["id"]},
+            "UPDATE tickets SET status = 'in_progress', queue_order = NULL, updated_at = :now" + sets
+            + " WHERE id = :id AND status = 'todo'",
+            update,
         )
         if cur.rowcount != 1:
             return None
     row["status"] = "in_progress"
     row["updated_at"] = now
+    row.update(claim or {})
     return row
 
 
@@ -257,8 +283,10 @@ def stop_running_ticket(db: sqlite3.Connection, key: str, reason: str = "Stopped
     line = reason
     if line not in note:
         note = line if note == "" else note + "\n\n" + line
+    # A job's claim (an agent on someone's machine) ends too: its next heartbeat is refused.
     cur = db.execute(
-        """UPDATE tickets SET status = 'todo', help_note = :note, queue_order = NULL, updated_at = :now
+        """UPDATE tickets SET status = 'todo', help_note = :note, queue_order = NULL, updated_at = :now,
+            claim_user_id = NULL, claim_machine = '', claim_agent = '', claim_run_id = '', lease_expires_at = ''
          WHERE ticket_key = :key AND status = 'in_progress'""",
         {"note": note, "now": now_iso(), "key": key},
     )

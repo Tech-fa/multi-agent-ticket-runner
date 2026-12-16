@@ -9,7 +9,9 @@ bin/unstick.php and the pid files a web request used to manage.
 - Every RUNNER_INTERVAL_SECONDS (and once at start) it settles stopping projects and, when any project is
   started or still finishing, runs run_once over the started ones: drafts, the agent watch, the cleanup
   sweep, review and claiming. It also polls GitHub through the App (github_sync.poll_github), the fallback
-  for missed webhooks; that step is skipped when the App is not configured.
+  for missed webhooks; that step is skipped when the App is not configured. Then the jobs step: expired job
+  leases go back to the queue and pull requests without CI are flagged (services/jobs.tick). run_once only
+  runs projects without a GitHub repository; a GitHub project's work is done by its members' agents.
 - Every UNSTICK_INTERVAL_SECONDS (300, and once at start) it runs the unstick duties (recover_stuck_runner):
   the agent watch, the cleanup sweep and release_runner_blocks.
 - SIGTERM or SIGINT ends it after the current step. Like the PHP loop when its app stopped, it stops the
@@ -112,6 +114,14 @@ def tick_github_step(db: sqlite3.Connection) -> str:
     return tick_github(db)
 
 
+def tick_jobs_step(db: sqlite3.Connection) -> str:
+    """The jobs API's clock: expired leases go back to the queue, and pull requests with no CI for
+    CI_NONE_MINUTES are blocked. Runs whether or not a project is started."""
+    from .services.jobs import tick
+
+    return tick(db)
+
+
 def tick_unstick(db: sqlite3.Connection) -> str:
     return recover_stuck_runner(db)
 
@@ -167,6 +177,12 @@ def run_worker(
                         log.line(line)
                 except Exception as e:  # noqa: BLE001
                     log.error("github: " + str(e))
+                try:
+                    line = tick_jobs_step(db)
+                    if line:
+                        log.line("jobs: " + line)
+                except Exception as e:  # noqa: BLE001
+                    log.error("jobs: " + str(e))
                 next_run = time.monotonic() + every
             if stop.is_set():
                 break

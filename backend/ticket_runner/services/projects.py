@@ -60,6 +60,17 @@ def project_runner_stopping(project: dict) -> bool:
     return project_runner_state(project) == 2
 
 
+# Projects linked to a GitHub repository. Their tickets are jobs for agents on people's machines
+# (services/jobs.py); the server never starts an agent, watches a process or reviews for them.
+REPO_PROJECTS_SQL = "(SELECT id FROM projects WHERE github_repo <> '')"
+
+
+def legacy_project_ids(db: sqlite3.Connection, project_ids: list[int] | None = None) -> list[int]:
+    """The projects (of project_ids, or all) that the server still runs itself: no GitHub repository."""
+    ids = [int(r["id"]) for r in fetch_all(db, "SELECT id FROM projects WHERE github_repo = '' ORDER BY id ASC")]
+    return ids if project_ids is None else [i for i in ids if i in set(int(p) for p in project_ids)]
+
+
 def running_project_ids(db: sqlite3.Connection) -> list[int]:
     return project_ids_in_states(db, [1])
 

@@ -1,0 +1,138 @@
+"""The jobs API: how `tr` on someone's machine takes work, keeps its lease, streams its log and reports.
+
+Every route needs a login (a bearer API token, or the cookie session with CSRF). A run belongs to the user who
+took it: anyone else gets 404. See docs/agents-protocol.md.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from typing import Any
+
+from fastapi import APIRouter, Request
+from fastapi.responses import Response
+
+from ..deps import SIGNED_IN, ApiError, Db, ok, user_of
+from ..forms import read_body, text
+
+router = APIRouter(prefix="/api", tags=["jobs"], dependencies=SIGNED_IN)
+
+
+def _call(fn, *args, **kwargs) -> Any:
+    """Run a jobs service call and map its errors: not yours 404, forbidden 403, ended 409, bad input 400."""
+    from ...services.jobs import JobEnded, JobForbidden, JobNotFound
+
+    try:
+        return fn(*args, **kwargs)
+    except JobNotFound as e:
+        raise ApiError(404, str(e)) from None
+    except JobForbidden as e:
+        raise ApiError(403, str(e)) from None
+    except JobEnded as e:
+        raise ApiError(409, str(e)) from None
+
+
+def _usage(body: dict) -> Any:
+    return body.get("usage")
+
+
+@router.post("/jobs/next")
+async def jobs_next(request: Request, db: sqlite3.Connection = Db):
+    """{machine, agent, kinds?, project_id?} -> 200 job, or 204 when there is nothing to do."""
+    from ...services.jobs import KINDS, next_job
+
+    body, _ = await read_body(request)
+    kinds = body.get("kinds")
+    if kinds is not None and (not isinstance(kinds, list) or not all(isinstance(k, str) for k in kinds)):
+        raise ValueError("kinds must be a list of implement, review, draft.")
+    project_id = body.get("project_id")
+    if project_id is not None and (isinstance(project_id, bool) or not isinstance(project_id, int)):
+        raise ValueError("project_id must be a number.")
+    job = _call(next_job, db, user_of(request), text(body, "machine"), text(body, "agent"),
+                kinds if kinds is not None else KINDS, project_id)
+    if job is None:
+        return Response(status_code=204)
+    return ok(job)
+
+
+@router.post("/jobs/{run_id}/heartbeat")
+async def jobs_heartbeat(run_id: str, request: Request, db: sqlite3.Connection = Db):
+    from ...services.jobs import heartbeat
+
+    body, _ = await read_body(request)
+    return ok(_call(heartbeat, db, user_of(request), run_id, _usage(body)))
+
+
+@router.post("/jobs/{run_id}/log")
+async def jobs_log(run_id: str, request: Request, db: sqlite3.Connection = Db):
+    from ...services.jobs import append_log
+
+    body, _ = await read_body(request)
+    return ok(_call(append_log, db, user_of(request), run_id, body.get("lines")))
+
+
+@router.post("/jobs/{run_id}/release")
+async def jobs_release(run_id: str, request: Request, db: sqlite3.Connection = Db):
+    from ...services.jobs import release
+
+    body, _ = await read_body(request)
+    return ok(_call(release, db, user_of(request), run_id, text(body, "reason"), _usage(body)))
+
+
+@router.post("/jobs/{run_id}/report")
+async def jobs_report(run_id: str, request: Request, db: sqlite3.Connection = Db):
+    """{kind: done|need_help|review|draft, ...}:
+    - done: {pr_urls: [url] (or pr: url), test_cmd, test_output?}
+    - need_help: {note}
+    - review: {outcome: approved|changes_requested|commented_approve, merged?: bool, note?}
+    - draft: {answer: object|string}
+    Each may carry usage."""
+    from ...services import jobs
+
+    body, _ = await read_body(request)
+    user = user_of(request)
+    kind = text(body, "kind")
+    usage = _usage(body)
+    if kind == "done":
+        urls = body.get("pr_urls")
+        if urls is None:
+            urls = [body.get("pr")] if body.get("pr") else []
+        if not isinstance(urls, list):
+            raise ValueError("pr_urls must be a list of pull request URLs.")
+        return ok(_call(jobs.report_done, db, user, run_id, urls, text(body, "test_cmd"), text(body, "test_output"), usage))
+    if kind == "need_help":
+        return ok(_call(jobs.report_need_help, db, user, run_id, text(body, "note"), usage))
+    if kind == "review":
+        merged = body.get("merged", False)
+        if not isinstance(merged, bool):
+            raise ValueError("merged must be true or false.")
+        return ok(_call(jobs.report_review, db, user, run_id, text(body, "outcome"), merged, text(body, "note"), usage))
+    if kind == "draft":
+        answer = body.get("answer")
+        if not isinstance(answer, (dict, str)):
+            raise ValueError("answer must be the JSON object (or the agent's output text).")
+        return ok(_call(jobs.report_draft, db, user, run_id, answer, usage))
+    raise ValueError("kind must be done, need_help, review or draft.")
+
+
+@router.get("/jobs/mine")
+def jobs_mine(request: Request, db: sqlite3.Connection = Db):
+    from ...services.jobs import my_runs
+
+    return ok({"runs": my_runs(db, user_of(request))})
+
+
+@router.put("/tickets/{key}/assignee")
+async def ticket_assignee(key: str, request: Request, db: sqlite3.Connection = Db):
+    """{user_id: int|null}. Owner+. The assignee must be an approved member of the ticket's project."""
+    from ...services.jobs import set_assignee
+    from .tickets import _ticket_for
+
+    _ticket_for(db, request, key, write=True)
+    body, _ = await read_body(request)
+    user_id = body.get("user_id")
+    if user_id is not None and (isinstance(user_id, bool) or not isinstance(user_id, int)):
+        raise ValueError("user_id must be a number or null.")
+    result = set_assignee(db, user_of(request), key, user_id)
+    who = result["assignee"]["login"] if result["assignee"] else ""
+    return ok({**result, "notice": ("Assigned " + key + " to " + who + ".") if who else ("Unassigned " + key + ".")})

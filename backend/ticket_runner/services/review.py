@@ -413,9 +413,11 @@ def review_once(
         forge_merge_pr(url, dirs)
 
     merge_pr = merge if merge is not None else default_merge
+    # A GitHub project's pull requests are read through the App (services/jobs.py on_pr_state_changed).
     sql = """SELECT * FROM tickets
          WHERE (status = 'in_review'
-            OR (status = 'todo' AND claim_boost > 0 AND pr_urls != ''))"""
+            OR (status = 'todo' AND claim_boost > 0 AND pr_urls != ''))
+           AND project_id NOT IN (SELECT id FROM projects WHERE github_repo <> '')"""
     params: dict[str, Any] = {}
     if project_ids is not None:
         placeholders, params = sql_int_in("project", project_ids)
