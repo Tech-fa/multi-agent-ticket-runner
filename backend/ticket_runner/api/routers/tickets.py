@@ -1,0 +1,469 @@
+"""The board and every ticket action of index.php, plus chat.php."""
+
+from __future__ import annotations
+
+import os
+import re
+import sqlite3
+
+from fastapi import APIRouter, Request
+
+from ... import php
+from ...config import env_value
+from ..deps import (
+    SIGNED_IN,
+    ApiError,
+    Db,
+    attachments_dir,
+    chrome_hue,
+    confirmed,
+    natural_key,
+    ok,
+    project_or_404,
+    reconcile,
+)
+from ..forms import php_files, post_from_ticket_input, read_body, text
+from .projects import project_out
+
+router = APIRouter(prefix="/api", tags=["tickets"], dependencies=SIGNED_IN)
+
+EPIC_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,19}")
+HOST_RE = re.compile(r"https://(?:github\.com|bitbucket\.org)/")
+
+
+# --- pieces of a card --------------------------------------------------------------------------------
+
+def attachment_out(row: dict) -> dict:
+    from ...services.tickets import attachment_is_image
+
+    fid = int(row["id"])
+    return {
+        "id": fid,
+        "filename": str(row["filename"]),
+        "mime": str(row["mime"]),
+        "size": int(row["size"]),
+        "is_image": attachment_is_image(str(row["mime"])),
+        "url": "/api/files/" + str(fid),
+        "created_at": str(row.get("created_at") or ""),
+    }
+
+
+def pr_links(pr_urls: str) -> list[dict]:
+    """index.php pr_chips(): a numbered PR link, a plain pull request link, or text that is not a link."""
+    from ...services.forge import forge_kind, forge_label, forge_pr_number
+
+    out = []
+    for url in re.split(r"\r\n|\n|\r", pr_urls):
+        url = url.strip()
+        if url == "":
+            continue
+        number = forge_pr_number(url)
+        if number is not None:
+            out.append({"url": url, "number": number, "label": "PR " + str(number), "host": forge_label(forge_kind(url))})
+        elif HOST_RE.match(url):
+            out.append({"url": url, "number": None, "label": "Pull request", "host": ""})
+        else:
+            out.append({"url": None, "number": None, "label": url, "host": ""})
+    return out
+
+
+def pr_comments(raw: str) -> list[dict]:
+    """index.php pr_comments_html() as data."""
+    from ...services.review import pr_comments_list
+
+    out = []
+    for row in pr_comments_list(raw):
+        body = str(row.get("body") or "").strip()
+        if body == "":
+            continue
+        author = str(row.get("author") or "").strip()
+        url = str(row.get("url") or "")
+        out.append({"author": author if author != "" else "Comment", "body": body, "url": url if HOST_RE.match(url) else None})
+    return out
+
+
+def has_chat(key: str) -> bool:
+    from ...services.runner import ticket_agent_file
+
+    path = ticket_agent_file(key, "log")
+    return os.path.isfile(path) and os.path.getsize(path) > 0
+
+
+def requirement_text(db: sqlite3.Connection, project_id: int) -> dict[str, str]:
+    from ...services.workitems import work_item_meta
+
+    out: dict[str, str] = {}
+    decoded = php.json_decode(work_item_meta(db, project_id).get("requirements", "{}") or "{}")
+    for rid, req in php.items(decoded or {}):
+        if isinstance(req, dict):
+            out[str(rid)] = str(req.get("text") or "")
+    return out
+
+
+def glossary(db: sqlite3.Connection, project_id: int) -> dict[str, str]:
+    from ...services.workitems import work_item_meta
+
+    out: dict[str, str] = {}
+    for entry in php.values(php.json_decode(work_item_meta(db, project_id).get("glossary", "[]") or "[]") or []):
+        if isinstance(entry, dict) and "term" in entry and "definition" in entry:
+            out[str(entry["term"])] = str(entry["definition"])
+    return out
+
+
+def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict], epics: dict,
+               req_text: dict[str, str]) -> dict:
+    """Everything a card shows. The spec is decoded; links between tickets are keys."""
+    from ...services.tickets import estimate_input
+    from ...services.workitems import criterion_covers, dependency_blockers, item_requirement_ids, ticket_dependencies, ticket_spec
+
+    key = str(ticket["ticket_key"])
+    status = str(ticket["status"])
+    spec = ticket_spec(ticket)
+    epic = str(ticket.get("epic") or "")
+    epic_row = epics.get(epic) if epic != "" else None
+    blockers = dependency_blockers(ticket, status_by_key) if status == "todo" else {}
+    reqs = []
+    if isinstance(spec, dict):
+        for rid in item_requirement_ids(spec):
+            proved_by = [str(ac.get("id", "")) for ac in php.values(spec.get("acceptance_criteria", []))
+                         if isinstance(ac, dict) and rid in criterion_covers(ac)]
+            reqs.append({"id": rid, "text": req_text.get(rid, ""), "proved_by": proved_by})
+    criteria = []
+    if isinstance(spec, dict):
+        for ac in php.values(spec.get("acceptance_criteria", [])):
+            if isinstance(ac, dict):
+                criteria.append({**ac, "covers": criterion_covers(ac)})
+    return {
+        "key": key,
+        "id": int(ticket["id"]),
+        "project_id": php.to_int(ticket.get("project_id") or 0),
+        "status": status,
+        "summary": str(ticket["summary"]),
+        "description": str(ticket["description"]),
+        "epic": epic,
+        "epic_name": str(epic_row["name"]) if epic_row else epic,
+        "epic_description": str(epic_row.get("description") or "") if epic_row else "",
+        "epic_hue": chrome_hue(epic) if epic != "" else None,
+        "phase": None if ticket.get("phase") is None else php.to_int(ticket["phase"]),
+        "priority": str(ticket.get("priority") or ""),
+        "estimate_days": None if ticket.get("estimate_days") is None else php.to_float(ticket["estimate_days"]),
+        "estimate_label": estimate_input(ticket.get("estimate_days")),
+        "max_minutes": php.to_int(ticket["max_minutes"]) if php.to_int(ticket.get("max_minutes") or 0) > 0 else None,
+        "bug_of": str(ticket.get("bug_of") or ""),
+        "help_note": str(ticket.get("help_note") or ""),
+        "evidence": str(ticket.get("evidence") or ""),
+        "pr_urls": [u.strip() for u in re.split(r"\r\n|\n|\r", str(ticket.get("pr_urls") or "")) if u.strip() != ""],
+        "prs": pr_links(str(ticket.get("pr_urls") or "")),
+        "pr_comments": pr_comments(str(ticket.get("pr_comments") or "")),
+        "review_first": status == "todo" and php.to_int(ticket.get("claim_boost") or 0) > 0,
+        "depends_on": ticket_dependencies(ticket),
+        "blockers": [{"key": k, "status": v} for k, v in blockers.items()],
+        "spec": spec,
+        "criteria": criteria,
+        "requirements": reqs,
+        "files": [attachment_out(f) for f in files],
+        "has_chat": has_chat(key),
+        "editable": status != "in_progress",
+        "created_at": str(ticket.get("created_at") or ""),
+        "updated_at": str(ticket.get("updated_at") or ""),
+    }
+
+
+def _ticket_or_404(db: sqlite3.Connection, key: str) -> dict:
+    from ...services.tickets import load_ticket
+
+    try:
+        return load_ticket(db, key)
+    except ValueError:
+        raise ApiError(404, "That ticket does not exist.") from None
+
+
+# --- the board ---------------------------------------------------------------------------------------
+
+@router.get("/projects/{project_id}/board")
+def board(project_id: int, request: Request, epic: str = "", db: sqlite3.Connection = Db):
+    from ...services.forge import forge_checkout_problem
+    from ...services.projects import project_by_id
+    from ...services.tickets import attachments_by_ticket, list_tickets, order_column, ticket_columns
+    from ...services.workitems import list_epics
+
+    project_or_404(db, project_id, request.session)
+    runner_error = reconcile(db)
+    project = project_by_id(db, project_id)
+    assert project is not None
+    all_tickets = list_tickets(db, project_id)
+    epics = list_epics(db, project_id)
+    status_by_key: dict[str, str] = {}
+    progress: dict[str, dict[str, int]] = {}
+    for t in all_tickets:
+        status_by_key[str(t["ticket_key"])] = str(t["status"])
+        e = str(t.get("epic") or "")
+        if e != "":
+            p = progress.setdefault(e, {"total": 0, "done": 0})
+            p["total"] += 1
+            if t["status"] == "done":
+                p["done"] += 1
+    epic_filter = epic if epic != "" and epic in epics else ""
+    columns: dict[str, list[dict]] = {}
+    for t in all_tickets:
+        if epic_filter != "" and t.get("epic") != epic_filter:
+            continue
+        columns.setdefault(str(t["status"]), []).append(t)
+    files = attachments_by_ticket(db)
+    req_text = requirement_text(db, project_id)
+    out_columns = []
+    for status, label in ticket_columns().items():
+        cards = order_column(columns.get(status, []), status)
+        out_cards = []
+        for i, t in enumerate(cards):
+            card = ticket_out(t, status_by_key=status_by_key, files=files.get(str(t["ticket_key"]), []), epics=epics,
+                              req_text=req_text)
+            boosted = php.to_int(t.get("claim_boost") or 0) > 0
+            prev = cards[i - 1] if i > 0 else None
+            nxt = cards[i + 1] if i + 1 < len(cards) else None
+            card["position"] = i + 1
+            card["movable"] = status != "in_progress" and epic_filter == ""
+            card["can_move_up"] = not (prev is None or (status == "todo" and not boosted and php.to_int(prev.get("claim_boost") or 0) > 0))
+            card["can_move_down"] = not (nxt is None or (status == "todo" and boosted and php.to_int(nxt.get("claim_boost") or 0) == 0))
+            out_cards.append(card)
+        out_columns.append({"status": status, "label": label, "count": len(out_cards), "tickets": out_cards})
+    problems = []
+    for field, label in (("directory", "project directory"), ("cypress_directory", "Cypress tests directory")):
+        value = str(project.get(field) or "")
+        problem = forge_checkout_problem(value) if value != "" else ""
+        if problem != "":
+            problems.append({"field": field, "label": label, "problem": problem,
+                             "message": "Pull requests cannot be opened: the " + label + " " + problem + "."})
+    return ok({
+        "project": project_out(project),
+        "runner_error": runner_error,
+        "directory_missing": str(project.get("directory") or "") == "",
+        "checkout_problems": problems,
+        "epic_filter": epic_filter,
+        "epics": [
+            {"id": eid, "name": str(e["name"]), "description": str(e.get("description") or ""), "hue": chrome_hue(eid),
+             "done": progress.get(eid, {}).get("done", 0), "total": progress.get(eid, {}).get("total", 0)}
+            for eid, e in epics.items()
+        ],
+        "columns": out_columns,
+        "total": len(all_tickets),
+        "requirements": req_text,
+        "glossary": glossary(db, project_id),
+    })
+
+
+# --- the ticket form ---------------------------------------------------------------------------------
+
+def form_options(db: sqlite3.Connection, project_id: int, self_key: str, input: dict) -> dict:
+    """What the ticket form offers: epics, dependency choices grouped by epic, priorities, requirement texts."""
+    from ...services.tickets import list_tickets
+    from ...services.workitems import list_epics
+
+    epics = list_epics(db, project_id)
+    choices = [t for t in list_tickets(db, project_id) if str(t["ticket_key"]) != self_key]
+    choices.sort(key=lambda t: natural_key(str(t["ticket_key"])))
+    known = {str(t["ticket_key"]) for t in choices}
+    groups: dict[str, list[dict]] = {}
+    for t in choices:
+        group = str(t.get("epic") or "") or "Other tickets"
+        groups.setdefault(group, []).append({"key": str(t["ticket_key"]), "summary": str(t["summary"]), "status": str(t["status"])})
+    priority_now = str(input.get("priority") or "")
+    priorities = ["must", "should", "could"]
+    if priority_now != "" and priority_now not in priorities:
+        priorities.append(priority_now)
+    try:
+        default_minutes = php.to_int(env_value("WATCHDOG_MAX_MINUTES", "45")) or 45
+    except RuntimeError:
+        default_minutes = 45
+    return {
+        "epics": [{"id": eid, "name": str(e["name"]), "description": str(e.get("description") or "")} for eid, e in epics.items()],
+        "dependency_groups": [
+            {"group": g, "label": g + (" " + str(epics[g]["name"]) if g in epics else ""), "tickets": items}
+            for g, items in groups.items()
+        ],
+        "missing_dependencies": [d for d in input.get("depends_on", []) if d not in known],
+        "priorities": priorities,
+        "requirements": requirement_text(db, project_id),
+        "max_minutes_default": default_minutes,
+    }
+
+
+@router.get("/projects/{project_id}/ticket-form")
+def new_ticket_form(project_id: int, request: Request, epic: str = "", bug_of: str = "", db: sqlite3.Connection = Db):
+    """The blank form behind the plus button. bug_of pre-fills "Report a bug in this ticket"."""
+    from ...services.tickets import list_tickets, ticket_input_from_row
+    from ...services.workitems import list_epics
+
+    project_or_404(db, project_id, request.session)
+    epic_filter = epic if epic != "" and epic in list_epics(db, project_id) else ""
+    blank = {"ticket_key": "", "status": "todo", "summary": "", "description": "", "epic": epic_filter, "priority": "",
+             "phase": None, "estimate_days": None, "depends_on": "", "spec": ""}
+    input = ticket_input_from_row(blank)
+    bug = bug_of.strip()
+    if bug != "" and any(str(t["ticket_key"]) == bug for t in list_tickets(db, project_id)):
+        input["bug_of"] = bug
+        input["summary"] = "Bug in " + bug + ": "
+    return ok({"input": input, "details_open": True, "options": form_options(db, project_id, "", input)})
+
+
+@router.get("/tickets/{key}")
+def ticket_get(key: str, db: sqlite3.Connection = Db):
+    """One ticket with its edit form. input is null while it is in progress (it cannot be edited)."""
+    from ...services.tickets import list_ticket_attachments, ticket_form_has_details, ticket_input_from_row
+    from ...services.workitems import list_epics, ticket_spec, ticket_status_map
+
+    ticket = _ticket_or_404(db, key)
+    project_id = php.to_int(ticket.get("project_id") or 0)
+    card = ticket_out(ticket, status_by_key=ticket_status_map(db), files=list_ticket_attachments(db, key),
+                      epics=list_epics(db, project_id), req_text=requirement_text(db, project_id))
+    editable = ticket["status"] != "in_progress"
+    input = ticket_input_from_row(ticket) if editable else None
+    spec = ticket_spec(ticket)
+    context = spec.get("context") if isinstance(spec, dict) and isinstance(spec.get("context"), dict) else {}
+    needed_by = []
+    for entry in php.values(context.get("needed_by") or []):
+        if isinstance(entry, dict) and "id" in entry:
+            needed_by.append({"id": str(entry["id"]), "title": str(entry.get("title") or "")})
+    return ok({
+        "ticket": card,
+        "editable": editable,
+        "input": input,
+        "details_open": input is not None and (spec is not None or ticket_form_has_details(input)),
+        "needed_by": needed_by,
+        "options": form_options(db, project_id, key, input or {}) if input is not None else None,
+    })
+
+
+@router.post("/projects/{project_id}/tickets")
+async def ticket_create(project_id: int, request: Request, db: sqlite3.Connection = Db):
+    """Create from the full form. JSON (the "input" shape), or multipart with a "data" JSON field and files."""
+    from ...services.tickets import create_ticket_from_form, save_uploaded_files, ticket_input_from_post
+
+    project = project_or_404(db, project_id, request.session)
+    body, uploads = await read_body(request)
+    input = ticket_input_from_post(post_from_ticket_input(body))
+    try:
+        new_key = create_ticket_from_form(db, input, str(project["key_prefix"]), project_id)
+    except sqlite3.Error:
+        raise ApiError(500, "Could not save the ticket.") from None
+    if uploads:
+        with php_files(uploads) as files:
+            try:
+                save_uploaded_files(db, new_key, files, attachments_dir())
+            except ValueError as e:
+                # As on the PHP page, the ticket stays; the files did not.
+                return ok({"error": str(e), "key": new_key}, 400)
+    return ok({"key": new_key, "notice": "Added " + new_key + "."}, 201)
+
+
+@router.put("/tickets/{key}")
+async def ticket_update(key: str, request: Request, db: sqlite3.Connection = Db):
+    from ...services.tickets import save_ticket_edit, save_uploaded_files, ticket_input_from_post
+
+    _ticket_or_404(db, key)
+    body, uploads = await read_body(request)
+    input = ticket_input_from_post(post_from_ticket_input(body))
+    try:
+        save_ticket_edit(db, key, input)
+    except sqlite3.Error:
+        raise ApiError(500, "Could not save the ticket.") from None
+    if uploads:
+        with php_files(uploads) as files:
+            try:
+                save_uploaded_files(db, key, files, attachments_dir())
+            except ValueError as e:
+                # The edit is saved; the files are not. Same shape as create.
+                return ok({"error": str(e), "key": key}, 400)
+    return ok({"key": key, "notice": "Saved " + key + "."})
+
+
+@router.delete("/tickets/{key}")
+def ticket_delete(key: str, confirm: str = "", db: sqlite3.Connection = Db):
+    from ...services.tickets import delete_ticket
+
+    _ticket_or_404(db, key)
+    if not confirmed(confirm):
+        raise ValueError("Tick the box to delete the ticket.")
+    affected = delete_ticket(db, key, attachments_dir())
+    note = "Deleted " + key + "."
+    if affected:
+        note += " Removed it from the dependencies of " + ", ".join(affected) + "."
+    return ok({"notice": note, "affected": affected})
+
+
+@router.post("/tickets/{key}/move")
+async def ticket_move(key: str, request: Request, db: sqlite3.Connection = Db):
+    """direction: up, down or place (with position, 1-based)."""
+    from ...services.tickets import move_ticket
+
+    _ticket_or_404(db, key)
+    body, _ = await read_body(request)
+    position = None
+    raw = text(body, "position") if body.get("position") is not None else ""
+    if raw != "":
+        if re.fullmatch(r"\d{1,4}", raw) is None:
+            raise ValueError("Position must be a whole number.")
+        position = int(raw)
+    move_ticket(db, key, text(body, "direction"), position)
+    return ok({"key": key})
+
+
+@router.post("/tickets/{key}/requeue")
+async def ticket_requeue(key: str, request: Request, db: sqlite3.Connection = Db):
+    from ...services.tickets import requeue_ticket
+
+    _ticket_or_404(db, key)
+    body, _ = await read_body(request)
+    requeue_ticket(db, key, text(body, "answer"))
+    return ok({"key": key})
+
+
+@router.post("/tickets/{key}/stop")
+def ticket_stop(key: str, db: sqlite3.Connection = Db):
+    from ...services.tickets import stop_running_ticket
+
+    _ticket_or_404(db, key)
+    stop_running_ticket(db, key)
+    return ok({"key": key})
+
+
+# --- files -------------------------------------------------------------------------------------------
+
+@router.post("/tickets/{key}/files")
+async def files_upload(key: str, request: Request, db: sqlite3.Connection = Db):
+    from ...services.tickets import list_ticket_attachments, save_uploaded_files
+
+    _ticket_or_404(db, key)
+    _, uploads = await read_body(request)
+    if not uploads:
+        raise ValueError("Choose a file.")
+    with php_files(uploads) as files:
+        save_uploaded_files(db, key, files, attachments_dir())
+    return ok({"files": [attachment_out(f) for f in list_ticket_attachments(db, key)]}, 201)
+
+
+@router.delete("/files/{file_id}")
+def file_remove(file_id: int, db: sqlite3.Connection = Db):
+    from ...services.tickets import delete_attachment
+
+    delete_attachment(db, file_id, attachments_dir())
+    return ok({"id": file_id})
+
+
+# --- chat --------------------------------------------------------------------------------------------
+
+@router.get("/tickets/{key}/chat")
+def ticket_chat(key: str, db: sqlite3.Connection = Db):
+    from ...services.runner import ticket_agent_file, ticket_chat_entries
+
+    ticket = _ticket_or_404(db, key)
+    path = ticket_agent_file(key, "log")
+    raw = ""
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            raw = fh.read()
+    return ok({
+        "ticket": {"key": key, "summary": str(ticket["summary"]), "status": str(ticket["status"]),
+                   "project_id": php.to_int(ticket.get("project_id") or 0)},
+        "entries": ticket_chat_entries(raw),
+    })

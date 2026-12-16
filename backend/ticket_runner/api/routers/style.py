@@ -1,0 +1,67 @@
+"""The project's style page: edit it (project.php #style) and serve it sandboxed (style-page.php)."""
+
+from __future__ import annotations
+
+import sqlite3
+
+from fastapi import APIRouter, Request
+from fastapi.responses import PlainTextResponse, Response
+
+from ..deps import SIGNED_IN, Db, ok, project_or_404
+from ..forms import read_body, text
+
+router = APIRouter(prefix="/api/projects", tags=["style"], dependencies=SIGNED_IN)
+
+# style-page.php: its scripts run, but it gets no access to this app.
+STYLE_PAGE_CSP = (
+    "sandbox allow-scripts; default-src 'none'; img-src data: https:; font-src data: https:; "
+    "style-src 'unsafe-inline' https:; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; "
+    "frame-ancestors 'self'"
+)
+
+
+@router.get("/{project_id}/style")
+def style_get(project_id: int, db: sqlite3.Connection = Db):
+    from ...services.projects import project_style
+
+    project_or_404(db, project_id)
+    return ok({"style": project_style(db, project_id)})
+
+
+@router.put("/{project_id}/style")
+async def style_save(project_id: int, request: Request, db: sqlite3.Connection = Db):
+    """Saving it empty, or with remove: "yes"/true, deletes it."""
+    from ...services.projects import save_project_style
+
+    project_or_404(db, project_id)
+    body, _ = await read_body(request)
+    remove = body.get("remove") in ("yes", True)
+    save_project_style(db, project_id, "" if remove else text(body, "style"))
+    return ok({"notice": "Removed the style page." if remove else "Saved the style page."})
+
+
+@router.delete("/{project_id}/style")
+def style_remove(project_id: int, db: sqlite3.Connection = Db):
+    from ...services.projects import save_project_style
+
+    project_or_404(db, project_id)
+    save_project_style(db, project_id, "")
+    return ok({"notice": "Removed the style page."})
+
+
+@router.get("/{project_id}/style-page")
+def style_page(project_id: int, db: sqlite3.Connection = Db):
+    from ...services.projects import project_style
+
+    body = project_style(db, project_id) if project_id > 0 else ""
+    if body == "":
+        return PlainTextResponse("This project has no style page.", status_code=404,
+                                 headers={"Cache-Control": "private, no-store"})
+    return Response(body, media_type="text/html; charset=utf-8", headers={
+        "Content-Security-Policy": STYLE_PAGE_CSP,
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "private, no-store",
+        # The project page previews it in a frame of this app.
+        "X-Frame-Options": "SAMEORIGIN",
+    })

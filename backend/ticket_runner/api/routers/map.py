@@ -1,0 +1,40 @@
+"""map.php: the whole imported backlog of a project, as data."""
+
+from __future__ import annotations
+
+import sqlite3
+
+from fastapi import APIRouter, Request
+
+from ... import php
+from ..deps import SIGNED_IN, Db, ok, project_or_404
+
+router = APIRouter(prefix="/api/projects", tags=["map"], dependencies=SIGNED_IN)
+
+
+@router.get("/{project_id}/map")
+def map_data(project_id: int, request: Request, db: sqlite3.Connection = Db):
+    """map_view_data() plus the figures map.php computed on the page."""
+    from ...services.map import days_label, map_view_data
+
+    project_or_404(db, project_id, request.session)
+    data = map_view_data(db, project_id)
+    counts = {"todo": 0, "in_progress": 0, "in_review": 0, "need_help": 0, "done": 0}
+    days = 0.0
+    for item in data["items"]:
+        counts[item["st"]] = counts.get(item["st"], 0) + 1
+        days += float(item["d"])
+    overview = data.get("overview")
+    phase_titles: dict[str, str] = {}
+    for phase in php.values(php.get(overview, "phases", []) if isinstance(overview, dict) else []):
+        if isinstance(phase, dict) and "phase" in phase:
+            phase_titles[str(php.to_int(phase["phase"]))] = str(phase.get("title") or "")
+    return ok({
+        **data,
+        "counts": counts,
+        "total_days": days,
+        "total_days_label": days_label(days),
+        "critical_days_label": days_label(float(data["critical_days"])),
+        "phase_titles": phase_titles,
+        "phase_numbers": sorted({int(i["p"]) for i in data["items"]}),
+    })

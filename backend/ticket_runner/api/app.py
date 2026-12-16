@@ -1,0 +1,129 @@
+"""The FastAPI app: the JSON API under /api, and the built SPA (frontend/dist) everywhere else.
+
+Run: .venv/bin/uvicorn ticket_runner.api.app:app --port 8000
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse
+from starlette.datastructures import MutableHeaders
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from ..config import boot
+from .deps import ApiError, frontend_dist, ok
+from .routers import files, imports, map as map_router, projects, requirements, session, style, tickets
+from .session import SessionMiddleware, secret_key
+
+# web_start()'s CSP, plus data: images and no plugins. The SPA has no inline script or style.
+SPA_CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; form-action 'self'; base-uri 'none'; "
+           "object-src 'none'; frame-ancestors 'none'")
+
+
+class SecurityHeaders:
+    """web_start() headers on every response, unless the route set its own (the style page does)."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        is_api = scope.get("path", "").startswith("/api/")
+
+        async def send_wrapper(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers.setdefault("X-Content-Type-Options", "nosniff")
+                headers.setdefault("X-Frame-Options", "DENY")
+                headers.setdefault("Referrer-Policy", "same-origin")
+                headers.setdefault("Content-Security-Policy", SPA_CSP)
+                if is_api:
+                    headers.setdefault("Cache-Control", "no-store")
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
+def _error(status: int, message: str):
+    return ok({"error": message}, status)
+
+
+def create_app() -> FastAPI:
+    boot()
+    app = FastAPI(title="Ticket runner", docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json")
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, exc: StarletteHTTPException):
+        message = exc.detail if isinstance(exc.detail, str) else "Not found."
+        return _error(exc.status_code, message)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        errors = exc.errors()
+        where = ".".join(str(p) for p in errors[0].get("loc", [])) if errors else ""
+        return _error(400, ("Bad value for " + where + ".") if where else "Bad request.")
+
+    @app.exception_handler(ValueError)
+    async def value_error(request: Request, exc: ValueError):
+        # InvalidArgumentException in the PHP: the message is meant for the person.
+        return _error(400, str(exc))
+
+    @app.exception_handler(ModuleNotFoundError)
+    async def missing_module(request: Request, exc: ModuleNotFoundError):
+        name = exc.name or ""
+        if name.startswith("ticket_runner.services."):
+            return _error(503, "Not available yet: " + name.rsplit(".", 1)[-1] + " is not ported.")
+        return _error(500, "That did not work. Nothing was changed.")
+
+    @app.exception_handler(sqlite3.Error)
+    async def db_error(request: Request, exc: sqlite3.Error):
+        return _error(500, "That did not work. Nothing was changed.")
+
+    @app.exception_handler(RuntimeError)
+    async def runtime_error(request: Request, exc: RuntimeError):
+        # RuntimeException: the runner did not start, a file could not be stored, ...
+        return _error(500, str(exc) or "That did not work. Nothing was changed.")
+
+    for module in (session, projects, style, tickets, files, imports, requirements, map_router):
+        app.include_router(module.router)
+
+    @app.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
+    async def api_not_found(rest: str):
+        raise ApiError(404, "Not found.")
+
+    dist = frontend_dist()
+    if os.path.isfile(os.path.join(dist, "index.html")):
+        root = os.path.realpath(dist)
+
+        @app.get("/{path:path}", include_in_schema=False)
+        async def spa(path: str):
+            """A built file when it exists, else index.html so client routes load the app."""
+            if path != "":
+                candidate = os.path.realpath(os.path.join(root, path))
+                if candidate.startswith(root + os.sep) and os.path.isfile(candidate):
+                    return FileResponse(candidate)
+            return FileResponse(os.path.join(root, "index.html"), headers={"Cache-Control": "no-cache"})
+
+    app.add_middleware(SessionMiddleware, key=secret_key)
+    app.add_middleware(SecurityHeaders)
+    return app
+
+
+_app: FastAPI | None = None
+
+
+def __getattr__(name: str):
+    """The module-level `app` uvicorn loads, built on first access so importing this module has no side effects."""
+    global _app
+    if name == "app":
+        if _app is None:
+            _app = create_app()
+        return _app
+    raise AttributeError(name)

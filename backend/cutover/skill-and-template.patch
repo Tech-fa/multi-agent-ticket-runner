@@ -1,0 +1,136 @@
+diff --git a/docs/skill.md b/docs/skill.md
+index 9a288da..9de8ed5 100644
+--- a/docs/skill.md
++++ b/docs/skill.md
+@@ -16,7 +16,7 @@ The checkout has a project skill at the path the prompt names (default `.cursor/
+ - If it does not exist, create it by copying the template path from the prompt. Do this on the ticket branch.
+ - Before you report, update it for what this ticket changed: components and paths, repository layout, commands, libraries chosen, decisions with their reason, gotchas. Describe what exists now, not plans. Keep it short and link to files.
+ - Add one changelog line: `KEY: what changed, in one sentence`.
+-- Commit it on the ticket branch. `report.php` refuses `done` when the branch does not change this file.
++- Commit it on the ticket branch. The `report` command refuses `done` when the branch does not change this file.
+ 
+ ## Work items
+ 
+@@ -41,7 +41,7 @@ When the prompt says the ticket is a work item (`WI-NNN`), the prompt also lists
+ - AC-3: manual checklist docs/verification/WI-005.md. Waiting for sign-off.
+ ```
+ 
+-`report.php` refuses `done` when the section is missing or an id is not mentioned. Do not write "Met" for a result you did not get.
++The `report` command refuses `done` when the section is missing or an id is not mentioned. Do not write "Met" for a result you did not get.
+ 
+ When the item lists requirements (ids like `FR-REG-04` or `NFR-SEC-01`, from the project's specification), build each one completely. A criterion marked `proves FR-...` is the evidence for that requirement. The pull request body also needs this section, one line per requirement:
+ 
+@@ -52,26 +52,26 @@ When the item lists requirements (ids like `FR-REG-04` or `NFR-SEC-01`, from the
+ - NFR-SEC-01: passwords hashed with argon2id in `app/auth/hash.py`. Proved by AC-2.
+ ```
+ 
+-`report.php` refuses `done` when the section is missing or a requirement id is not in it. If a requirement cannot be met within this item, stop with `need_help` and say which and why; do not leave it out silently.
++The `report` command refuses `done` when the section is missing or a requirement id is not in it. If a requirement cannot be met within this item, stop with `need_help` and say which and why; do not leave it out silently.
+ 
+ ## Branch and pull request
+ 
+ - The branch name is the ticket key, for example `T-1`.
+ - Base branch is the one named in the prompt (`BASE_BRANCH`, usually `main`).
+ - Commit on that branch. Push it with `git push -u origin <key>`. Do not force-push. Do not commit on the base branch. Do not merge the pull request.
+-- Open, find, and update the pull request only with `pr.php`, from this checkout. It works out the host (GitHub or Bitbucket) and the credentials from the checkout's origin URL. Never print that URL or copy a token anywhere:
++- Open, find, and update the pull request only with the `pr` command, from this checkout. It works out the host (GitHub or Bitbucket) and the credentials from the checkout's origin URL. Never print that URL or copy a token anywhere:
+ 
+ ```bash
+-php /ABS/ticket-runner/bin/pr.php list --base BASE --head KEY
+-php /ABS/ticket-runner/bin/pr.php create --base BASE --head KEY --title "KEY: summary" --body-file /ABS/ticket-runner/data/pr-body.md
+-php /ABS/ticket-runner/bin/pr.php body --url <pull request url> --body-file /ABS/ticket-runner/data/pr-body.md
++/ABS/ticket-runner/backend/.venv/bin/ticket-runner pr list --base BASE --head KEY
++/ABS/ticket-runner/backend/.venv/bin/ticket-runner pr create --base BASE --head KEY --title "KEY: summary" --body-file /ABS/ticket-runner/data/pr-body.md
++/ABS/ticket-runner/backend/.venv/bin/ticket-runner pr body --url <pull request url> --body-file /ABS/ticket-runner/data/pr-body.md
+ ```
+ 
+-The prompt has the absolute `php` and `pr.php` paths. Use those.
++The prompt has the exact absolute commands (`... pr`, `... report`, `... resource`). Use those.
+ 
+ `data/pr-body.md` is gitignored. Write the pull request body there. Do not commit it.
+ 
+-The body must include this heading and the exact test command you will pass to `report.php`:
++The body must include this heading and the exact test command you will pass to the `report` command:
+ 
+ ```markdown
+ ## Testing
+@@ -87,14 +87,14 @@ When the prompt includes an earlier note, or an earlier conversation, this ticke
+ 
+ - Check out the ticket branch if it exists. Continue on it. Do not open a second branch.
+ - When the prompt includes an earlier conversation, that is the chat from the run that was stopped. Continue that work. Do not start the ticket over.
+-- Run `pr.php list` before `create`. If it prints a URL, push new commits and update that pull request with `pr.php body`. Do not open another pull request.
++- Run `pr list` before `pr create`. If it prints a URL, push new commits and update that pull request with `pr body`. Do not open another pull request.
+ - When the prompt includes review comments, those comments are why this ticket came back. Address them on the same branch and the same pull request. Do not open another pull request.
+ 
+ ## Tests
+ 
+ Run the project's real tests and anything the ticket needs, including every check a work item's acceptance criteria name (the suite named in the repo, or the smallest check that fails before the fix and passes after it).
+ 
+-Then call `report.php`. That script runs `--test-cmd` itself, in this checkout, and stores the command, the exit code, and the output on the ticket. The board shows that capture. It does not show a summary you write.
++Then call the `report` command. It runs `--test-cmd` itself, in this checkout, and stores the command, the exit code, and the output on the ticket. The board shows that capture. It does not show a summary you write.
+ 
+ - Pass the same command you want a reviewer to trust. `npm test`, `php tests/run.php`, and `pytest` are commands. `true`, `echo ok`, and `exit 0` are rejected.
+ - The command must finish by itself. No prompts.
+@@ -107,7 +107,7 @@ Do this when the ticket changes anything a browser shows or runs: pages, compone
+ 
+ You drive Chrome through the `chrome-devtools` MCP server (navigate, click, fill, screenshot, console messages, network requests). Read `~/.cursor/skills/browser-testing-with-devtools/SKILL.md` for the workflow. If the chrome-devtools tools are not available, stop with `need_help`: "chrome-devtools MCP is not available to the agent."
+ 
+-1. Start the app with the browser-check command from the project skill's Commands table. If the table has no such command, work one out and add it to the table on this branch. Register the server with `resource.php` as soon as it starts.
++1. Start the app with the browser-check command from the project skill's Commands table. If the table has no such command, work one out and add it to the table on this branch. Register the server with the `resource` command as soon as it starts.
+ 2. Open every screen and flow the ticket touches. Use each one the way a user would: load it, click through it, submit the forms, and try the error paths the ticket mentions. Take a screenshot of each.
+ 3. After each step, read the console and the network log. Every console error, uncaught exception, failed request, and 4xx or 5xx response is a bug. This includes errors you did not cause when they are on a screen this ticket touches.
+ 4. Fix the cause in the code, reload, and repeat the whole pass. Do not silence an error (an empty `catch`, a removed log line, a skipped request) to get a clean console.
+@@ -130,8 +130,8 @@ Add this to the pull request body:
+ Anything that keeps running after its command returns (a browser or Chrome session, a dev server, a watcher) must be registered as soon as it starts. The prompt has the exact command:
+ 
+ ```bash
+-php /ABS/ticket-runner/bin/resource.php --key KEY --pid <pid> --label "chrome for e2e"
+-php /ABS/ticket-runner/bin/resource.php --key KEY --list
++/ABS/ticket-runner/backend/.venv/bin/ticket-runner resource --key KEY --pid <pid> --label "chrome for e2e"
++/ABS/ticket-runner/backend/.venv/bin/ticket-runner resource --key KEY --list
+ ```
+ 
+ - `$TMPDIR` is this run's own folder. Keep browser profiles (`--user-data-dir`) and temp files there. Do not override it.
+@@ -144,13 +144,13 @@ php /ABS/ticket-runner/bin/resource.php --key KEY --list
+ Done. This moves the ticket to In review. It is finished only after the pull request is approved. A comment on that pull request sends the ticket back to to-do with the comment saved.
+ 
+ ```bash
+-php /ABS/ticket-runner/bin/report.php --key KEY --status done --pr <pull request url> --test-cmd "php tests/run.php"
++/ABS/ticket-runner/backend/.venv/bin/ticket-runner report --key KEY --status done --pr <pull request url> --test-cmd "php tests/run.php"
+ ```
+ 
+ Blocked. The note is the specific question, not a status word:
+ 
+ ```bash
+-php /ABS/ticket-runner/bin/report.php --key KEY --status need_help --note "Which service owns this setting?"
++/ABS/ticket-runner/backend/.venv/bin/ticket-runner report --key KEY --status need_help --note "Which service owns this setting?"
+ ```
+ 
+ Stop after one of those commands. Do not claim or start another ticket.
+diff --git a/templates/stack/ticket-app.sh b/templates/stack/ticket-app.sh
+index b948faa..76820a7 100755
+--- a/templates/stack/ticket-app.sh
++++ b/templates/stack/ticket-app.sh
+@@ -14,7 +14,7 @@
+ #   TICKET_APP_SOURCE   reference database to copy (default coding_db).
+ #   TICKET_APP_BACKEND  backend folder (default web_backend); TICKET_APP_DASHBOARD (default web_dashboard).
+ #   TICKET_APP_RUNNER   ticket runner folder. When set, the API and dashboard are registered with
+-#                       bin/resource.php under the ticket key, so the runner stops them when the ticket ends.
++#                       `ticket-runner resource` (bin/resource.php before the Python port) under the ticket key, so the runner stops them when the ticket ends.
+ #
+ # The copy runs in development mode (the backend sends no email outside production), with its own admin login
+ # created by the backend's admin bootstrap. The login is written to .ticket-app/login.json, never printed.
+@@ -118,7 +118,12 @@ wait_for() {
+ 
+ register() {
+   if [ -n "${TICKET_APP_RUNNER:-}" ]; then
+-    php "$TICKET_APP_RUNNER/bin/resource.php" --key "$KEY" --pid "$1" --label "$2" >/dev/null 2>&1 \
++    local cli="$TICKET_APP_RUNNER/backend/.venv/bin/ticket-runner"
++    if [ -x "$cli" ]; then
++      "$cli" resource --key "$KEY" --pid "$1" --label "$2" >/dev/null 2>&1
++    else
++      php "$TICKET_APP_RUNNER/bin/resource.php" --key "$KEY" --pid "$1" --label "$2" >/dev/null 2>&1
++    fi \
+       || echo "ticket-app: could not register pid $1 with the runner." >&2
+   fi
+ }

@@ -1,0 +1,68 @@
+/* Additions for the SPA. The rest is public/style.css and public/map.css, copied as they are. */
+
+/* The add/edit ticket form opens in a dialog: wider than the import and stop dialogs. */
+dialog.modal.modal-wide { width: min(56rem, calc(100vw - 2rem)); }
+dialog.modal .modal-body > p { margin: 0; }
+.editor-form { gap: 0.6rem; }
+.editor-form .editor-grid label,
+.editor-form .ac label,
+.editor-form .metric label,
+.editor-form > label { display: grid; gap: 0.25rem; }
+.editor-form fieldset { margin: 1rem 0 0; padding: 0; border: 0; }
+.editor-form legend { font-weight: 650; }
+.modal-body .delete { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--line); }
+.modal-body .delete .check { display: flex; align-items: center; gap: 0.35rem; font-weight: 500; }
+
+/* The epic bar: filters the board, done/total per epic. */
+.epic-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin: 0 0 0.75rem;
+}
+.epic-bar a {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.2rem 0.5rem;
+    border: 1px solid var(--line);
+    border-radius: 0.25rem;
+    background: var(--paper);
+    color: var(--ink);
+    font-size: 0.8125rem;
+    text-decoration: none;
+}
+.epic-bar a:hover { border-color: var(--accent); }
+.epic-bar a[aria-current="page"] { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.epic-bar .epic-link { padding: 0 0.3rem; font-size: 0.72rem; }
+
+/* Up/Down sit in a plain div now, not a form. */
+.card-actions .move { display: flex; align-items: center; gap: 0.25rem; }
+
+/* "Add files" on a card: a label that looks like a text button and opens the file picker. */
+.text-button {
+    display: inline-block;
+    padding: 0.2rem 0.4rem;
+    border-radius: 0.25rem;
+    color: var(--ink);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+.text-button:hover, .text-button:focus-within { background: var(--column); }
+.text-button:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Text that keeps its line breaks (nl2br in the PHP). */
+.pre-line { white-space: pre-line; }
+
+/* The import summary. */
+.import-summary { display: grid; gap: 0.25rem; margin: 0; }
+.import-summary div { display: grid; grid-template-columns: 10rem 1fr; gap: 0.5rem; }
+.import-summary dt { color: var(--muted); }
+.import-summary dd { margin: 0; overflow-wrap: anywhere; }
+
+/* The critical path: each step keeps its arrow, id and name together. */
+.cp-step { display: inline-flex; align-items: center; gap: 0.35rem; }
+
+/* A label in the form grid keeps its field at its own height, not the height of the row. */
+.editor-grid > label { align-content: start; }
