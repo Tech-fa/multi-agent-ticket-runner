@@ -102,6 +102,7 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
           <Link className="sidenav-link" to="/usage" aria-current={section === 'usage' ? 'page' : undefined}>Usage</Link>
           {isAdmin && <Link className="sidenav-link" to="/admin" aria-current={section === 'admin' ? 'page' : undefined}>Admin</Link>}
           <button type="button" className="text" onClick={() => void signOut()}>Sign out</button>
+          {session.data?.version && <p className="sidenav-version">v{session.data.version}</p>}
         </div>
       </aside>
       <div className="workspace">

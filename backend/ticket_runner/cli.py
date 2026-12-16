@@ -80,11 +80,21 @@ def serve(
     host: str = typer.Option("127.0.0.1", help="Address to listen on."),
     port: int = typer.Option(8000, help="Port to listen on."),
     reload: bool = typer.Option(False, help="Reload on code changes (development)."),
+    forwarded_allow_ips: str = typer.Option(
+        "",
+        help="Proxies whose X-Forwarded-For/-Proto are trusted (comma separated IPs or CIDRs). "
+        "Default: FORWARDED_ALLOW_IPS, else TRUSTED_PROXIES, else 127.0.0.1.",
+    ),
 ) -> None:
     """Serve the JSON API (and frontend/dist when it is built)."""
     import uvicorn
 
-    uvicorn.run("ticket_runner.api.app:app", host=host, port=port, reload=reload, proxy_headers=True)
+    from .config import boot, env_value
+
+    boot()  # TRUSTED_PROXIES may come from .env
+    trusted = forwarded_allow_ips or env_value("FORWARDED_ALLOW_IPS", "") or env_value("TRUSTED_PROXIES", "") or "127.0.0.1"
+    uvicorn.run("ticket_runner.api.app:app", host=host, port=port, reload=reload, proxy_headers=True,
+                forwarded_allow_ips=trusted)
 
 
 @app.command()

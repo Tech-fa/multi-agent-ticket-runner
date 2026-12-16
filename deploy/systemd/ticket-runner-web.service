@@ -1,0 +1,31 @@
+# ticket-runner web (API + built SPA) on a bare VPS. See deploy/README.md.
+# Install: sudo cp deploy/systemd/*.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#          sudo systemctl enable --now ticket-runner-web ticket-runner-worker
+
+[Unit]
+Description=ticket-runner web
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ticket-runner
+Group=ticket-runner
+WorkingDirectory=/opt/ticket-runner
+# The app reads /opt/ticket-runner/.env itself; real environment variables win over it.
+Environment=TICKET_RUNNER_ROOT=/opt/ticket-runner
+Environment=DATA_DIR=/var/lib/ticket-runner
+Environment=PYTHONUNBUFFERED=1
+# Behind a proxy on this host (deploy/Caddyfile.example). serve trusts X-Forwarded-* from TRUSTED_PROXIES.
+ExecStart=/opt/ticket-runner/backend/.venv/bin/ticket-runner serve --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=5
+StateDirectory=ticket-runner
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

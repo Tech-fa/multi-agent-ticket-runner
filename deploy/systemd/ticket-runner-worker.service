@@ -1,0 +1,30 @@
+# ticket-runner background worker on a bare VPS. See deploy/README.md.
+# Runs GitHub sync, job leases, merge jobs and, for projects without a GitHub repo, the server-run agent
+# (AGENT_BIN must then be installed and signed in for this user).
+
+[Unit]
+Description=ticket-runner worker
+After=network-online.target ticket-runner-web.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ticket-runner
+Group=ticket-runner
+WorkingDirectory=/opt/ticket-runner
+Environment=TICKET_RUNNER_ROOT=/opt/ticket-runner
+Environment=DATA_DIR=/var/lib/ticket-runner
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/ticket-runner/backend/.venv/bin/ticket-runner worker
+# SIGTERM stops it after the current tick.
+KillSignal=SIGTERM
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=10
+StateDirectory=ticket-runner
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

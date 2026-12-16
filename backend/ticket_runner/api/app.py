@@ -16,7 +16,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..config import boot
-from .deps import ApiError, frontend_dist, ok
+from ..version import app_version
+from .deps import ApiError, Db, frontend_dist, ok
 from .routers import auth, files, github, imports, jobs, map as map_router, members, projects, proposals, requirements, session, style, tickets, tokens, usage
 from .session import SessionMiddleware, secret_key
 
@@ -96,6 +97,13 @@ def create_app() -> FastAPI:
     for module in (session, auth, members, tokens, github, projects, style, jobs, tickets, files, imports, requirements, proposals, map_router, usage):
         app.include_router(module.router)
     app.include_router(tokens.device_router)
+
+    @app.get("/api/health", include_in_schema=False)
+    def health(db: sqlite3.Connection = Db):
+        """The container health check. Opening the database runs the migrations, so a healthy web container has
+        migrated it (the compose worker waits for that)."""
+        db.execute("SELECT 1")
+        return ok({"ok": True, "version": app_version()})
 
     @app.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
     async def api_not_found(rest: str):

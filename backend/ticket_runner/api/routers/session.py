@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Request
 
 from ..deps import ApiError, Db, csrf_token, ok, require_csrf, same, session_user
 from ..forms import read_body, text
+from ...version import app_version
 
 router = APIRouter(prefix="/api/session", tags=["session"])
 
@@ -30,6 +31,7 @@ def session_state(db: sqlite3.Connection, request: Request) -> dict:
         "password_enabled": password,
         "user": user_out(user) if user else None,
         "memberships": user_memberships(db, int(user["id"])) if user else [],
+        "version": app_version(),
     }
 
 

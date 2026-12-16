@@ -1,0 +1,222 @@
+#!/bin/bash
+# Bump the ticket-runner versions when they change and are pushed to main or master.
+#
+#   app  backend/pyproject.toml `version = "x.y.z"`, mirrored into frontend/package.json and the top two
+#        "version" fields of frontend/package-lock.json. Bumped together when anything under backend/,
+#        frontend/, docs/, templates/ or deploy/ changes. The Docker image is tagged with it.
+#   cli  cli/pyproject.toml `version`. Bumped when cli/ changes.
+#
+# Patch (+0.0.1) by default. If the tip commit message contains "major" (any case), bump the major version
+# (+1.0.0) and reset minor and patch.
+#
+# The version commit is built in a temporary index (the worktree is not touched, except version files that
+# have no local edits, which are updated to match). It is pushed on its own, then this hook stops the original
+# push so that older tip cannot overwrite it. A retry is a no-op because the tip commit is the bump itself.
+#
+# Needs bash, git and python3.
+#
+# Install (from the repo root):
+#   ln -sf ../../scripts/git-hooks/pre-push .git/hooks/pre-push
+
+set -euo pipefail
+
+if [[ "${TRUN_VERSION_BUMP:-}" == "1" ]]; then
+  exit 0
+fi
+
+remote="$1"
+zero="0000000000000000000000000000000000000000"
+
+target_ref=""
+target_sha=""
+target_remote_sha=""
+local_ref_name=""
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in
+    refs/heads/main|refs/heads/master)
+      if [[ "$local_sha" == "$zero" ]]; then
+        continue
+      fi
+      local_ref_name="$local_ref"
+      target_ref="$remote_ref"
+      target_sha="$local_sha"
+      target_remote_sha="$remote_sha"
+      ;;
+  esac
+done
+
+if [[ -z "$target_ref" ]]; then
+  exit 0
+fi
+
+msg="$(git log -1 --format=%B "$target_sha")"
+if [[ "$msg" == "chore: bump version"* ]]; then
+  exit 0
+fi
+
+kind="patch"
+shopt -s nocasematch
+if [[ "$msg" == *major* ]]; then
+  kind="major"
+fi
+shopt -u nocasematch
+
+if [[ "$target_remote_sha" == "$zero" ]] || ! git cat-file -e "$target_remote_sha^{commit}" 2>/dev/null; then
+  changed="$(git ls-tree -r --name-only "$target_sha")"
+else
+  changed="$(git diff --name-only "$target_remote_sha" "$target_sha")"
+fi
+
+groups=()
+if grep -qE '^(backend|frontend|docs|templates|deploy)/' <<<"$changed"; then
+  groups+=(app)
+fi
+if grep -q '^cli/' <<<"$changed"; then
+  groups+=(cli)
+fi
+
+if [[ ${#groups[@]} -eq 0 ]]; then
+  exit 0
+fi
+
+group_files() {
+  case "$1" in
+    app) echo "backend/pyproject.toml frontend/package.json frontend/package-lock.json" ;;
+    cli) echo "cli/pyproject.toml" ;;
+  esac
+}
+
+work="$(mktemp -d)"
+index_file="$(mktemp)"
+cleanup() {
+  rm -rf "$work"
+  rm -f "$index_file"
+}
+trap cleanup EXIT
+
+export GIT_INDEX_FILE="$index_file"
+git read-tree "$target_sha"
+
+summaries=()
+touched=()
+
+for group in "${groups[@]}"; do
+  read -r -a files <<<"$(group_files "$group")"
+  primary="${files[0]}"
+  if ! git cat-file -e "$target_sha:$primary" 2>/dev/null; then
+    echo "pre-push: $primary is missing; not bumping $group" >&2
+    continue
+  fi
+  args=()
+  for rel in "${files[@]}"; do
+    git cat-file -e "$target_sha:$rel" 2>/dev/null || continue
+    mkdir -p "$work/$(dirname "$rel")"
+    git show "$target_sha:$rel" >"$work/$rel"
+    args+=("$work/$rel")
+  done
+  # Prints "old next". The first file is the pyproject (the source of the version); the others are set to the
+  # same new version.
+  result="$(python3 - "$kind" "${args[@]}" <<'EOF'
+import re
+import sys
+
+kind, primary, *mirrors = sys.argv[1:]
+
+def bump(version):
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version)
+    if not m:
+        sys.exit(f"not a x.y.z version: {version!r}")
+    major, minor, patch = (int(x) for x in m.groups())
+    if kind == "major":
+        return f"{major + 1}.0.0"
+    return f"{major}.{minor}.{patch + 1}"
+
+with open(primary, encoding="utf-8", newline="") as fh:
+    text = fh.read()
+# The first top-level `version = "..."`, the one under [project].
+pattern = re.compile(r'(?m)^(version\s*=\s*")([^"]+)(")')
+m = pattern.search(text)
+if not m:
+    sys.exit(f"no version line in {primary}")
+old = m.group(2)
+new = bump(old)
+text = text[: m.start(2)] + new + text[m.end(2):]
+with open(primary, "w", encoding="utf-8", newline="") as fh:
+    fh.write(text)
+
+for path in mirrors:
+    times = 2 if path.endswith("package-lock.json") else 1
+    with open(path, encoding="utf-8", newline="") as fh:
+        text = fh.read()
+    text, n = re.subn(r'("version"\s*:\s*")[^"]*(")', lambda mm: mm.group(1) + new + mm.group(2), text, count=times)
+    if n == 0:
+        sys.exit(f"no version field in {path}")
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
+
+print(old, new)
+EOF
+)"
+  read -r old next <<<"$result"
+  for rel in "${files[@]}"; do
+    [[ -f "$work/$rel" ]] || continue
+    mode="$(git ls-tree "$target_sha" -- "$rel" | awk '{print $1}')"
+    blob="$(git hash-object -w "$work/$rel")"
+    git update-index --add --cacheinfo "${mode:-100644},$blob,$rel"
+    touched+=("$rel")
+  done
+  summaries+=("$group $old -> $next")
+done
+
+tree="$(git write-tree)"
+unset GIT_INDEX_FILE
+
+if [[ ${#summaries[@]} -eq 0 ]]; then
+  exit 0
+fi
+
+summary_text="$(printf '%s\n' "${summaries[@]}")"
+commit_msg="$(printf 'chore: bump version\n\n%s\n' "$summary_text")"
+new_commit="$(git commit-tree "$tree" -p "$target_sha" -m "$commit_msg")"
+
+head_sha="$(git rev-parse HEAD)"
+clean_paths=()
+dirty_paths=()
+if [[ "$head_sha" == "$target_sha" ]]; then
+  for rel in "${touched[@]}"; do
+    if git diff --quiet "$target_sha" -- "$rel" && git diff --cached --quiet -- "$rel"; then
+      clean_paths+=("$rel")
+    else
+      dirty_paths+=("$rel")
+    fi
+  done
+fi
+
+if git rev-parse --verify --quiet "$local_ref_name" >/dev/null; then
+  git update-ref "$local_ref_name" "$new_commit" "$target_sha" || {
+    echo "pre-push: could not move $local_ref_name to the version bump commit" >&2
+    exit 1
+  }
+fi
+
+if [[ ${#clean_paths[@]} -gt 0 ]]; then
+  for rel in "${clean_paths[@]}"; do
+    git checkout "$new_commit" -- "$rel"
+  done
+fi
+if [[ ${#dirty_paths[@]} -gt 0 ]]; then
+  for rel in "${dirty_paths[@]}"; do
+    echo "pre-push: left $rel in the worktree unchanged because it has local edits" >&2
+  done
+fi
+
+echo "pre-push: $summary_text"
+echo "pre-push: pushing version bump $new_commit to $target_ref"
+if ! TRUN_VERSION_BUMP=1 git push "$remote" "$new_commit:$target_ref"; then
+  echo "pre-push: version bump commit is local ($new_commit). Push it with the same command again." >&2
+  exit 1
+fi
+
+echo "pre-push: version bump is on $target_ref. Stopped the original push so it would not overwrite that commit."
+exit 1

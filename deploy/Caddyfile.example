@@ -1,0 +1,18 @@
+# HTTPS in front of ticket-runner with Caddy (automatic Let's Encrypt certificates).
+# Replace the host name, point its DNS at this machine, and open ports 80 and 443.
+#
+# Caddy on the host, app from docker compose or systemd on 127.0.0.1:8000:
+#   reverse_proxy 127.0.0.1:8000, and TRUSTED_PROXIES=127.0.0.1,::1
+# Caddy as a compose service on the same network as `web`:
+#   reverse_proxy web:8000, and TRUSTED_PROXIES=172.16.0.0/12
+#
+# Caddy sets X-Forwarded-For and X-Forwarded-Proto itself.
+
+tickets.example.com {
+	encode zstd gzip
+	# Attachments: raise this if people upload larger files.
+	request_body {
+		max_size 50MB
+	}
+	reverse_proxy 127.0.0.1:8000
+}
