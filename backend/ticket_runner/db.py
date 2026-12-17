@@ -256,6 +256,23 @@ def migrate(db: sqlite3.Connection) -> None:
     _migrate_github(db)
     _migrate_proposals(db)
     _migrate_jobs(db)
+    _migrate_budgets(db)
+
+
+def _migrate_budgets(db: sqlite3.Connection) -> None:
+    """Token budgets: the most tokens a user wants their agents to spend per day, week or month (soft: trun and
+    next_job stop handing out new jobs once it is reached). max_tokens NULL means no limit."""
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS user_budgets (
+            user_id INTEGER PRIMARY KEY,
+            max_tokens BIGINT,
+            period TEXT NOT NULL DEFAULT 'week',
+            timezone TEXT NOT NULL DEFAULT 'UTC',
+            updated_at TEXT NOT NULL DEFAULT ''
+        )"""
+    )
+    # budget_status sums one user's runs by started_at on every next_job.
+    db.execute("CREATE INDEX IF NOT EXISTS job_runs_user_started ON job_runs (user_id, started_at)")
 
 
 def _migrate_jobs(db: sqlite3.Connection) -> None:

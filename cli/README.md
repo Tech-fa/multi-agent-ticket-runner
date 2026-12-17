@@ -36,14 +36,14 @@ trun work                                # take jobs until Ctrl-C
 | `trun github [--yes]` | Checks that `gh` is installed and `gh auth status` is OK, shows the GitHub login, and offers `gh auth setup-git` so plain git over https uses gh's login. |
 | `trun agent claude\|cursor\|codex [--bin PATH] [--show] [--yes]` | Sets the default agent and checks its binary. `--show` prints the command line trun uses. The first time on a machine it shows the unattended-permissions warning (below) and asks you to confirm. |
 | `trun work [--project ID] [--tickets-only\|--reviews-only] [--at-a-time N] [--once] [--keep] [--yes]` | The loop (below). `--tickets-only` takes implementations, drafts and merges; `--reviews-only` reviews and merges. `--keep` keeps each workspace for debugging. `--yes` accepts the unattended-permissions warning without asking (for a service). |
-| `trun next [--project ID]` | Interactive: claims one job, prepares the workspace exactly like `work`, prints the brief and the workspace path, and exits. Your own agent session does the work. |
+| `trun next [--project ID]` | Interactive: claims one job, prepares the workspace exactly like `work`, prints the brief and the workspace path, and exits. Your own agent session does the work. Exit code 3 when your token budget is reached (below). |
 | `trun report done --pr URL --test-cmd CMD [--test-output-file F] [--usage-input N --usage-output N]` | The pull request is ready. The server checks it on GitHub. |
 | `trun report need-help --note "…"` | Stuck: the ticket is blocked with the question. |
 | `trun report review --approved [--merged] \| --changes-requested [--note …] \| --commented-approve [--merged]` | The review's result (`--commented-approve` in a single-member project). |
 | `trun report draft --answer-file F` | A requirement draft's JSON answer. |
 | `trun heartbeat [KEY]` | Extends the lease of an interactive job. |
 | `trun release [KEY] --reason "…"` | Gives a job back: the ticket returns to the queue with its branch and pull request. |
-| `trun status` | Open runs on this machine: lease, workspace, the last log lines. |
+| `trun status` | Your token budget for this period, then the open runs on this machine: lease, workspace, the last log lines. |
 | `trun propose ticket --title … [--body-file F] [--bug-of KEY] [--reason …]` | A new ticket. |
 | `trun propose edit KEY --field value … [--field-file F]` | Changes fields of a ticket. trun reads the ticket's form (`GET /api/tickets/KEY`), merges your fields over it, and sends it. `--description-file notes.md` reads a field from a file. |
 | `trun propose requirement --text … [--kind …] [--priority …] [--id …] [--edit ID]` | A new requirement, or a change to one. |
@@ -80,6 +80,21 @@ It asks `POST /api/jobs/next` with this machine's name and the agent. Nothing to
 longer each time, up to 5 minutes. It runs up to `--at-a-time` jobs at once (default 1), each in its own thread.
 Ctrl-C stops taking jobs, stops the running agents, gives their jobs back ("Stopped by the user") and cleans up.
 
+**Token budget.** Before it asks for each job, `trun work` reads `GET /api/me/budget` (you set the budget on your
+Profile page: a number of tokens per day, week or month, in your timezone). When it is reached, trun takes nothing,
+prints once
+
+```
+Token budget reached: 2.1M of 2.0M this week; resets Mon 00:00 Europe/Berlin
+```
+
+and sleeps until the reset, looking again every 15 minutes in case you raise the budget. The budget is soft: a job
+that is already running always finishes, so a period can end a little over it. The server applies the same rule
+(`POST /api/jobs/next` answers 429 with `reason: "budget"`), so a second machine stops too. Tokens are counted as on
+the Usage page: input + output + cache read + cache write, every run of yours on every machine and project. Merge
+jobs use no tokens; the server still hands them out over the budget, but `trun work` asks for nothing at all until
+the reset.
+
 Each job:
 
 1. **Workspace** `~/.trun/work/<KEY>-<random>/`: `repo/` (the clone), `files/` (the ticket's attachments),
@@ -115,6 +130,8 @@ knows the job was reported.
 ## `trun next` (interactive)
 
 `trun next` prepares the workspace like `work`, prints the brief, and stores the run in `~/.trun/runs.json`.
+When your token budget is reached it takes nothing, prints the "Token budget reached: …" line and exits with
+code 3.
 There is no background heartbeat: run `trun heartbeat KEY` (or any trun command for that job) at least every
 30 minutes, or the lease expires and the ticket goes back to the queue. Finish with `trun report …` from inside
 the workspace. trun then runs the config's cleanup and removes the workspace (it stays if your shell is in it).

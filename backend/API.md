@@ -451,7 +451,7 @@ the approval voids it: the ticket is ready for review again once its CI passes.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `/api/jobs/next` | `{machine, agent, kinds?: ["implement","review","draft","merge"], project_id?}` | 200 `Job`, or 204 when there is nothing to do. 403 when the caller is not an approved member (the admin may name any project) |
+| POST | `/api/jobs/next` | `{machine, agent, kinds?: ["implement","review","draft","merge"], project_id?}` | 200 `Job`, or 204 when there is nothing to do. 403 when the caller is not an approved member (the admin may name any project). 429 `{error, reason: "budget", budget: BudgetStatus}` with `Retry-After` (seconds to the reset) when the caller's token budget is reached and there is no merge job (merges use no tokens); not when only merges were asked for |
 | POST | `/api/jobs/{run_id}/heartbeat` | `{usage?}` | `{run_id, lease_expires_at}`. Extends the lease by `JOB_LEASE_SECONDS` (1800) |
 | POST | `/api/jobs/{run_id}/log` | `{lines: [string]}` | `{run_id, bytes}`. Appended to the ticket's agent log (the chat view). At most 256 KB a call. Also within 10 minutes after the run ended (the agent's last words come after its report) |
 | POST | `/api/jobs/{run_id}/usage` | `{usage}` | `{run_id, usage}`. The run's final totals, open or ended within the hour: `trun` sends them when the agent exits, after its report. Each count only grows |
@@ -537,6 +537,33 @@ TicketRun = {run_id, kind, user: {id, login, avatar_url}, machine, agent, model,
 
 All filters apply to `started_at`. The cost is only what the agent reported (Claude Code's `total_cost_usd`); people
 on a subscription are not billed per token, so tokens are the main measure.
+
+## Token budgets
+
+The most tokens a user wants their own agents to spend per day, week or month. Soft: `trun` asks for no job once
+it is reached and `POST /api/jobs/next` refuses implement, review and draft jobs (429 above); running jobs finish.
+Only the user sets their own; the admin can read anyone's, not change it.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/api/me/budget` | | `BudgetStatus` |
+| PUT | `/api/me/budget` | `{max_tokens: int\|null, period?: "day"\|"week"\|"month", timezone?: IANA name}` | `BudgetStatus + {notice}`. `max_tokens` 1..10^12, or null for no limit (required). A missing period or timezone keeps the current one. 400 for a bad value |
+| GET | `/api/users/{id}/budget` | | `BudgetStatus`. The admin (anyone), or the user themself; else 403. 404 for no such user |
+
+```
+BudgetStatus = {
+  max_tokens: int|null,          // null: no limit (the default)
+  period: "day"|"week"|"month",  // default week
+  timezone,                      // IANA, default "UTC"
+  window_start, resets_at,       // the current calendar period in that timezone (weeks from Monday 00:00), as UTC ISO stamps
+  resets_at_local,               // resets_at in the user's timezone, e.g. 2026-12-21T00:00:00+01:00
+  used,                          // input + output + cache read + cache write over the user's runs started in the window
+                                 // (every machine and project; open runs with their last heartbeat's totals; self-reported too)
+  remaining: int|null, exceeded: bool,   // exceeded: used >= max_tokens; false without a limit
+  runs, breakdown: {input, output, cache_read, cache_write},
+  summary                        // "2.1M of 2.0M this week; resets Mon 00:00 Europe/Berlin"
+}
+```
 
 ## Map (map.php)
 

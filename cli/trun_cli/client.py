@@ -30,6 +30,15 @@ class ApiError(Exception):
         self.data = data
 
 
+class BudgetReached(ApiError):
+    """POST /api/jobs/next answered 429 {reason: "budget"}: the user's token budget for this period is reached.
+    budget is the server's budget status (GET /api/me/budget)."""
+
+    def __init__(self, message: str, budget: dict) -> None:
+        super().__init__(429, message, {"reason": "budget", "budget": budget})
+        self.budget = budget
+
+
 def _default_http(server: str) -> httpx.Client:
     return httpx.Client(base_url=server, timeout=httpx.Timeout(120.0, connect=15.0),
                         headers={"User-Agent": "trun/" + __version__}, follow_redirects=False)
@@ -162,7 +171,21 @@ class Api:
             body["kinds"] = [str(k) for k in kinds]
         if project_id is not None:
             body["project_id"] = int(project_id)
-        return self._request("POST", "/api/jobs/next", body)
+        try:
+            return self._request("POST", "/api/jobs/next", body)
+        except ApiError as e:
+            if e.status == 429 and isinstance(e.data, dict) and e.data.get("reason") == "budget":
+                raise BudgetReached(e.message, dict(e.data.get("budget") or {})) from None
+            raise
+
+    def budget(self) -> dict | None:
+        """The user's token budget and this period's usage. None from a server without budgets (404)."""
+        try:
+            return self._request("GET", "/api/me/budget")
+        except ApiError as e:
+            if e.status == 404:
+                return None
+            raise
 
     def heartbeat(self, run_id: str, usage: dict | None = None) -> dict:
         return self._request("POST", f"/api/jobs/{run_id}/heartbeat", _with_usage({}, usage))

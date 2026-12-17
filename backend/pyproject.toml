@@ -12,6 +12,7 @@ dependencies = [
     "PyJWT[crypto]>=2.8",
     "PyYAML>=6.0",
     "pydantic>=2.6",
+    "tzdata>=2024.1",  # zoneinfo data for token budgets, where the OS has none
 ]
 
 [project.optional-dependencies]

@@ -54,6 +54,24 @@ export interface Member {
   since: string
 }
 
+export type BudgetPeriod = 'day' | 'week' | 'month'
+
+/** GET /api/me/budget: the user's own token budget and what the current period has used. */
+export interface TokenBudget {
+  max_tokens: number | null
+  period: BudgetPeriod
+  timezone: string
+  window_start: string
+  resets_at: string
+  resets_at_local: string
+  used: number
+  remaining: number | null
+  exceeded: boolean
+  runs: number
+  breakdown: { input: number; output: number; cache_read: number; cache_write: number }
+  summary: string
+}
+
 export interface ApiToken {
   id: number
   machine: string

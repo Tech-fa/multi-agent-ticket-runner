@@ -79,6 +79,17 @@ class JobEnded(ValueError):
     """The run has ended (released, reported or expired): its work may be someone else's now (409)."""
 
 
+class BudgetExceeded(Exception):
+    """The user's token budget for the current period is reached: no implement, review or draft job (429).
+    status is services/budgets.budget_status()."""
+
+    def __init__(self, status: dict) -> None:
+        from .budgets import budget_message
+
+        super().__init__(budget_message(status))
+        self.status = status
+
+
 # --- settings and time -------------------------------------------------------------------------------------
 
 def lease_seconds() -> int:
@@ -338,7 +349,12 @@ def next_job(db: sqlite3.Connection, user: dict, machine: str, agent: str, kinds
     - Otherwise the kinds alternate: after an implementation a review, after a review (or with no history) an
       implementation; when the preferred kind has nothing, the other.
     - A draft only when there is neither.
-    - A merge before all of them: it is cheap and needs no agent."""
+    - A merge before all of them: it is cheap and needs no agent.
+
+    When the user's token budget is reached (services/budgets.py), only merge jobs are handed out; with none,
+    BudgetExceeded instead of None (when the caller asked for any other kind)."""
+    from .budgets import BLOCKED_KINDS, budget_status
+
     now = _utc(now)
     machine = _clean_label(machine, "machine")
     agent = _clean_label(agent, "agent", 40)
@@ -346,6 +362,18 @@ def next_job(db: sqlite3.Connection, user: dict, machine: str, agent: str, kinds
     for kind in wanted:
         if kind not in KINDS:
             raise ValueError("kinds must be implement, review, draft or merge.")
+    budget = budget_status(db, int(user["id"]), now)
+    blocked = budget["exceeded"] and any(k in BLOCKED_KINDS for k in wanted)
+    if budget["exceeded"]:
+        wanted = [k for k in wanted if k not in BLOCKED_KINDS]
+    job = _next_job(db, user, machine, agent, wanted, project_id, now)
+    if job is None and blocked:
+        raise BudgetExceeded(budget)
+    return job
+
+
+def _next_job(db: sqlite3.Connection, user: dict, machine: str, agent: str, wanted: list[str],
+              project_id: int | None, now: datetime) -> dict | None:
     uid = int(user["id"])
     with transaction(db):
         projects = _job_projects(db, user, project_id)

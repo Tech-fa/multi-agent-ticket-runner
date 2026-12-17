@@ -9,6 +9,7 @@ import socket
 import threading
 import time
 import webbrowser
+from datetime import datetime
 from pathlib import Path
 from typing import Any, List, Optional
 
@@ -16,7 +17,7 @@ import click
 import typer
 
 from . import adapters, config, gh, jobrun
-from .client import Api, ApiError
+from .client import Api, ApiError, BudgetReached
 from .relay import RelayApi, parent_alive
 from .workspace import GitError, Workspace, git
 
@@ -29,7 +30,15 @@ app.add_typer(propose_app, name="propose")
 
 BACKOFF_START = 30.0
 BACKOFF_MAX = 300.0
+BUDGET_RECHECK = 15 * 60.0  # while the token budget is reached, look again this often (it may be raised)
+EXIT_BUDGET = 3
 _sleep = time.sleep  # the device-flow poll (tests replace it)
+_now = time.time  # the work loop's clock (tests replace it)
+
+
+def _wait(stop: threading.Event, seconds: float) -> bool:
+    """The work loop's sleep: returns early (True) when stop is set. Tests replace it."""
+    return stop.wait(seconds)
 
 
 def say(text: str) -> None:
@@ -65,6 +74,50 @@ def api_from_config(cfg: dict | None = None, server: str = "") -> Api:
 
 def _api_error(e: ApiError) -> None:
     fail(("Error: " if e.status else "") + e.message)
+
+
+# --- the token budget ------------------------------------------------------------------------------------------
+
+def budget_summary(budget: dict) -> str:
+    """2.1M of 2.0M this week; resets Mon 00:00 Europe/Berlin (the server's words, else a plain fallback)."""
+    if budget.get("summary"):
+        return str(budget["summary"])
+    limit = budget.get("max_tokens")
+    used = int(budget.get("used") or 0)
+    if limit is None:
+        return f"{used} tokens this {budget.get('period') or 'period'}; no limit"
+    return f"{used} of {limit} tokens this {budget.get('period') or 'period'}; resets {budget.get('resets_at') or '?'}"
+
+
+def budget_message(budget: dict) -> str:
+    return "Token budget reached: " + budget_summary(budget)
+
+
+def _epoch(stamp: Any) -> float | None:
+    try:
+        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def budget_pause(budget: dict, now: float) -> float:
+    """How long to sleep before looking at the budget again: until the reset, at most BUDGET_RECHECK."""
+    reset = _epoch(budget.get("resets_at"))
+    if reset is None:
+        return BUDGET_RECHECK
+    return max(1.0, min(BUDGET_RECHECK, reset - now))
+
+
+def read_budget(api: Any) -> dict | None:
+    """GET /api/me/budget. None when the server has no budgets or could not be asked (it checks again itself
+    when trun asks for a job). A signed-out token stops trun."""
+    try:
+        return api.budget()
+    except ApiError as e:
+        if e.status in (401, 403):
+            fail(e.message)
+        say(f"Could not read the token budget: {e.message}")
+        return None
 
 
 # --- the unattended-permissions warning ------------------------------------------------------------------------
@@ -283,6 +336,7 @@ def work(project: Optional[int] = typer.Option(None, "--project", help="Only thi
     running: list[threading.Thread] = []
     claimed = 0
     backoff = BACKOFF_START
+    budget_said = False  # the "budget reached" line is printed once per pause, not at every re-check
     say(f"trun work: {settings.agent} on {settings.machine}, {parallel} at a time, server {api.server}. Ctrl-C stops.")
     try:
         while not stop.is_set():
@@ -290,10 +344,10 @@ def work(project: Optional[int] = typer.Option(None, "--project", help="Only thi
             if once and claimed:
                 if not running:
                     break
-                stop.wait(0.5)
+                _wait(stop, 0.5)
                 continue
             if len(running) >= parallel:
-                stop.wait(1.0)
+                _wait(stop, 1.0)
                 continue
             skips = jobrun.skipped_projects()
             blocking = {p: v for p, v in skips.items() if project is None or p == project}
@@ -303,17 +357,37 @@ def work(project: Optional[int] = typer.Option(None, "--project", help="Only thi
                     f"Trying again in {int(wait // 60) + 1} min.")
                 if once:
                     break
-                stop.wait(max(1.0, min(wait, BACKOFF_MAX)))
+                _wait(stop, max(1.0, min(wait, BACKOFF_MAX)))
                 continue
+            # The token budget, before every job: once it is reached, take nothing until it resets (or is
+            # raised). Running jobs are not touched: the budget is soft.
+            budget = read_budget(api)
+            if budget and budget.get("exceeded"):
+                if not budget_said:
+                    say(budget_message(budget))
+                    budget_said = True
+                if once:
+                    break
+                _wait(stop, budget_pause(budget, _now()))
+                continue
+            budget_said = False
             try:
                 job = api.next_job(settings.machine, settings.agent, kinds, project)
+            except BudgetReached as e:  # the server's own check (another machine spent the rest meanwhile)
+                if not budget_said:
+                    say(budget_message(e.budget))
+                    budget_said = True
+                if once:
+                    break
+                _wait(stop, budget_pause(e.budget, _now()))
+                continue
             except ApiError as e:
                 if e.status in (401, 403):
                     fail(e.message)
                 say(f"Could not ask for a job: {e.message}")
                 if once:
                     break
-                stop.wait(backoff)
+                _wait(stop, backoff)
                 backoff = min(backoff * 2, BACKOFF_MAX)
                 continue
             if job is None:
@@ -321,9 +395,9 @@ def work(project: Optional[int] = typer.Option(None, "--project", help="Only thi
                     if not running:
                         say("No job right now.")
                         break
-                    stop.wait(1.0)
+                    _wait(stop, 1.0)
                     continue
-                stop.wait(backoff)
+                _wait(stop, backoff)
                 backoff = min(backoff * 2, BACKOFF_MAX)
                 continue
             backoff = BACKOFF_START
@@ -349,8 +423,13 @@ def next_job(project: Optional[int] = typer.Option(None, "--project", help="Only
     cfg = config.load()
     api = api_from_config(cfg)
     settings = _settings(cfg, keep=True)
+    budget = read_budget(api)
+    if budget and budget.get("exceeded"):
+        fail(budget_message(budget), EXIT_BUDGET)
     try:
         job = api.next_job(settings.machine, settings.agent, _kinds(tickets_only, reviews_only), project)
+    except BudgetReached as e:
+        fail(budget_message(e.budget), EXIT_BUDGET)
     except ApiError as e:
         _api_error(e)
     if job is None:
@@ -597,8 +676,12 @@ def status() -> None:
     cfg = config.load()
     server_runs: dict[str, dict] = {}
     if cfg.get("server") and config.read_token(str(cfg["server"])):
+        api = api_from_config(cfg)
         try:
-            server_runs = {r["run_id"]: r for r in api_from_config(cfg).my_runs()}
+            server_runs = {r["run_id"]: r for r in api.my_runs()}
+            budget = api.budget()
+            if budget:
+                say(("Token budget reached: " if budget.get("exceeded") else "Token budget: ") + budget_summary(budget))
         except ApiError as e:
             say(f"(could not read the server's view: {e.message})")
     if not runs and not server_runs:

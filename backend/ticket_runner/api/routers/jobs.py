@@ -7,6 +7,7 @@ took it: anyone else gets 404. See docs/agents-protocol.md.
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -32,14 +33,25 @@ def _call(fn, *args, **kwargs) -> Any:
         raise ApiError(409, str(e)) from None
 
 
+def _budget_reached(e: Any) -> Response:
+    """429: the budget is a quota, and a client that knows nothing of budgets shows the error and backs off."""
+    reset = datetime.fromisoformat(str(e.status["resets_at"]))
+    wait = max(1, int((reset - datetime.now(timezone.utc)).total_seconds()))
+    response = ok({"error": str(e), "reason": "budget", "budget": e.status}, 429)
+    response.headers["Retry-After"] = str(wait)
+    return response
+
+
 def _usage(body: dict) -> Any:
     return body.get("usage")
 
 
 @router.post("/jobs/next")
 async def jobs_next(request: Request, db: sqlite3.Connection = Db):
-    """{machine, agent, kinds?, project_id?} -> 200 job, or 204 when there is nothing to do."""
-    from ...services.jobs import KINDS, next_job
+    """{machine, agent, kinds?, project_id?} -> 200 job, or 204 when there is nothing to do, or 429
+    {error, reason: "budget", budget} (with Retry-After) when the user's token budget is reached and there is
+    no merge job (merges use no tokens)."""
+    from ...services.jobs import KINDS, BudgetExceeded, next_job
 
     body, _ = await read_body(request)
     kinds = body.get("kinds")
@@ -48,8 +60,11 @@ async def jobs_next(request: Request, db: sqlite3.Connection = Db):
     project_id = body.get("project_id")
     if project_id is not None and (isinstance(project_id, bool) or not isinstance(project_id, int)):
         raise ValueError("project_id must be a number.")
-    job = _call(next_job, db, user_of(request), text(body, "machine"), text(body, "agent"),
-                kinds if kinds is not None else KINDS, project_id)
+    try:
+        job = _call(next_job, db, user_of(request), text(body, "machine"), text(body, "agent"),
+                    kinds if kinds is not None else KINDS, project_id)
+    except BudgetExceeded as e:
+        return _budget_reached(e)
     if job is None:
         return Response(status_code=204)
     return ok(job)

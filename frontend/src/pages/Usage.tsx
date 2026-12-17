@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, messageOf } from '../api'
+import { BudgetLine } from '../components/Budget'
 import { Avatar, Shell } from '../components/Shell'
 import { useTitle } from '../hooks'
 import type { UsageGroup, UsageGroupBy, UsageReport } from '../types'
@@ -69,6 +70,7 @@ export function UsagePage() {
           {data?.scope === 'owner' && ' You see everyone’s runs in the projects you own, and your own elsewhere.'}
           {' '}Days are UTC.
         </p>
+        <BudgetLine />
 
         <form className="usage-filters" onSubmit={(e) => e.preventDefault()} aria-label="Filters">
           <label>Period

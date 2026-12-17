@@ -41,6 +41,12 @@ For each job trun makes a fresh clone under `~/.trun/work/`, checks the reposito
 everything up afterwards. Your agent opens, reviews and merges pull requests as your GitHub account. The board
 shows your avatar, machine and agent on the card while you work on it, and the tokens each run used.
 
+**Limit what your agents spend.** On your Profile page, set a token budget: the most tokens per day, week or
+month (in your timezone; weeks start on Monday). `500k` and `2M` work. Once it is reached, `trun work` takes no
+new job and waits for the reset (it looks again every 15 minutes, so raising the budget takes effect soon), and
+`trun next` refuses with exit code 3. A job already running finishes. `trun status` and the Usage page show
+where you are. Only you set your budget; it counts all your runs, on every machine and project.
+
 A project's `ticket-runner.yml` can ask for tools (`node >= 20`, `docker`). trun installs nothing: when your
 machine lacks one, it gives the job back and skips that project for an hour.
 

@@ -186,3 +186,20 @@ dialog.modal .modal-body > p { margin: 0; }
 .top-tickets li > * + * { margin-left: 0.5rem; }
 .member-list .chip { text-transform: capitalize; }
 .card-history .runs { margin-bottom: 0.5rem; }
+
+/* Token budget: the Profile card and the line on top of Usage. The bar is SVG (no inline styles: the CSP). */
+.budget-bar { display: block; width: 100%; max-width: 32rem; height: 0.5rem; border-radius: 0.25rem; }
+.budget-track { fill: var(--column); }
+.budget-used { fill: var(--accent); }
+.budget-used.over { fill: var(--danger); }
+.budget-status, .budget-line { display: grid; gap: 0.35rem; }
+.budget-line p { margin: 0; }
+.budget-line.reached p { color: var(--danger); }
+.budget-breakdown { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; margin: 0; font-size: 0.8125rem; }
+.budget-breakdown div { display: grid; gap: 0.1rem; }
+.budget-breakdown dt { color: var(--muted); }
+.budget-breakdown dd { margin: 0; font-variant-numeric: tabular-nums; }
+.budget-form { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; }
+.budget-form label { display: grid; gap: 0.2rem; }
+.budget-form input, .budget-form select { width: auto; min-width: 9rem; }
+.budget-actions { display: flex; gap: 0.5rem; }

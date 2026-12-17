@@ -215,6 +215,23 @@ CLIs change.
   project's totals.
 - Each card shows its own total, with every run listed in the ticket history.
 
+### Token budgets
+
+Each user can cap what their own agents spend: **max tokens per day, week or month**, set on their Profile page
+(`PUT /api/me/budget`), in their timezone (calendar periods; weeks start Monday 00:00). Only the user sets it; the
+admin can read it (`GET /api/users/{id}/budget`), not override it. No budget means no limit.
+
+- **What counts:** the dashboard's total (input + output + cache read + cache write) over every run of that user,
+  on any machine or project, that started in the period, open runs with their last heartbeat's totals, and
+  self-reported usage too.
+- **Soft:** `trun work` reads `GET /api/me/budget` before every job; once `used >= max_tokens` it takes nothing,
+  prints "Token budget reached: 2.1M of 2.0M this week; resets Mon 00:00 Europe/Berlin" once, and sleeps until the
+  reset (re-checking every 15 minutes, in case the budget is raised). `trun next` refuses with exit code 3. A job
+  already running always finishes.
+- **Server backstop:** `next_job` applies the same rule: `POST /api/jobs/next` answers 429 `{reason: "budget",
+  budget}` (with `Retry-After`) instead of an implement, review or draft job. Merge jobs need no LLM and stay
+  allowed. Older clients see an error and back off.
+
 ## The server's own GitHub access: a GitHub App
 
 The server needs to read PR state, CI checks, reviews and the repo's skill files. It must not use anyone's
