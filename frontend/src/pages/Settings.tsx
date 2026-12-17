@@ -111,6 +111,7 @@ function ProjectForm({ project, checkouts = [], readOnly = false }: { project?: 
     cypress_directory: project?.cypress_directory ?? '',
     parallel: String(project?.parallel ?? 1),
     auto_approve: project?.auto_approve ?? false,
+    needs_design: project?.needs_design ?? true,
     github_repo: project?.github_repo ?? '',
     review_threshold: String(project?.review_threshold ?? 3),
   })
@@ -170,10 +171,15 @@ function ProjectForm({ project, checkouts = [], readOnly = false }: { project?: 
             <input id="auto-approve" type="checkbox" checked={fields.auto_approve} onChange={(e) => setFields((f) => ({ ...f, auto_approve: e.target.checked }))} />
             Auto-approve finished tickets
           </label>
+          <label className="check span-2" htmlFor="needs-design">
+            <input id="needs-design" type="checkbox" checked={fields.needs_design} onChange={(e) => setFields((f) => ({ ...f, needs_design: e.target.checked }))} />
+            This project has a UI and starts with a design theme
+          </label>
         </div>
         </fieldset>
         <p className="hint">The GitHub repository is <code>owner/name</code>. The server reads it through its GitHub App, which must be installed on it, and never writes to it. The review threshold is how many pull requests may wait for review before agents review first.</p>
         <p className="hint">The directory is the checkout the agent edits. The checkout skill is a path inside that directory. Leave it empty to skip the check that the branch changes it. The agent still reads the skills and knowledge below.</p>
+        <p className="hint">With a design theme, the first ticket is the design (a starter theme or one written from your description, under Design below), and other tickets wait until it is merged. Untick it for projects with no UI, such as an API or a library.</p>
         <p className="hint">Auto-approve merges a ticket's pull request as soon as its checks pass, and marks the ticket done. Leave it off and the ticket waits in review until the pull request is approved.</p>
         <p className="hint">Tickets at a time is how many of this project's tickets can run together. Each one works in its own worktree. When the ticket is done, that branch is merged into the project directory and the worktree is removed. A ticket still waits until every dependency is done.</p>
         {checkouts.map((c) => (

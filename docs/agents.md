@@ -43,7 +43,8 @@ shows your avatar, machine and agent on the card while you work on it, and the t
 
 **Limit what your agents spend.** On your Profile page, set a token budget: the most tokens per day, week or
 month (in your timezone; weeks start on Monday). `500k` and `2M` work. Once it is reached, `trun work` takes no
-new job and waits for the reset (it looks again every 15 minutes, so raising the budget takes effect soon), and
+job that runs an agent until the reset, only merge jobs (they use no tokens). It looks again every five minutes, so
+raising the budget takes effect soon, and
 `trun next` refuses with exit code 3. A job already running finishes. `trun status` and the Usage page show
 where you are. Only you set your budget; it counts all your runs, on every machine and project.
 

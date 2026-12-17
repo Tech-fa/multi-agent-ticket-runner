@@ -248,7 +248,7 @@ class Api:
 
     def create_project(self, name: str, github_repo: str = "", base_branch: str = "", key_prefix: str = "",
                        parallel: int | None = None, review_threshold: int | None = None,
-                       auto_approve: bool | None = None) -> dict:
+                       auto_approve: bool | None = None, needs_design: bool = True) -> dict:
         """POST /api/projects (the admin). Empty or None fields are left out, so the server's defaults apply."""
         body: dict[str, Any] = {"name": str(name)}
         for field, value in (("github_repo", github_repo), ("base_branch", base_branch), ("key_prefix", key_prefix)):
@@ -259,6 +259,8 @@ class Api:
                 body[field] = int(number)
         if auto_approve is not None:
             body["auto_approve"] = bool(auto_approve)
+        if not needs_design:
+            body["needs_design"] = False
         return self._request("POST", "/api/projects", body)
 
     def requirements(self, project_id: int, kind: str = "", state: str = "") -> dict:

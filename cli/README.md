@@ -96,8 +96,8 @@ and sleeps until the reset, looking again every 15 minutes in case you raise the
 that is already running always finishes, so a period can end a little over it. The server applies the same rule
 (`POST /api/jobs/next` answers 429 with `reason: "budget"`), so a second machine stops too. Tokens are counted as on
 the Usage page: input + output + cache read + cache write, every run of yours on every machine and project. Merge
-jobs use no tokens; the server still hands them out over the budget, but `trun work` asks for nothing at all until
-the reset.
+jobs run no agent and use no tokens, so over the budget `trun work` still takes them: it asks for merges only, every
+five minutes, until the reset.
 
 Each job:
 

@@ -278,6 +278,12 @@ def agent(name: str = typer.Argument(..., help="claude, cursor or codex"),
 
 # --- work and next -------------------------------------------------------------------------------------------
 
+def merges_only(kinds: list[str] | None) -> list[str]:
+    """The job kinds to ask for while the token budget is reached: merges only (they run no agent), if this
+    trun takes merges at all."""
+    return ["merge"] if kinds is None or "merge" in kinds else []
+
+
 def _kinds(tickets_only: bool, reviews_only: bool) -> list[str] | None:
     if tickets_only and reviews_only:
         fail("Choose --tickets-only or --reviews-only, not both.")
@@ -364,28 +370,29 @@ def work(project: Optional[int] = typer.Option(None, "--project", help="Only thi
                     break
                 _wait(stop, max(1.0, min(wait, BACKOFF_MAX)))
                 continue
-            # The token budget, before every job: once it is reached, take nothing until it resets (or is
-            # raised). Running jobs are not touched: the budget is soft.
+            # The token budget, before every job: once it is reached, take no job that runs an agent until it
+            # resets (or is raised). Merge jobs use no tokens, so they still run. Running jobs are not touched:
+            # the budget is soft.
             budget = read_budget(api)
-            if budget and budget.get("exceeded"):
-                if not budget_said:
-                    say(budget_message(budget))
-                    budget_said = True
-                if once:
-                    break
-                _wait(stop, budget_pause(budget, _now()))
-                continue
-            budget_said = False
+            over = bool(budget and budget.get("exceeded"))
+            if over and not budget_said:
+                say(budget_message(budget or {}) + ". Only merges until then.")
+                budget_said = True
+            if not over:
+                budget_said = False
+            ask = merges_only(kinds) if over else kinds
             try:
-                job = api.next_job(settings.machine, settings.agent, kinds, project)
+                job = api.next_job(settings.machine, settings.agent, ask, project) if ask != [] else None
             except BudgetReached as e:  # the server's own check (another machine spent the rest meanwhile)
                 if not budget_said:
-                    say(budget_message(e.budget))
+                    say(budget_message(e.budget) + ". Only merges until then.")
                     budget_said = True
-                if once:
-                    break
-                _wait(stop, budget_pause(e.budget, _now()))
-                continue
+                over, budget = True, e.budget
+                try:
+                    job = api.next_job(settings.machine, settings.agent, merges_only(kinds), project) \
+                        if merges_only(kinds) != [] else None
+                except (BudgetReached, ApiError):
+                    job = None
             except ApiError as e:
                 if e.status in (401, 403):
                     fail(e.message)
@@ -394,6 +401,15 @@ def work(project: Optional[int] = typer.Option(None, "--project", help="Only thi
                     break
                 _wait(stop, backoff)
                 backoff = min(backoff * 2, BACKOFF_MAX)
+                continue
+            if job is None and over:
+                if once:
+                    if not running:
+                        break
+                    _wait(stop, 1.0)
+                    continue
+                # Look for merges now and then; the budget itself is re-read every time round.
+                _wait(stop, min(budget_pause(budget or {}, _now()), BACKOFF_MAX))
                 continue
             if job is None:
                 if once:

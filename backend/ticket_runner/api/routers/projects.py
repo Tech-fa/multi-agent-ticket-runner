@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 from fastapi import APIRouter, Request
 
@@ -48,6 +49,8 @@ def project_out(project: dict, role: str | None = None) -> dict:
         "github_repo": str(project.get("github_repo") or ""),
         "installed": int(project.get("installation_id") or 0) > 0,
         "review_threshold": int(project.get("review_threshold") or 3),
+        # False for projects with no UI: no design theme is asked for, and implement tickets never wait for one.
+        "needs_design": int(project.get("design_skipped") or 0) == 0,
         "runner": runner_label(project),
         "hue": chrome_hue(str(project["name"])),
         "initials": chrome_initials(str(project["name"])),
@@ -57,6 +60,15 @@ def project_out(project: dict, role: str | None = None) -> dict:
         "can_edit": role in ("owner", "admin"),
         "can_propose": role == "member",
     }
+
+
+def _flag(value: Any) -> bool:
+    """A JSON true/false (or the form values yes/1/no/0)."""
+    if isinstance(value, bool):
+        return value
+    if value in ("no", "0", 0, "false", None):
+        return False
+    return confirmed(value) or value == "true"
 
 
 def _linked_repo(body: dict) -> tuple[str, int | None]:
@@ -201,6 +213,9 @@ async def project_create(request: Request, db: Connection = Db, admin: dict = Ad
         set_project_parallel(db, pid, text(body, "parallel"))
     if "review_threshold" in body:
         set_review_threshold(db, pid, text(body, "review_threshold"))
+    if "needs_design" in body and not _flag(body.get("needs_design")):
+        from ...services.design import set_design_skipped
+        set_design_skipped(db, project_by_id(db, pid) or project, True, admin)
     if repo != "":
         set_project_repo(db, pid, repo, installation_id)
         _refresh_quietly(db, pid)
@@ -267,6 +282,11 @@ async def project_save(project_id: int, request: Request, db: Connection = Db):
         set_project_parallel(db, project_id, text(body, "parallel", "1"))
     if "review_threshold" in body:
         set_review_threshold(db, project_id, text(body, "review_threshold"))
+    if "needs_design" in body:
+        needs = _flag(body.get("needs_design"))
+        if needs != (int(project.get("design_skipped") or 0) == 0):
+            from ...services.design import set_design_skipped
+            set_design_skipped(db, project_by_id(db, project_id) or project, not needs, user_of(request))
     if repo_change is not None:
         set_project_repo(db, project_id, repo_change[0], repo_change[1])
     saved = project_by_id(db, project_id) or project

@@ -29,7 +29,7 @@ on the server.
 | `missing` | The repository has no design page, no design ticket exists, and the design is not skipped. The board shows a banner; owners get a button to set it up. |
 | `pending` | A design ticket is open. It sits at the top of the to-do column, and **no other implement ticket of the project is handed out** until it is done. Reviews, merges and drafts go on. The board shows the other to-do tickets as waiting on it. |
 | `ready` | The design page is in the repository (or the design ticket is done and the server has not read the page yet). Implement and review briefs point at it. |
-| `skipped` | An owner skipped it (a backend-only project). Nothing waits for a design. |
+| `skipped` | The project has no UI: `needs_design: false` when it was created or in its settings, or an owner skipped it. Nothing waits for a design. |
 
 A project whose repository already has the design page is never gated, even when a new design ticket (a restyle)
 is open.

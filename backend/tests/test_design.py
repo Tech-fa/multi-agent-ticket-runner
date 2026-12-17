@@ -417,3 +417,25 @@ def test_starter_theme_is_valid_self_contained_html(theme_id):
         assert token + ":" in text, token
     for cls in (".btn", ".input", ".card", ".alert", ".empty", ".nav", ".badge", ".table-wrap"):
         assert cls in text, cls
+
+
+def test_needs_design_is_a_project_setting_from_creation(client, app_env):  # noqa: F811
+    """A project with no UI says so when it is created: no design is asked for and its tickets never wait."""
+    app_env.routes.update(repo_routes(REPO, {"ticket-runner.yml": "version: 1\n"}))
+    h = sign_in(client)
+    api = client.post("/api/projects", json={"name": "Api", "key_prefix": "A", "github_repo": REPO,
+                                             "needs_design": False}, headers=h)
+    assert api.status_code == 201, api.text
+    project = api.json()["project"]
+    assert project["needs_design"] is False
+    pid = project["id"]
+    assert client.get(f"/api/projects/{pid}/design", headers=h).json()["design"]["state"] == "skipped"
+    # Changed later in the settings, both ways.
+    r = client.put(f"/api/projects/{pid}", json={"needs_design": True}, headers=h)
+    assert r.status_code == 200 and r.json()["project"]["needs_design"] is True
+    assert client.get(f"/api/projects/{pid}/design", headers=h).json()["design"]["state"] == "missing"
+    r = client.put(f"/api/projects/{pid}", json={"needs_design": False}, headers=h)
+    assert r.json()["project"]["needs_design"] is False
+    # The default is a UI project.
+    shop = client.post("/api/projects", json={"name": "Web", "key_prefix": "W"}, headers=h).json()["project"]
+    assert shop["needs_design"] is True

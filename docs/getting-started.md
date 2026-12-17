@@ -85,12 +85,14 @@ There is no `trun` or API call for this step: it happens on GitHub.
 Only the admin creates projects. The creator becomes its first owner. `github_repo` is checked through the App
 before anything is created.
 
-- **Web:** *Create project* (home page or the side list), fill in the name and the GitHub repository, *Create
+- **Web:** *Create project* (home page or the side list), fill in the name and the GitHub repository, and untick
+  *This project has a UI and starts with a design theme* for a project with no UI (an API, a library). *Create
   project*.
 - **trun:**
 
   ```sh
   trun project create --name Shop --repo acme/shop --base main --prefix SH
+  trun project create --name Billing-API --repo acme/billing --no-design   # no UI: no design theme
   # Created project 1: Shop on acme/shop, base main, keys SH-N.
   trun project list
   trun project show 1
@@ -103,7 +105,8 @@ before anything is created.
   # 201 {"project": {"id": 1, "name": "Shop", "github_repo": "acme/shop", "installed": true, ...}, "notice": "Created Shop."}
   ```
 
-  Optional fields: `parallel` (tickets in progress at once, 1 to 8, default 1), `review_threshold` (agents review
+  Optional fields: `needs_design` (default `true`: the project starts with a design theme, step 6, and implement
+  tickets wait for it; `false` for a project with no UI, which never waits), `parallel` (tickets in progress at once, 1 to 8, default 1), `review_threshold` (agents review
   before implementing once this many pull requests wait, 1 to 50, default 3). `directory`, `checkout_skill` and
   `cypress_directory` are legacy (projects the server's own agent runs from a local checkout); leave them out.
   Change settings later with `PUT /api/projects/1` (owner; a field left out keeps its value).
@@ -248,7 +251,8 @@ directly; step 12 exports one.
 Jobs are handed out only for a started project (with the App installed and a valid `ticket-runner.yml`).
 
 - **Web:** *Board → Start*.
-- **trun:** none yet.
+- **trun:** not needed: a one-off owner decision, made in the web app or through the API (an agent can do it
+  with your API token).
 - **curl:** `curl -s -X POST $TR/api/projects/1/start -H "Authorization: Bearer $TOKEN"` (owner; `/stop` stops
   handing out new jobs).
 
@@ -260,7 +264,8 @@ acceptance criteria. For a GitHub project the draft is a job: the next `trun wor
 
 - **Web:** *Requirements*: tick the requirements, *Draft tickets*. When the draft is *Ready for review*, read its
   plan and *Accept: add to the board* (or *Discard*; a failed draft can be retried).
-- **trun:** none yet for queueing or accepting; `trun work` runs the draft job.
+- **trun:** `trun work` runs the draft job. Queueing and accepting are owner decisions: the web app, or the API
+  below (which an agent can call with your API token).
 - **curl:**
 
   ```sh
@@ -278,8 +283,8 @@ acceptance criteria. For a GitHub project the draft is a job: the next `trun wor
 
 - **Web:** a teammate signs in and opens *Join a project*, picks it and asks. The admin approves on the *Admin*
   page, and can make them an owner there. Owners decide members' proposals on the project's *Proposals* page.
-- **trun:** none yet for joining and deciding. A member proposes with `trun requirement add` (above) and
-  `trun propose ticket|edit|requirement`.
+- **trun:** joining and deciding are people's decisions, made in the web app or through the API below. A member
+  proposes with `trun requirement add` (above) and `trun propose ticket|edit|requirement`.
 - **curl:**
 
   ```sh

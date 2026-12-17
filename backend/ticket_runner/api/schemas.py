@@ -86,6 +86,9 @@ class ProjectCreateIn(BaseModel):
     parallel: Optional[int] = PARALLEL
     review_threshold: Optional[int] = REVIEW_THRESHOLD
     auto_approve: Optional[bool] = Field(None, description="Legacy projects: merge a ticket in review without a person. A GitHub project is reviewed by its members' agents instead. Default false.")
+    needs_design: Optional[bool] = Field(True, description="The project has a UI and starts with a design theme (docs/design.md): "
+                                         "until it is ready, implement tickets wait for the design ticket. false for "
+                                         "projects with no UI (an API, a library). Default true; can be changed later.")
     directory: Optional[str] = Field(None, deprecated=True, description="A checkout on the server." + LEGACY)
     checkout_skill: Optional[str] = Field(None, deprecated=True, description="A skill file inside directory." + LEGACY)
     cypress_directory: Optional[str] = Field(None, deprecated=True, description="A Cypress tests checkout on the server." + LEGACY)
@@ -100,6 +103,7 @@ class ProjectUpdateIn(BaseModel):
     parallel: Optional[int] = PARALLEL
     review_threshold: Optional[int] = REVIEW_THRESHOLD
     auto_approve: Optional[bool] = None
+    needs_design: Optional[bool] = Field(None, description="See ProjectCreateIn. Turning it off releases tickets waiting for the design.")
     directory: Optional[str] = Field(None, deprecated=True, description=LEGACY.strip())
     checkout_skill: Optional[str] = Field(None, deprecated=True, description=LEGACY.strip())
     cypress_directory: Optional[str] = Field(None, deprecated=True, description=LEGACY.strip())
@@ -115,6 +119,7 @@ class ProjectOut(BaseModel):
     parallel: int
     review_threshold: int
     auto_approve: bool
+    needs_design: bool = Field(description="false: no design theme is asked for and implement tickets never wait for one.")
     runner: Literal["on", "stopping", "off"] = Field(description="The server's own runner (legacy projects).")
     hue: int
     initials: str

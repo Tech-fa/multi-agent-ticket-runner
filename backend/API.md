@@ -122,7 +122,7 @@ The device code is stored hashed.
 ## Projects (project.php, side nav, runner controls)
 
 `Project` = `{id, name, github_repo: "owner/name"|"", installed: bool, base_branch, key_prefix, parallel: int,
-review_threshold: int, auto_approve: bool, runner: "on"|"stopping"|"off", hue: 0-7, initials, created_at, updated_at,
+review_threshold: int, auto_approve: bool, needs_design: bool, runner: "on"|"stopping"|"off", hue: 0-7, initials, created_at, updated_at,
 role, can_edit, can_propose, directory, checkout_skill, cypress_directory}`. In `GET /api/projects` each project
 also has `pending_proposals` (a count for owners and the admin, null for a member).
 
@@ -130,7 +130,7 @@ also has `pending_proposals` (a count for owners and the admin, null for a membe
 
 ```
 POST /api/projects
-{name, github_repo?, base_branch? = "main", key_prefix? = "T", parallel? = 1, review_threshold? = 3, auto_approve? = false}
+{name, github_repo?, base_branch? = "main", key_prefix? = "T", parallel? = 1, review_threshold? = 3, auto_approve? = false, needs_design? = true}
 ```
 
 - `name`: 1 to 80 characters. `key_prefix`: a letter, then letters and digits (tickets are `SH-1`, `SH-2`).
@@ -139,6 +139,10 @@ POST /api/projects
   400 (leave `github_repo` out to create the project without a repository). See "GitHub repository" below.
 - `parallel`: tickets in progress at once, 1 to 8. `review_threshold`: 1 to 50, agents review first once that
   many pull requests wait. `auto_approve`: legacy projects only (merge without a person).
+- `needs_design`: `true` (default) for a project with a UI. It starts with a design theme (docs/design.md), and
+  implement tickets wait for the design ticket. `false` for a project with no UI (an API, a library): no design is
+  asked for and nothing waits. It can be changed later with `PUT /api/projects/{id}`; turning it off releases
+  tickets waiting for the design.
 - Every field is checked before the project is created: a 400 leaves nothing behind.
 - **Legacy fields**, for projects the server's own agent runs from a local checkout: `directory` (an existing
   directory on the server), `checkout_skill` (a path inside it), `cypress_directory` (an existing directory outside

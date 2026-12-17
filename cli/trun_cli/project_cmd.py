@@ -64,9 +64,10 @@ def project_create(name: str = typer.Option(..., "--name", help="The project's n
                    parallel: Optional[int] = typer.Option(None, "--parallel", help="Tickets in progress at once, 1 to 8 (default 1)."),
                    review_threshold: Optional[int] = typer.Option(None, "--review-threshold", help="Agents review before implementing once this many pull requests wait, 1 to 50 (default 3)."),
                    auto_approve: Optional[bool] = typer.Option(None, "--auto-approve/--no-auto-approve", help="Legacy projects only: merge tickets in review without a person."),
+                   design: bool = typer.Option(True, "--design/--no-design", help="The project has a UI and starts with a design theme (default). --no-design for an API or library: tickets never wait for a design."),
                    as_json: bool = typer.Option(False, "--json", help="Print the server's answer as JSON.")) -> None:
     """Create a project (the admin only). You become its first owner."""
-    result = _call(_api().create_project, name, repo, base, prefix, parallel, review_threshold, auto_approve)
+    result = _call(_api().create_project, name, repo, base, prefix, parallel, review_threshold, auto_approve, design)
     if as_json:
         _print_json(result)
         return
@@ -109,6 +110,7 @@ def project_show(project_id: int = typer.Argument(..., help="The project id."),
             ("Tickets at once", p.get("parallel")),
             ("Review threshold", p.get("review_threshold")),
             ("Auto-approve", "on" if p.get("auto_approve") else "off"),
+            ("Design theme", "yes" if p.get("needs_design", True) else "not needed (no UI)"),
             ("Your role", p.get("role") or "-")]
     for label, value in rows:
         _say(f"{label + ':':<18}{value}")

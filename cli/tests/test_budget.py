@@ -1,5 +1,5 @@
-"""The token budget in trun: `work` takes nothing while it is reached and sleeps until the reset (re-checking every
-15 minutes), `next` refuses with exit code 3, `status` shows it, and a running job always finishes."""
+"""The token budget in trun: `work` takes only merge jobs (no agent, no tokens) while it is reached, looking for them
+and at the budget every few minutes until the reset, `next` refuses with exit code 3, `status` shows it, and a running job always finishes."""
 
 from __future__ import annotations
 
@@ -50,20 +50,20 @@ def fake_clock(monkeypatch):
     return clock
 
 
-def test_work_does_not_claim_and_sleeps_until_the_reset(tmp_path, monkeypatch):
+def test_work_takes_only_merges_until_the_reset(tmp_path, monkeypatch):
     ready(tmp_path, monkeypatch)
     clock = fake_clock(monkeypatch)
-    asked = []
+    asked = []  # (time, kinds) of each request for a job
     monkeypatch.setattr(Api, "budget", lambda self: status(clock["t"] < RESET.timestamp()))
 
-    def next_job(self, *a, **kw):
-        asked.append(clock["t"])
+    def next_job(self, machine, agent, kinds=None, project_id=None, **kw):
+        asked.append((clock["t"], kinds))
         return None
 
     def wait(stop, seconds):
         clock["waits"].append(seconds)
         clock["t"] += seconds
-        if asked:  # the first "no job" backoff after the reset: done
+        if asked and asked[-1][1] is None:  # the first "no job" backoff after the reset: done
             stop.set()
         return stop.is_set()
 
@@ -71,9 +71,29 @@ def test_work_does_not_claim_and_sleeps_until_the_reset(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "_wait", wait)
     out = run("work")
     assert out.exit_code == 0, out.output
-    assert out.output.count(MESSAGE) == 1  # once, not at every re-check
-    assert clock["waits"] == [900.0, 900.0, 600.0, main.BACKOFF_START]  # re-checks every 15 min, then the reset
-    assert asked == [RESET.timestamp()]  # nothing claimed before the reset
+    assert out.output.count(MESSAGE) == 1 and "Only merges until then." in out.output  # once, not every time
+    # Every five minutes until the reset (40 min): merges only; then everything again.
+    assert clock["waits"] == [main.BACKOFF_MAX] * 8 + [main.BACKOFF_START]
+    assert [k for _, k in asked] == [["merge"]] * 8 + [None]
+    assert asked[-1][0] == RESET.timestamp()
+
+
+def test_work_runs_a_merge_while_over_the_budget(tmp_path, monkeypatch):
+    ready(tmp_path, monkeypatch)
+    monkeypatch.setattr(Api, "budget", lambda self: status(True))
+    asked, ran = [], []
+    merge = {"run_id": "run_m", "kind": "merge", "ticket": {"key": "S-1"}}
+    monkeypatch.setattr(Api, "next_job", lambda self, m, a, kinds=None, project_id=None, **kw: asked.append(kinds) or merge)
+    monkeypatch.setattr(jobrun.JobRunner, "run", lambda self: ran.append(self.job["kind"]))
+    out = run("work", "--once")
+    assert out.exit_code == 0, out.output
+    assert asked == [["merge"]] and ran == ["merge"]
+
+
+def test_merges_only_keeps_the_callers_choice():
+    assert main.merges_only(None) == ["merge"]
+    assert main.merges_only(["review", "merge"]) == ["merge"]
+    assert main.merges_only(["review"]) == []
 
 
 def test_work_resumes_as_soon_as_the_budget_is_raised(tmp_path, monkeypatch):
@@ -81,28 +101,33 @@ def test_work_resumes_as_soon_as_the_budget_is_raised(tmp_path, monkeypatch):
     clock = fake_clock(monkeypatch)
     answers = [status(True), status(False, "2.1M of 5.0M this week; resets Mon 00:00 Europe/Berlin")]
     monkeypatch.setattr(Api, "budget", lambda self: answers.pop(0) if len(answers) > 1 else answers[0])
-    asked = []
-    monkeypatch.setattr(Api, "next_job", lambda self, *a, **kw: asked.append(clock["t"]))
+    asked = []  # (time, kinds)
+    monkeypatch.setattr(Api, "next_job",
+                        lambda self, m, a, kinds=None, project_id=None, **kw: asked.append((clock["t"], kinds)))
 
     def wait(stop, seconds):
         clock["waits"].append(seconds)
         clock["t"] += seconds
-        if asked:
+        if any(k is None for _, k in asked):  # asked for every kind again: done
             stop.set()
         return stop.is_set()
 
     monkeypatch.setattr(main, "_wait", wait)
     out = run("work")
     assert out.exit_code == 0, out.output
-    assert clock["waits"][0] == 900.0 and asked == [T0.timestamp() + 900]
+    # Merges only first; at the next look (five minutes on) the raised budget lets everything through.
+    assert clock["waits"][0] == main.BACKOFF_MAX
+    assert asked == [(T0.timestamp(), ["merge"]), (T0.timestamp() + main.BACKOFF_MAX, None)]
 
 
 def test_work_once_with_the_budget_reached_takes_nothing(tmp_path, monkeypatch):
     ready(tmp_path, monkeypatch)
     monkeypatch.setattr(Api, "budget", lambda self: status(True))
-    monkeypatch.setattr(Api, "next_job", lambda self, *a, **kw: (_ for _ in ()).throw(AssertionError("claimed")))
+    asked = []
+    monkeypatch.setattr(Api, "next_job", lambda self, m, a, kinds=None, project_id=None, **kw: asked.append(kinds))
     out = run("work", "--once")
     assert out.exit_code == 0 and MESSAGE in out.output
+    assert asked == [["merge"]]  # asked for a merge only; none waiting, so it stops
 
 
 def test_work_handles_the_servers_429(tmp_path, monkeypatch):
@@ -122,7 +147,7 @@ def test_work_handles_the_servers_429(tmp_path, monkeypatch):
     monkeypatch.setattr(Api, "next_job", next_job)
     monkeypatch.setattr(main, "_wait", wait)
     out = run("work")
-    assert out.exit_code == 0 and MESSAGE in out.output and clock["waits"] == [900.0]
+    assert out.exit_code == 0 and MESSAGE in out.output and clock["waits"] == [main.BACKOFF_MAX]
 
 
 def test_a_running_job_finishes_when_the_budget_is_crossed(tmp_path, monkeypatch):
@@ -141,7 +166,9 @@ def test_a_running_job_finishes_when_the_budget_is_crossed(tmp_path, monkeypatch
             finished["stopped_by_trun"] = self.stop.is_set()
             done.set()
 
-    def next_job(self, *a, **kw):
+    def next_job(self, machine, agent, kinds=None, project_id=None, **kw):
+        if kinds == ["merge"]:
+            return None  # over the budget trun asks for merges only; none is waiting
         state["claims"] += 1
         state["exceeded"] = True  # the agent's tokens cross the budget during this job
         return {"kind": "implement", "run_id": "run_1", "ticket": {"key": "S-1"}}
