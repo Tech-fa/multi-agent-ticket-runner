@@ -1,7 +1,8 @@
 """The background worker: one long-running process (`ticket-runner worker`), replacing bin/loop.php and
 bin/unstick.php and the pid files a web request used to manage.
 
-- On start it takes a lock next to the runner pid file, so only one worker runs. It writes its pid to
+- On start it takes a session-level Postgres advisory lock on its own connection, so only one worker runs
+  against a database (the lock goes away with the connection if the process dies). It writes its pid to
   runner_pid_path() (the resource cleanup never stops the app's own process) and a heartbeat to
   runner_beat_path().
 - It then does what a new web server did in the PHP app (begin_server_session): every project is turned off
@@ -17,14 +18,14 @@ bin/unstick.php and the pid files a web request used to manage.
 - SIGTERM or SIGINT ends it after the current step. Like the PHP loop when its app stopped, it stops the
   agents on the way out so nothing keeps working on the repos without the app, then removes its pid file.
 
-Run it under a supervisor (systemd Restart=on-failure). A step that hangs is not interrupted here.
+Run it under a supervisor (systemd Restart=on-failure). A step that hangs is not interrupted here. When the
+database connection is lost the worker exits with 1, and the supervisor starts it again.
 """
 
 from __future__ import annotations
 
 import os
 import signal
-import sqlite3
 import sys
 import threading
 import time
@@ -32,7 +33,7 @@ from datetime import datetime, timezone
 from typing import Callable, TextIO
 
 from .config import boot
-from .db import open_database
+from .db import Connection, open_database, try_session_lock
 from .php import to_int, trim
 from .services.projects import active_project_ids, running_project_ids
 from .services.runner import (
@@ -72,24 +73,19 @@ class _Log:
         self.err.flush()
 
 
-def _lock(pid_path: str):
-    """An exclusive lock on <pid file>.lock, held for the life of the worker. Raises WorkerBusy."""
-    import fcntl
+WORKER_LOCK = ("worker",)
 
-    directory = os.path.dirname(pid_path)
-    if directory:
-        os.makedirs(directory, mode=0o700, exist_ok=True)
-    fh = open(pid_path + ".lock", "a+", encoding="utf-8")
-    try:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        fh.close()
-        other = 0
-        if os.path.isfile(pid_path):
-            with open(pid_path, encoding="utf-8", errors="replace") as p:
-                other = to_int(trim(p.read()))
-        raise WorkerBusy("Another worker is running" + (" (pid " + str(other) + ")" if other > 0 else "") + ".") from None
-    return fh
+
+def _lock(db: Connection, pid_path: str) -> None:
+    """The worker singleton: a session-level advisory lock on the worker's own connection, held for the life of
+    the worker (Postgres releases it if the process dies). Raises WorkerBusy."""
+    if try_session_lock(db, *WORKER_LOCK):
+        return
+    other = 0
+    if os.path.isfile(pid_path):
+        with open(pid_path, encoding="utf-8", errors="replace") as p:
+            other = to_int(trim(p.read()))
+    raise WorkerBusy("Another worker is running" + (" (pid " + str(other) + ")" if other > 0 else "") + ".")
 
 
 def _owns_pid_file(pid_path: str, pid: int) -> bool:
@@ -99,7 +95,7 @@ def _owns_pid_file(pid_path: str, pid: int) -> bool:
         return to_int(trim(fh.read())) == pid
 
 
-def tick_run(db: sqlite3.Connection) -> str | None:
+def tick_run(db: Connection) -> str | None:
     """One runner tick. None when no project is started or finishing."""
     settle_stopping_projects(db)
     if active_project_ids(db) == []:
@@ -107,14 +103,14 @@ def tick_run(db: sqlite3.Connection) -> str | None:
     return run_once(db, running_project_ids(db))
 
 
-def tick_github_step(db: sqlite3.Connection) -> str:
+def tick_github_step(db: Connection) -> str:
     """The webhook fallback: poll GitHub through the App (configs and tracked pull requests). '' without an App."""
     from .services.github_sync import tick_github
 
     return tick_github(db)
 
 
-def tick_jobs_step(db: sqlite3.Connection) -> str:
+def tick_jobs_step(db: Connection) -> str:
     """The jobs API's clock: expired leases go back to the queue, and pull requests with no CI for
     CI_NONE_MINUTES are blocked. Runs whether or not a project is started."""
     from .services.jobs import tick
@@ -122,7 +118,7 @@ def tick_jobs_step(db: sqlite3.Connection) -> str:
     return tick(db)
 
 
-def tick_unstick(db: sqlite3.Connection) -> str:
+def tick_unstick(db: Connection) -> str:
     return recover_stuck_runner(db)
 
 
@@ -139,21 +135,24 @@ def run_worker(
     log = _Log(out or sys.stdout, err or sys.stderr)
     pid_path = runner_pid_path()
     try:
-        lock = _lock(pid_path)
-    except (WorkerBusy, OSError) as e:
+        db = open_database()
+    except Exception as e:  # noqa: BLE001
         log.error(str(e))
         return 1
-    pid = os.getpid()
-    db: sqlite3.Connection | None = None
     try:
+        _lock(db, pid_path)
+    except (WorkerBusy, OSError) as e:
+        log.error(str(e))
+        db.close()
+        return 1
+    pid = os.getpid()
+    try:
+        directory = os.path.dirname(pid_path)
+        if directory:
+            os.makedirs(directory, mode=0o700, exist_ok=True)
         with open(pid_path, "w", encoding="utf-8") as fh:
             fh.write(str(pid))
         runner_touch_beat()
-        try:
-            db = open_database()
-        except Exception as e:  # noqa: BLE001
-            log.error(str(e))
-            return 1
         every = float(interval if interval is not None else runner_interval())
         unstick = float(unstick_every if unstick_every is not None else unstick_interval())
         log.line("worker " + str(pid) + " started: " + worker_takeover(db))
@@ -193,6 +192,11 @@ def run_worker(
                 except Exception as e:  # noqa: BLE001
                     log.error("unstick: " + str(e))
                 next_unstick = time.monotonic() + unstick
+            if db.closed or db.raw.broken:
+                # The database went away (restart, network): the worker lock went with the session. Exit so the
+                # supervisor starts a new worker, which takes the lock again.
+                log.error("The database connection was lost; exiting.")
+                return 1
             runner_touch_beat()
             wait = min(next_run, next_unstick) - time.monotonic()
             stop.wait(max(0.0, min(BEAT_EVERY, wait)))
@@ -203,11 +207,9 @@ def run_worker(
             log.error(str(e))
         return 0
     finally:
-        if db is not None:
-            db.close()
         if _owns_pid_file(pid_path, pid):
             os.unlink(pid_path)
-        lock.close()
+        db.close()  # ends the session: the worker lock goes with it
 
 
 def worker_main() -> int:

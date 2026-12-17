@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import sqlite3
 
 from fastapi import APIRouter, Request
 
+from ...db import Connection
 from ... import php
 from ..deps import SIGNED_IN, Db, ok, require_project_member
 
@@ -13,7 +13,7 @@ router = APIRouter(prefix="/api/projects", tags=["map"], dependencies=SIGNED_IN)
 
 
 @router.get("/{project_id}/map")
-def map_data(project_id: int, request: Request, db: sqlite3.Connection = Db):
+def map_data(project_id: int, request: Request, db: Connection = Db):
     """map_view_data() plus the figures map.php computed on the page."""
     from ...services.map import days_label, map_view_data
 

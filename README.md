@@ -19,22 +19,28 @@ read-only GitHub App; it never holds anyone's GitHub credentials.
 | `docs/`, `templates/` | read by the server at runtime: ticket rules, plans, project templates |
 | `deploy/` | Dockerfile, docker-compose, Caddy and systemd examples |
 | `scripts/git-hooks/` | the version-bump pre-push hook |
-| `data/` | runtime data in development (SQLite, attachments, logs); `DATA_DIR` overrides |
+| `data/` | runtime data in development (attachments, logs, the PHP app's SQLite); `DATA_DIR` overrides. The Python server's database is Postgres (`DATABASE_URL`) |
 
 `src/`, `public/`, `bin/` and `tests/` at the root are the original PHP app, kept for reference.
 
 ## Development
 
 ```sh
-cp .env.example .env                                   # APP_USERNAME / APP_PASSWORD for a local login
+cp .env.example .env                                   # APP_USERNAME / APP_PASSWORD, and DATABASE_URL
+docker run -d --name trun-pg -e POSTGRES_PASSWORD=dev -e POSTGRES_DB=ticket_runner \
+  -e POSTGRES_INITDB_ARGS="--encoding=UTF8 --locale=C" -p 127.0.0.1:5432:5432 postgres:16
+# DATABASE_URL=postgresql://postgres:dev@127.0.0.1:5432/ticket_runner
 cd backend && python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
+.venv/bin/ticket-runner migrate-from-sqlite ../data/tickets.sqlite   # once, to bring over an existing board
 .venv/bin/ticket-runner serve --reload                 # API on :8000
 .venv/bin/ticket-runner worker                         # background worker, in another terminal
 cd frontend && npm install && npm run dev              # http://localhost:5173, proxies /api to :8000
 ```
 
 Tests: `cd backend && .venv/bin/python -m pytest -q`, `cd frontend && npm run build && npm run lint`,
-and for the CLI `pip install -e "./cli[dev]"` then `cd cli && pytest -q`.
+and for the CLI `pip install -e "./cli[dev]"` then `cd cli && pytest -q`. The backend and CLI tests need
+Postgres: they use `TEST_DATABASE_URL` (a server where they may create databases), or start a throwaway
+`postgres:16` container with Docker when it is unset.
 
 ## Releases
 

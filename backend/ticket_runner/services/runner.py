@@ -20,13 +20,12 @@ from __future__ import annotations
 import json
 import os
 import re
-import sqlite3
 import subprocess
 import time
 from typing import Any
 
 from ..config import app_root, data_dir, env_value
-from ..db import fetch_all, fetch_value
+from ..db import Connection, fetch_all, fetch_value
 from ..php import get, to_int, to_str, trim
 from .agent import agent_config, prepare_ticket_worktree, start_agent
 from .drafts import draft_once, stop_running_drafts
@@ -175,7 +174,7 @@ def app_server_pid() -> int:
 
 # --- agents and projects ----------------------------------------------------------------------------------
 
-def stop_all_agents(db: sqlite3.Connection, reason: str) -> str:
+def stop_all_agents(db: Connection, reason: str) -> str:
     """Stop every agent: ticket agents put their ticket back in todo with reason, draft agents requeue.
     Returns a status line."""
     # Only the server's own agents: a GitHub project's tickets are worked on people's machines.
@@ -197,7 +196,7 @@ def stop_all_agents(db: sqlite3.Connection, reason: str) -> str:
     return "no agents running" if not notes else ", ".join(notes)
 
 
-def worker_takeover(db: sqlite3.Connection) -> str:
+def worker_takeover(db: Connection) -> str:
     """What a new worker does first (it replaces begin_server_session): every project is turned off and the
     agents a previous worker left are stopped, so nothing runs until a project is started again."""
     from ..config import now_iso
@@ -207,18 +206,18 @@ def worker_takeover(db: sqlite3.Connection) -> str:
     return stop_all_agents(db, "Stopped because the app was restarted.")
 
 
-def start_project(db: sqlite3.Connection, project_id: int) -> None:
+def start_project(db: Connection, project_id: int) -> None:
     """Turn the project on. The worker claims its tickets on its next tick."""
     set_project_runner(db, project_id, True)
 
 
-def project_in_progress_count(db: sqlite3.Connection, project_id: int) -> int:
+def project_in_progress_count(db: Connection, project_id: int) -> int:
     return to_int(fetch_value(
         db, "SELECT COUNT(*) FROM tickets WHERE project_id = :id AND status = 'in_progress'", {"id": project_id}
     ))
 
 
-def stop_project(db: sqlite3.Connection, project_id: int) -> None:
+def stop_project(db: Connection, project_id: int) -> None:
     if project_by_id(db, project_id) is None:
         raise ValueError("That project does not exist.")
     # A ticket already with the agent finishes. Nothing new is claimed.
@@ -228,14 +227,14 @@ def stop_project(db: sqlite3.Connection, project_id: int) -> None:
     set_project_runner_state(db, project_id, 0)
 
 
-def settle_stopping_projects(db: sqlite3.Connection) -> None:
+def settle_stopping_projects(db: Connection) -> None:
     """A stopping project with no ticket in progress is stopped."""
     for id in project_ids_in_states(db, [2]):
         if project_in_progress_count(db, id) == 0:
             set_project_runner_state(db, id, 0)
 
 
-def reconcile_runner(db: sqlite3.Connection) -> None:
+def reconcile_runner(db: Connection) -> None:
     """What the board runs on every load. Settles stopping projects, and raises when projects are on but no
     worker is running, so the board can say why nothing moves."""
     settle_stopping_projects(db)
@@ -247,7 +246,7 @@ def reconcile_runner(db: sqlite3.Connection) -> None:
 
 # --- unstick ------------------------------------------------------------------------------------------------
 
-def recover_stuck_runner(db: sqlite3.Connection) -> str:
+def recover_stuck_runner(db: Connection) -> str:
     """The checks that run beside the ticket loop: a dead or silent agent is handled, what finished
     tickets left running is cleaned up, and the runner's own failures go back to to-do.
 
@@ -289,13 +288,13 @@ def runner_fault_note(note: str) -> bool:
     return False
 
 
-def _count_checker_return(db: sqlite3.Connection, key: str) -> None:
+def _count_checker_return(db: Connection, key: str) -> None:
     db.execute(
         "UPDATE tickets SET checker_returns = COALESCE(checker_returns, 0) + 1 WHERE ticket_key = :key", {"key": key}
     )
 
 
-def release_runner_blocks(db: sqlite3.Connection) -> str:
+def release_runner_blocks(db: Connection) -> str:
     """Put blocked tickets back to to-do when the checker can repair the failure. One automatic return each."""
     from .agent import dirty_directory_ticket_key, repair_dirty_ticket_checkout
 
@@ -446,7 +445,7 @@ def ticket_agent_file(key: str, suffix: str) -> str:
 
 # --- watching agents ----------------------------------------------------------------------------------------
 
-def watch_once(db: sqlite3.Connection) -> str:
+def watch_once(db: Connection) -> str:
     """Mark a dead or overrun in-progress ticket need_help. Returns a short status line."""
     rows = fetch_all(db, "SELECT * FROM tickets WHERE status = 'in_progress' AND project_id NOT IN " + REPO_PROJECTS_SQL
                      + " ORDER BY updated_at ASC, id ASC")
@@ -462,7 +461,7 @@ def watch_once(db: sqlite3.Connection) -> str:
     return ", ".join(notes)
 
 
-def watch_ticket(db: sqlite3.Connection, ticket: dict, only_one: bool) -> str:
+def watch_ticket(db: Connection, ticket: dict, only_one: bool) -> str:
     key = to_str(ticket["ticket_key"])
     pid_path = ticket_agent_file(key, "pid")
     if not os.path.isfile(pid_path) and only_one:
@@ -530,7 +529,7 @@ def agent_quiet_retries() -> int:
     return 3 if value < 0 else value
 
 
-def return_quiet_agent(db: sqlite3.Connection, ticket: dict, pid: int, log_path: str, quiet_after: int) -> str:
+def return_quiet_agent(db: Connection, ticket: dict, pid: int, log_path: str, quiet_after: int) -> str:
     """Stop a live agent that has written nothing for quiet_after seconds. The ticket goes back to to-do
     so the runner picks it up again on the same branch. After AGENT_QUIET_RETRIES returns it is blocked."""
     key = to_str(ticket["ticket_key"])
@@ -571,7 +570,7 @@ def _php_round(value: float) -> float:
 
 # --- running tickets ----------------------------------------------------------------------------------------
 
-def ticket_attachment_files(db: sqlite3.Connection, key: str) -> list[dict[str, str]]:
+def ticket_attachment_files(db: Connection, key: str) -> list[dict[str, str]]:
     directory = data_dir() + "/attachments"
     files: list[dict[str, str]] = []
     for row in list_ticket_attachments(db, key):
@@ -582,7 +581,7 @@ def ticket_attachment_files(db: sqlite3.Connection, key: str) -> list[dict[str, 
     return files
 
 
-def run_once(db: sqlite3.Connection, project_ids: list[int] | None = None) -> str:
+def run_once(db: Connection, project_ids: list[int] | None = None) -> str:
     """One pass: drafts, then tickets. None checks every project; the worker passes the running ones.
     Only projects without a GitHub repository: the others are worked through the jobs API."""
     project_ids = legacy_project_ids(db, project_ids)
@@ -595,7 +594,7 @@ def run_once(db: sqlite3.Connection, project_ids: list[int] | None = None) -> st
     return line if draft == "" else draft + "; " + line
 
 
-def run_ticket_once(db: sqlite3.Connection, project_ids: list[int] | None = None) -> str:
+def run_ticket_once(db: Connection, project_ids: list[int] | None = None) -> str:
     watch = watch_once(db)
     # Before claiming: a ticket the watch just sent back is cleaned before it runs again.
     try:
@@ -653,7 +652,7 @@ def run_ticket_once(db: sqlite3.Connection, project_ids: list[int] | None = None
     return "nothing to run" if not bits else "; ".join(bits)
 
 
-def bug_reference(db: sqlite3.Connection, key: str, project: dict | None) -> dict | None:
+def bug_reference(db: Connection, key: str, project: dict | None) -> dict | None:
     """What the agent fixing a bug needs from the ticket the bug is in: its spec, pull requests, notes,
     test evidence, its agent log and how to see its changes. None when the ticket is gone."""
     try:

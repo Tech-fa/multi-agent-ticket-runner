@@ -14,13 +14,12 @@ import hashlib
 import json
 import os
 import shutil
-import sqlite3
 import tempfile
 from typing import Any, Callable
 
 from .. import php
 from ..config import data_dir, now_iso
-from ..db import fetch_all, fetch_one, fetch_value, transaction
+from ..db import Connection, fetch_all, fetch_one, fetch_value, lock_project, transaction
 from ..php import get, is_array, to_str, trim, values
 from .evidence import text_length
 from .events import log_event
@@ -146,20 +145,20 @@ def _text(payload: dict, name: str) -> str:
 
 # --- applying a change -----------------------------------------------------------------------------
 
-def _project_ticket(db: sqlite3.Connection, project_id: int, key: str) -> dict:
+def _project_ticket(db: Connection, project_id: int, key: str) -> dict:
     row = fetch_one(db, "SELECT * FROM tickets WHERE ticket_key = :key", {"key": key})
     if row is None or int(row.get("project_id") or 0) != int(project_id):
         raise ValueError("That ticket does not exist.")
     return row
 
 
-def _guard_in_progress(db: sqlite3.Connection, project_id: int, kind: str, target: str) -> None:
+def _guard_in_progress(db: Connection, project_id: int, kind: str, target: str) -> None:
     if kind in TICKET_TARGETS:
         if _project_ticket(db, project_id, target)["status"] == "in_progress":
             raise ValueError(IN_PROGRESS)
 
 
-def apply_change(db: sqlite3.Connection, project: dict, kind: str, target: str, payload: dict, attachments: str) -> dict:
+def apply_change(db: Connection, project: dict, kind: str, target: str, payload: dict, attachments: str) -> dict:
     """Run the change with the same service call the owner's direct path makes. Returns what it made.
     The caller holds the transaction."""
     from .drafts import queue_draft
@@ -195,11 +194,11 @@ def apply_change(db: sqlite3.Connection, project: dict, kind: str, target: str, 
     raise ValueError("Unknown kind of proposal.")
 
 
-def _dry_run(db: sqlite3.Connection, fn: Callable[[], Any]) -> Any:
+def _dry_run(db: Connection, fn: Callable[[], Any]) -> Any:
     """Run fn in a transaction and roll it back, whatever happens. Services' own transactions become savepoints."""
     if db.in_transaction:
         raise RuntimeError("A proposal is checked outside any other transaction.")
-    db.execute("BEGIN IMMEDIATE")
+    db.execute("BEGIN")
     try:
         return fn()
     finally:
@@ -213,7 +212,7 @@ def _hash(value: Any) -> str:
     return hashlib.sha1(json.dumps(value, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()
 
 
-def target_version(db: sqlite3.Connection, project_id: int, kind: str, target: str) -> tuple[str, str] | None:
+def target_version(db: Connection, project_id: int, kind: str, target: str) -> tuple[str, str] | None:
     """(updated_at, content hash) of the target, or None when it does not exist (or the kind has none).
     A requirement has no timestamp: both parts are the hash of its stored JSON."""
     if kind in TICKET_TARGETS:
@@ -232,7 +231,7 @@ def target_version(db: sqlite3.Connection, project_id: int, kind: str, target: s
     return None
 
 
-def is_stale(db: sqlite3.Connection, row: dict) -> bool:
+def is_stale(db: Connection, row: dict) -> bool:
     """True when the target of a pending edit, delete or requeue changed (or went away) since the proposal."""
     kind = str(row["kind"])
     if kind not in TARGET_KINDS:
@@ -241,7 +240,7 @@ def is_stale(db: sqlite3.Connection, row: dict) -> bool:
     return now is None or now != (str(row.get("base_updated_at") or ""), str(row.get("base_hash") or ""))
 
 
-def current_state(db: sqlite3.Connection, project_id: int, kind: str, target: str) -> dict | None:
+def current_state(db: Connection, project_id: int, kind: str, target: str) -> dict | None:
     """The target as it is now, in the shape of the proposal's payload (None when it is gone)."""
     if kind in TICKET_TARGETS:
         from .tickets import ticket_input_from_row
@@ -268,7 +267,7 @@ def _clean_reason(reason: str) -> str:
     return reason
 
 
-def _clean_from_ticket(db: sqlite3.Connection, project_id: int, from_ticket: str) -> str:
+def _clean_from_ticket(db: Connection, project_id: int, from_ticket: str) -> str:
     from_ticket = trim(to_str(from_ticket))
     if from_ticket == "":
         return ""
@@ -277,7 +276,7 @@ def _clean_from_ticket(db: sqlite3.Connection, project_id: int, from_ticket: str
     return from_ticket
 
 
-def _check_files(db: sqlite3.Connection, kind: str, target: str, files: list[tuple[str, str]]) -> list[tuple[str, str, int]]:
+def _check_files(db: Connection, kind: str, target: str, files: list[tuple[str, str]]) -> list[tuple[str, str, int]]:
     """The attachment rules, checked before anything is stored: (clean name, path, size) per file."""
     from .tickets import attachment_count, clean_filename
 
@@ -302,7 +301,7 @@ def _check_files(db: sqlite3.Connection, kind: str, target: str, files: list[tup
     return out
 
 
-def propose(db: sqlite3.Connection, user: dict, project: dict, kind: str, target_key: str, payload: Any, reason: str = "",
+def propose(db: Connection, user: dict, project: dict, kind: str, target_key: str, payload: Any, reason: str = "",
             via: str = "web", from_ticket: str = "", files: list[tuple[str, str]] | None = None) -> dict:
     """Store a change for the owners. It is checked first with the direct path's own rules (and refused with
     its message); nothing on the board changes. files: (original name, path) of uploads, for ticket kinds."""
@@ -332,12 +331,12 @@ def propose(db: sqlite3.Connection, user: dict, project: dict, kind: str, target
         cur = db.execute(
             """INSERT INTO change_requests (project_id, kind, target_key, payload, base_updated_at, base_hash, files,
                 proposed_by_user_id, via, from_ticket, reason, status, created_at, updated_at)
-             VALUES (:project, :kind, :target, :payload, :base, :hash, '[]', :user, :via, :from_ticket, :reason, 'pending', :now, :now)""",
+             VALUES (:project, :kind, :target, :payload, :base, :hash, '[]', :user, :via, :from_ticket, :reason, 'pending', :now, :now) RETURNING id""",
             {"project": project_id, "kind": kind, "target": target_key, "payload": _json(payload), "base": version[0],
              "hash": version[1], "user": int(user["id"]), "via": "agent" if via == "agent" else "web",
              "from_ticket": from_ticket, "reason": reason, "now": now},
         )
-        id = int(cur.lastrowid or 0)
+        id = int(cur.fetchone()["id"])
         try:
             if checked_files:
                 directory = proposal_dir(id)
@@ -367,14 +366,14 @@ def _json(value: Any) -> str:
 
 # --- reading ---------------------------------------------------------------------------------------
 
-def load_proposal(db: sqlite3.Connection, id: int) -> dict:
+def load_proposal(db: Connection, id: int) -> dict:
     row = fetch_one(db, "SELECT * FROM change_requests WHERE id = :id", {"id": id})
     if row is None:
         raise ProposalNotFound(NOT_FOUND)
     return row
 
 
-def list_proposals(db: sqlite3.Connection, project_id: int | None, status: str | None = None, user_id: int | None = None) -> list[dict]:
+def list_proposals(db: Connection, project_id: int | None, status: str | None = None, user_id: int | None = None) -> list[dict]:
     """Proposals, newest first, as proposal_out() shows them. project_id None means every project."""
     sql = """SELECT c.* FROM change_requests c WHERE 1 = 1"""
     params: dict[str, Any] = {}
@@ -393,12 +392,12 @@ def list_proposals(db: sqlite3.Connection, project_id: int | None, status: str |
     return [proposal_out(db, row) for row in fetch_all(db, sql, params)]
 
 
-def pending_count(db: sqlite3.Connection, project_id: int) -> int:
+def pending_count(db: Connection, project_id: int) -> int:
     return int(fetch_value(db, "SELECT COUNT(*) FROM change_requests WHERE project_id = :p AND status = 'pending'",
                            {"p": project_id}) or 0)
 
 
-def _user_brief(db: sqlite3.Connection, user_id: Any) -> dict | None:
+def _user_brief(db: Connection, user_id: Any) -> dict | None:
     if user_id is None:
         return None
     row = fetch_one(db, "SELECT id, login, avatar_url FROM users WHERE id = :id", {"id": int(user_id)})
@@ -412,7 +411,7 @@ def _decode(text: Any, default: Any) -> Any:
     return default if value is None else value
 
 
-def proposal_out(db: sqlite3.Connection, row: dict) -> dict:
+def proposal_out(db: Connection, row: dict) -> dict:
     """A proposal for the API: who, what, why, its state, and for a pending one whether it is stale, the target's
     current state and (for edits) the field-by-field diff."""
     kind = str(row["kind"])
@@ -529,7 +528,7 @@ def proposal_fields(kind: str, payload: Any) -> list[dict]:
 
 # --- deciding --------------------------------------------------------------------------------------
 
-def _require_owner(db: sqlite3.Connection, user: dict, project_id: int) -> None:
+def _require_owner(db: Connection, user: dict, project_id: int) -> None:
     from .members import project_role
 
     role = project_role(db, user, project_id)
@@ -544,7 +543,7 @@ def _pending(row: dict) -> None:
         raise ValueError("This proposal is already " + str(row["status"]) + ".")
 
 
-def _decide(db: sqlite3.Connection, id: int, status: str, user: dict, note: str, result: Any = None) -> None:
+def _decide(db: Connection, id: int, status: str, user: dict, note: str, result: Any = None) -> None:
     now = now_iso()
     cur = db.execute(
         """UPDATE change_requests SET status = :status, decided_by = :by, decided_at = :now, decision_note = :note,
@@ -569,7 +568,7 @@ def change_event_ticket(kind: str, target: str, result: dict) -> str:
     return target if kind in TICKET_TARGETS else ""
 
 
-def approve(db: sqlite3.Connection, owner: dict, id: int, edited_payload: Any = None, note: str = "", force: bool = False) -> dict:
+def approve(db: Connection, owner: dict, id: int, edited_payload: Any = None, note: str = "", force: bool = False) -> dict:
     """Re-check and apply the proposal in one transaction (the owner's edited payload, when given). A stale
     target needs force. Stores the result and the decision. Returns the updated row."""
     from .tickets import store_attachment
@@ -592,6 +591,9 @@ def approve(db: sqlite3.Connection, owner: dict, id: int, edited_payload: Any = 
     stored: list[str] = []
     try:
         with transaction(db):
+            # Two owners approving at once: the project's lock, then the proposal is read again and must still be
+            # pending, so it is applied once.
+            lock_project(db, project_id)
             row = load_proposal(db, id)
             _pending(row)
             _guard_in_progress(db, project_id, kind, target)
@@ -640,7 +642,7 @@ def _event_detail(kind: str, target: str, result: dict) -> dict:
     return out
 
 
-def reject(db: sqlite3.Connection, owner: dict, id: int, note: str = "") -> dict:
+def reject(db: Connection, owner: dict, id: int, note: str = "") -> dict:
     row = load_proposal(db, id)
     _require_owner(db, owner, int(row["project_id"]))
     _pending(row)
@@ -653,7 +655,7 @@ def reject(db: sqlite3.Connection, owner: dict, id: int, note: str = "") -> dict
     return load_proposal(db, id)
 
 
-def withdraw(db: sqlite3.Connection, user: dict, id: int) -> dict:
+def withdraw(db: Connection, user: dict, id: int) -> dict:
     row = load_proposal(db, id)
     if int(row["proposed_by_user_id"]) != int(user["id"]):
         from .members import project_role
@@ -670,7 +672,7 @@ def withdraw(db: sqlite3.Connection, user: dict, id: int) -> dict:
     return load_proposal(db, id)
 
 
-def can_see(db: sqlite3.Connection, user: dict, row: dict) -> bool:
+def can_see(db: Connection, user: dict, row: dict) -> bool:
     """The proposer, or an owner (or the admin) of its project."""
     from .members import project_role
 

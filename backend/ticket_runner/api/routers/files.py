@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import re
-import sqlite3
 
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse
 
+from ...db import Connection
 from ..deps import SIGNED_IN, ApiError, Db, attachments_dir, project_role, user_of
 
 router = APIRouter(prefix="/api/files", tags=["files"], dependencies=SIGNED_IN)
 
 
 @router.get("/{file_id}")
-def file_download(file_id: int, request: Request, db: sqlite3.Connection = Db):
+def file_download(file_id: int, request: Request, db: Connection = Db):
     from ...db import fetch_value
     from ...services.tickets import attachment_is_image, find_attachment
 

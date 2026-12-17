@@ -9,14 +9,13 @@ from __future__ import annotations
 
 import os
 import re
-import sqlite3
 import subprocess
 import sys
 from typing import Any
 
 from .. import php
 from ..config import env_value, now_iso
-from ..db import fetch_all, fetch_one, transaction
+from ..db import Connection, fetch_all, fetch_one, lock_project, transaction
 from ..php import EMPTY_OBJECT, get, is_array, is_empty, is_list, isset, to_str, trim, values
 from .evidence import text_length
 
@@ -300,7 +299,7 @@ def parse_work_items_json(json_text: str) -> dict:
     return doc
 
 
-def import_work_items(db: sqlite3.Connection, doc: dict, project_id: int = 0) -> dict:
+def import_work_items(db: Connection, doc: dict, project_id: int = 0) -> dict:
     """Create or refresh work item tickets from a checked document. One transaction.
 
     New items become todo. Items that are todo or need_help get the new content and keep their status.
@@ -318,6 +317,7 @@ def import_work_items(db: sqlite3.Connection, doc: dict, project_id: int = 0) ->
         from .reqcatalog import merge_requirements_only, store_requirement_catalogue
 
         with transaction(db):
+            lock_project(db, project_id)
             existing = requirement_catalogue(db, project_id)
             from_file = work_items_requirements(doc)
             merged = merge_requirements_only(from_file, existing)
@@ -326,6 +326,7 @@ def import_work_items(db: sqlite3.Connection, doc: dict, project_id: int = 0) ->
         result["requirements_only"] = True
         return result
     with transaction(db):
+        lock_project(db, project_id)
         for n, epic in enumerate(values(get(doc, "epics", []))):
             db.execute(
                 """INSERT INTO epics (project_id, epic_id, name, description, sort_order) VALUES (:project, :id, :name, :description, :sort)
@@ -439,11 +440,11 @@ def requirement_changes(from_file: dict, existing: dict, merged: dict) -> dict[s
     return out
 
 
-def preview_import(db: sqlite3.Connection, doc: dict, project_id: int = 0) -> dict:
+def preview_import(db: Connection, doc: dict, project_id: int = 0) -> dict:
     """What import_work_items would do, with nothing changed: it runs and is rolled back."""
     if db.in_transaction:
         raise RuntimeError("An import is checked outside any other transaction.")
-    db.execute("BEGIN IMMEDIATE")
+    db.execute("BEGIN")
     try:
         return import_work_items(db, doc, project_id)
     finally:
@@ -554,17 +555,17 @@ def dependency_blockers(ticket: dict, status_by_key: dict[str, str]) -> dict[str
     return blockers
 
 
-def ticket_status_map(db: sqlite3.Connection) -> dict[str, str]:
+def ticket_status_map(db: Connection) -> dict[str, str]:
     return {to_str(r["ticket_key"]): to_str(r["status"]) for r in fetch_all(db, "SELECT ticket_key, status FROM tickets")}
 
 
-def list_epics(db: sqlite3.Connection, project_id: int = 0) -> dict[str, dict]:
+def list_epics(db: Connection, project_id: int = 0) -> dict[str, dict]:
     rows = fetch_all(db, "SELECT epic_id, name, description FROM epics WHERE project_id = :project ORDER BY sort_order ASC, epic_id ASC",
                      {"project": project_id})
     return {to_str(r["epic_id"]): r for r in rows}
 
 
-def work_item_meta(db: sqlite3.Connection, project_id: int = 0) -> dict[str, str]:
+def work_item_meta(db: Connection, project_id: int = 0) -> dict[str, str]:
     rows = fetch_all(db, "SELECT meta_key, value FROM work_item_meta WHERE project_id = :project", {"project": project_id})
     return {to_str(r["meta_key"]): to_str(r["value"]) for r in rows}
 

@@ -579,7 +579,12 @@ It adds `counts` (per status), `total_days`, `total_days_label`, `critical_days_
 
 ## Data location
 
-Runtime data (database default, attachments, agent logs, worktrees, drafts, pid and beat files, `secret.key`) lives in `DATA_DIR`, default `<app root>/data`. `SQLITE_PATH` and `PROJECT_STORAGE` still override their own paths.
+The database is Postgres, at `DATABASE_URL` (required; `postgresql://user:password@host:5432/dbname`). An
+existing SQLite file is copied into it once with `ticket-runner migrate-from-sqlite PATH` (see
+`backend/PORTING.md`, "Database"). `GET /api/health` answers 200 once the database answers `SELECT 1`.
+
+The other runtime data (attachments, agent logs, worktrees, drafts, pid and beat files, `secret.key`) lives in
+`DATA_DIR`, default `<app root>/data`. `PROJECT_STORAGE` still overrides its own path.
 
 ## Headers
 

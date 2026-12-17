@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import sqlite3
 
 from fastapi import APIRouter, Request
 from fastapi.responses import PlainTextResponse, Response
 
+from ...db import Connection
 from ..deps import SIGNED_IN, Db, ok, require_project_member, require_project_owner
 from ..forms import read_body, text
 
@@ -21,7 +21,7 @@ STYLE_PAGE_CSP = (
 
 
 @router.get("/{project_id}/style")
-def style_get(project_id: int, request: Request, db: sqlite3.Connection = Db):
+def style_get(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import project_style
 
     require_project_member(db, request, project_id)
@@ -29,7 +29,7 @@ def style_get(project_id: int, request: Request, db: sqlite3.Connection = Db):
 
 
 @router.put("/{project_id}/style")
-async def style_save(project_id: int, request: Request, db: sqlite3.Connection = Db):
+async def style_save(project_id: int, request: Request, db: Connection = Db):
     """Saving it empty, or with remove: "yes"/true, deletes it."""
     from ...services.projects import save_project_style
 
@@ -41,7 +41,7 @@ async def style_save(project_id: int, request: Request, db: sqlite3.Connection =
 
 
 @router.delete("/{project_id}/style")
-def style_remove(project_id: int, request: Request, db: sqlite3.Connection = Db):
+def style_remove(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import save_project_style
 
     require_project_owner(db, request, project_id)
@@ -50,7 +50,7 @@ def style_remove(project_id: int, request: Request, db: sqlite3.Connection = Db)
 
 
 @router.get("/{project_id}/style-page")
-def style_page(project_id: int, request: Request, db: sqlite3.Connection = Db):
+def style_page(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import project_style
 
     require_project_member(db, request, project_id)

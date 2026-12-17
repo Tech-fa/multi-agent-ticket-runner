@@ -6,11 +6,11 @@ from __future__ import annotations
 import json
 import os
 import re
-import sqlite3
 
 from fastapi import APIRouter, Request
 from fastapi.responses import Response
 
+from ...db import Connection
 from ..deps import SIGNED_IN, ApiError, Db, ok, require_project_member, require_project_owner
 
 webhook_router = APIRouter(prefix="/api/github", tags=["github"])
@@ -18,7 +18,7 @@ router = APIRouter(prefix="/api/projects", tags=["github"], dependencies=SIGNED_
 
 
 @webhook_router.post("/webhook")
-async def github_webhook(request: Request, db: sqlite3.Connection = Db):
+async def github_webhook(request: Request, db: Connection = Db):
     """No login: the X-Hub-Signature-256 HMAC proves GitHub sent it. Each delivery is handled once."""
     from ...services.github_app import app_client
     from ...services.github_sync import forget_delivery, handle_event, record_delivery, verify_signature
@@ -50,7 +50,7 @@ async def github_webhook(request: Request, db: sqlite3.Connection = Db):
     return ok({"ok": True, "result": result})
 
 
-def github_view(db: sqlite3.Connection, project: dict) -> dict:
+def github_view(db: Connection, project: dict) -> dict:
     from ...services.github_app import app_configured, install_url
     from ...services.project_config import project_skills
 
@@ -82,13 +82,13 @@ def github_view(db: sqlite3.Connection, project: dict) -> dict:
 
 
 @router.get("/{project_id}/github")
-def project_github(project_id: int, request: Request, db: sqlite3.Connection = Db):
+def project_github(project_id: int, request: Request, db: Connection = Db):
     project, _ = require_project_member(db, request, project_id)
     return ok(github_view(db, project))
 
 
 @router.get("/{project_id}/skills/{path:path}")
-def project_skill_get(project_id: int, path: str, request: Request, db: sqlite3.Connection = Db):
+def project_skill_get(project_id: int, path: str, request: Request, db: Connection = Db):
     from ...services.project_config import project_skill
 
     require_project_member(db, request, project_id)
@@ -100,7 +100,7 @@ def project_skill_get(project_id: int, path: str, request: Request, db: sqlite3.
 
 
 @router.post("/{project_id}/github/refresh")
-def project_github_refresh(project_id: int, request: Request, db: sqlite3.Connection = Db):
+def project_github_refresh(project_id: int, request: Request, db: Connection = Db):
     from ...services.github_app import app_client
     from ...services.project_config import refresh_project_config
     from ...services.projects import project_by_id
@@ -119,7 +119,7 @@ def project_github_refresh(project_id: int, request: Request, db: sqlite3.Connec
 
 
 @router.get("/{project_id}/export")
-def project_export(project_id: int, request: Request, format: str = "", db: sqlite3.Connection = Db):
+def project_export(project_id: int, request: Request, format: str = "", db: Connection = Db):
     """The files to add to the repository: {files: [{path, content}]}, or a zip with ?format=zip."""
     from ...services.project_export import export_files, export_zip
 

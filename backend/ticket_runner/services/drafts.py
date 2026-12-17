@@ -18,7 +18,6 @@ from __future__ import annotations
 import os
 import re
 import shlex
-import sqlite3
 import subprocess
 import time
 from datetime import datetime
@@ -26,7 +25,7 @@ from typing import Any
 
 from .. import php
 from ..config import app_root, data_dir, now_iso
-from ..db import fetch_all, fetch_one, sql_int_in, transaction
+from ..db import Connection, fetch_all, fetch_one, lock_project, sql_int_in, transaction
 from ..php import get, is_array, to_int, to_str, trim, values
 from .evidence import text_length
 from .projects import agent_config_for_project, materialize_project_documents, project_by_id, project_storage_dir
@@ -53,14 +52,14 @@ def draft_dir(id: int) -> str:
     return drafts_root() + "/" + str(id)
 
 
-def load_draft(db: sqlite3.Connection, id: int, project_id: int) -> dict:
+def load_draft(db: Connection, id: int, project_id: int) -> dict:
     row = fetch_one(db, "SELECT * FROM drafts WHERE id = :id AND project_id = :project", {"id": id, "project": project_id})
     if not row:
         raise ValueError("That draft does not exist.")
     return row
 
 
-def list_drafts(db: sqlite3.Connection, project_id: int, closed: int = 5) -> list[dict]:
+def list_drafts(db: Connection, project_id: int, closed: int = 5) -> list[dict]:
     """Open drafts first, then the last few closed ones."""
     open_rows = fetch_all(db, "SELECT * FROM drafts WHERE project_id = :project AND status IN ('queued', 'running', 'ready', 'failed') ORDER BY id DESC",
                           {"project": project_id})
@@ -73,7 +72,7 @@ def draft_requirement_ids(draft: dict) -> list[str]:
     return [id for id in (trim(p) for p in to_str(get(draft, "requirement_ids", "")).split(",")) if id != ""]
 
 
-def open_draft_requirement_ids(db: sqlite3.Connection, project_id: int) -> list[str]:
+def open_draft_requirement_ids(db: Connection, project_id: int) -> list[str]:
     """Requirement ids in the project's open drafts."""
     rows = fetch_all(db, "SELECT requirement_ids FROM drafts WHERE project_id = :project AND status IN ('queued', 'running', 'ready', 'failed')",
                      {"project": project_id})
@@ -84,7 +83,7 @@ def open_draft_requirement_ids(db: sqlite3.Connection, project_id: int) -> list[
     return list(ids)
 
 
-def queue_draft(db: sqlite3.Connection, project_id: int, ids: Any, note: str) -> int:
+def queue_draft(db: Connection, project_id: int, ids: Any, note: str) -> int:
     """Queue a draft for the runner. ids: the requirement ids ticked on the page."""
     project = project_by_id(db, project_id)
     if project is None:
@@ -112,13 +111,13 @@ def queue_draft(db: sqlite3.Connection, project_id: int, ids: Any, note: str) ->
     now = now_iso()
     cursor = db.execute(
         """INSERT INTO drafts (project_id, requirement_ids, note, status, created_at, updated_at)
-         VALUES (:project, :ids, :note, 'queued', :now, :now)""",
+         VALUES (:project, :ids, :note, 'queued', :now, :now) RETURNING id""",
         {"project": project_id, "ids": ",".join(clean), "note": note, "now": now},
     )
-    return int(cursor.lastrowid or 0)
+    return int(cursor.fetchone()["id"])
 
 
-def set_draft_status(db: sqlite3.Connection, id: int, status: str, fields: dict | None = None) -> None:
+def set_draft_status(db: Connection, id: int, status: str, fields: dict | None = None) -> None:
     sets = ["status = :status", "updated_at = :now"]
     params: dict[str, Any] = {"status": status, "now": now_iso(), "id": id}
     for column, value in (fields or {}).items():
@@ -129,21 +128,21 @@ def set_draft_status(db: sqlite3.Connection, id: int, status: str, fields: dict 
     db.execute("UPDATE drafts SET " + ", ".join(sets) + " WHERE id = :id", params)
 
 
-def discard_draft(db: sqlite3.Connection, id: int, project_id: int) -> None:
+def discard_draft(db: Connection, id: int, project_id: int) -> None:
     draft = load_draft(db, id, project_id)
     if draft["status"] not in ("queued", "ready", "failed"):
         raise ValueError("Only a queued, ready or failed draft can be discarded.")
     set_draft_status(db, id, "discarded")
 
 
-def retry_draft(db: sqlite3.Connection, id: int, project_id: int) -> None:
+def retry_draft(db: Connection, id: int, project_id: int) -> None:
     draft = load_draft(db, id, project_id)
     if draft["status"] != "failed":
         raise ValueError("Only a failed draft can be retried.")
     set_draft_status(db, id, "queued", {"pid": 0, "error": "", "result": "", "started_at": ""})
 
 
-def draft_context_markdown(db: sqlite3.Connection, project: dict, draft: dict, remote: bool = False) -> str:
+def draft_context_markdown(db: Connection, project: dict, draft: dict, remote: bool = False) -> str:
     """What the agent is told: the requirements, the project, its tickets and the answer format.
     remote=True (a draft job for an agent on another machine) names the GitHub repository instead of the
     server's checkout, and leaves out the server's document paths."""
@@ -284,7 +283,7 @@ def _dirname(path: str) -> str:
     return head.rstrip("/") or "/"
 
 
-def start_draft_agent(db: sqlite3.Connection, draft: dict) -> int:
+def start_draft_agent(db: Connection, draft: dict) -> int:
     """Start the agent for a queued draft. Returns its pid."""
     project = project_by_id(db, to_int(draft["project_id"]))
     if project is None:
@@ -457,7 +456,7 @@ def draft_link_input(row: dict, link: dict) -> dict:
     return input
 
 
-def plan_draft(db: sqlite3.Connection, project_id: int, answer: dict, asked: list[str]) -> dict:
+def plan_draft(db: Connection, project_id: int, answer: dict, asked: list[str]) -> dict:
     """Check an answer against the project as it is now. Returns the plan: each link with its parsed form
     and each new ticket with its parsed form. Raises ValueError with every problem found."""
     problems: list[str] = []
@@ -546,7 +545,7 @@ def _read(path: str) -> str:
         return ""
 
 
-def finish_draft(db: sqlite3.Connection, draft: dict) -> str:
+def finish_draft(db: Connection, draft: dict) -> str:
     """Read a finished agent's output and store the draft as ready or failed."""
     id = to_int(draft["id"])
     dir = draft_dir(id)
@@ -557,7 +556,7 @@ def finish_draft(db: sqlite3.Connection, draft: dict) -> str:
     return finish_draft_output(db, draft, output, stderr)
 
 
-def finish_draft_output(db: sqlite3.Connection, draft: dict, output: str, stderr: str = "") -> str:
+def finish_draft_output(db: Connection, draft: dict, output: str, stderr: str = "") -> str:
     """Check an agent's answer (its output text) and store the draft as ready or failed. The draft job's
     report uses this too."""
     id = to_int(draft["id"])
@@ -582,7 +581,7 @@ def _agent_bin_name() -> str:
     return os.path.basename((agent if agent != "" else "agent").rstrip("/")) or "/"
 
 
-def stop_running_drafts(db: sqlite3.Connection) -> int:
+def stop_running_drafts(db: Connection) -> int:
     """Stop every running draft agent. The draft goes back to the queue, so it runs again later."""
     bin = _agent_bin_name()
     stopped = 0
@@ -608,7 +607,7 @@ def _strtotime(value: str) -> int | None:
     return int(parsed.timestamp())
 
 
-def draft_once(db: sqlite3.Connection, project_ids: list[int] | None = None) -> str:
+def draft_once(db: Connection, project_ids: list[int] | None = None) -> str:
     """One runner step for drafts: finish or stop the running draft, otherwise start the oldest queued one.
     Returns a status line, or '' when there is nothing to do."""
     # A draft already running is finished even if its project was stopped afterwards.
@@ -648,7 +647,7 @@ def draft_once(db: sqlite3.Connection, project_ids: list[int] | None = None) -> 
     return "draft " + to_str(queued["id"]) + " started"
 
 
-def accept_draft(db: sqlite3.Connection, id: int, project_id: int) -> list[str]:
+def accept_draft(db: Connection, id: int, project_id: int) -> list[str]:
     """Accept a ready draft: apply every link and create every ticket in one transaction, after checking
     the answer again against the board as it is now. Returns the keys of the tickets created."""
     draft = load_draft(db, id, project_id)
@@ -660,6 +659,9 @@ def accept_draft(db: sqlite3.Connection, id: int, project_id: int) -> list[str]:
     result = php.json_decode(to_str(draft["result"]))
     answer = get(result, "answer") if is_array(get(result, "answer")) else {}
     with transaction(db):
+        lock_project(db, project_id)
+        if load_draft(db, id, project_id)["status"] != "ready":
+            raise ValueError("Only a ready draft can be accepted.")  # accepted meanwhile
         plan = plan_draft(db, project_id, answer, draft_requirement_ids(draft))
         for link in plan["links"]:
             apply_ticket_edit(db, link["ticket"], require_editable(db, link["ticket"]), link["parsed"])

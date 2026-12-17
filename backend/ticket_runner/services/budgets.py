@@ -16,13 +16,12 @@ Date math is done here in Python; the SQL only compares ISO stamps (2026-12-16T1
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
-from ..db import fetch_one, transaction
+from ..db import Connection, fetch_one
 from ..php import to_int
 
 PERIODS = ("day", "week", "month")
@@ -92,7 +91,7 @@ def period_window(period: str, tz: str, now: datetime | None = None) -> tuple[st
 
 # --- reading and setting ------------------------------------------------------------------------------------------
 
-def get_budget(db: sqlite3.Connection, user_id: int) -> dict:
+def get_budget(db: Connection, user_id: int) -> dict:
     """{max_tokens: int|None, period, timezone}. A user who never set one has no limit."""
     row = fetch_one(db, "SELECT max_tokens, period, timezone FROM user_budgets WHERE user_id = :u", {"u": int(user_id)})
     if row is None:
@@ -116,17 +115,15 @@ def clean_budget(max_tokens: Any, period: Any, tz: Any) -> dict:
     return {"max_tokens": max_tokens, "period": period, "timezone": tz}
 
 
-def set_budget(db: sqlite3.Connection, user_id: int, max_tokens: Any, period: Any, tz: Any,
+def set_budget(db: Connection, user_id: int, max_tokens: Any, period: Any, tz: Any,
                now: datetime | None = None) -> dict:
     """Store the user's own budget (max_tokens None removes the limit) and return its status."""
     clean = clean_budget(max_tokens, period, tz)
     params = {**clean, "u": int(user_id), "now": _stamp(_utc(now))}
-    with transaction(db):
-        updated = db.execute("""UPDATE user_budgets SET max_tokens = :max_tokens, period = :period,
-                                timezone = :timezone, updated_at = :now WHERE user_id = :u""", params).rowcount
-        if not updated:
-            db.execute("""INSERT INTO user_budgets (user_id, max_tokens, period, timezone, updated_at)
-                          VALUES (:u, :max_tokens, :period, :timezone, :now)""", params)
+    db.execute("""INSERT INTO user_budgets (user_id, max_tokens, period, timezone, updated_at)
+                  VALUES (:u, :max_tokens, :period, :timezone, :now)
+                  ON CONFLICT (user_id) DO UPDATE SET max_tokens = excluded.max_tokens, period = excluded.period,
+                     timezone = excluded.timezone, updated_at = excluded.updated_at""", params)
     return budget_status(db, user_id, now)
 
 
@@ -151,7 +148,7 @@ def _reset_words(period: str, local: datetime, tz: str) -> str:
     return f"{when} {tz}"
 
 
-def used_tokens(db: sqlite3.Connection, user_id: int, start: str, end: str) -> dict:
+def used_tokens(db: Connection, user_id: int, start: str, end: str) -> dict:
     row = fetch_one(db, """SELECT COALESCE(SUM(input_tokens), 0) AS input, COALESCE(SUM(output_tokens), 0) AS output,
                               COALESCE(SUM(cache_read_tokens), 0) AS cache_read,
                               COALESCE(SUM(cache_write_tokens), 0) AS cache_write, COUNT(*) AS runs
@@ -160,7 +157,7 @@ def used_tokens(db: sqlite3.Connection, user_id: int, start: str, end: str) -> d
     return {k: to_int(row.get(k) or 0) for k in ("input", "output", "cache_read", "cache_write", "runs")}
 
 
-def budget_status(db: sqlite3.Connection, user_id: int, now: datetime | None = None) -> dict:
+def budget_status(db: Connection, user_id: int, now: datetime | None = None) -> dict:
     """The user's budget and what the current period has used. exceeded is used >= max_tokens; with no budget,
     max_tokens and remaining are null and exceeded is false."""
     budget = get_budget(db, user_id)

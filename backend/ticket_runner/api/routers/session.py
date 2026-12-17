@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import sqlite3
 
 from fastapi import APIRouter, Depends, Request
 
+from ...db import Connection
 from ..deps import ApiError, Db, csrf_token, ok, require_csrf, same, session_user
 from ..forms import read_body, text
 from ...version import app_version
@@ -13,7 +13,7 @@ from ...version import app_version
 router = APIRouter(prefix="/api/session", tags=["session"])
 
 
-def session_state(db: sqlite3.Connection, request: Request) -> dict:
+def session_state(db: Connection, request: Request) -> dict:
     from ...services.members import user_memberships
     from ...services.users import github_enabled, password_login, user_out
 
@@ -44,12 +44,12 @@ def start_user_session(request: Request, user_id: int) -> None:
 
 
 @router.get("")
-def session_get(request: Request, db: sqlite3.Connection = Db):
+def session_get(request: Request, db: Connection = Db):
     return ok(session_state(db, request))
 
 
 @router.post("/login", dependencies=[Depends(require_csrf)])
-async def login(request: Request, db: sqlite3.Connection = Db):
+async def login(request: Request, db: Connection = Db):
     """The break-glass login: APP_USERNAME / APP_PASSWORD, only when both are set. Signs in as a local admin."""
     from ...services.users import local_admin_user, password_login
 
@@ -69,7 +69,7 @@ async def login(request: Request, db: sqlite3.Connection = Db):
 
 
 @router.post("/logout", dependencies=[Depends(require_csrf)])
-def logout(request: Request, db: sqlite3.Connection = Db):
+def logout(request: Request, db: Connection = Db):
     request.session.clear()
     request.state.user = None
     return ok(session_state(db, request))

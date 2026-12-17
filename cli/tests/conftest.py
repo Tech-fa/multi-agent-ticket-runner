@@ -1,8 +1,23 @@
-"""Every test gets its own TRUN_HOME, no keychain, and none of a job's environment variables."""
+"""Every test gets its own TRUN_HOME, no keychain, and none of a job's environment variables.
+
+The tests that serve the real backend in-process (test_e2e.py, test_requirements_files.py) get a Postgres database
+from the backend's fixtures (backend/tests/_pg_fixtures.py: TEST_DATABASE_URL, else a throwaway postgres:16
+container), only when they ask for one."""
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
+
+try:
+    import ticket_runner  # noqa: F401 - the backend is installed
+except ImportError:
+    pass
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend" / "tests"))
+    from _pg_fixtures import pg_database, pg_server  # noqa: E402,F401 - fixtures
 
 
 @pytest.fixture(autouse=True)

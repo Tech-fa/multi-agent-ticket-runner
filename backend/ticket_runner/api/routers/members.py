@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import sqlite3
 
 from fastapi import APIRouter, Request
 
+from ...db import Connection
 from ..deps import SIGNED_IN, AdminUser, Db, ok, project_or_404, require_project_member, user_of
 from ..forms import read_body, text
 
@@ -13,7 +13,7 @@ router = APIRouter(prefix="/api", tags=["members"], dependencies=SIGNED_IN)
 
 
 @router.get("/projects/directory")
-def project_directory(db: sqlite3.Connection = Db):
+def project_directory(db: Connection = Db):
     """Every project's id and name, so a signed-in person can pick one to join. Nothing else."""
     from ...services.projects import list_projects
 
@@ -21,7 +21,7 @@ def project_directory(db: sqlite3.Connection = Db):
 
 
 @router.post("/projects/{project_id}/join")
-async def project_join(project_id: int, request: Request, db: sqlite3.Connection = Db):
+async def project_join(project_id: int, request: Request, db: Connection = Db):
     from ...services.members import membership_out, request_join
 
     project = project_or_404(db, project_id)
@@ -32,7 +32,7 @@ async def project_join(project_id: int, request: Request, db: sqlite3.Connection
 
 
 @router.post("/projects/{project_id}/leave")
-def project_leave(project_id: int, request: Request, db: sqlite3.Connection = Db):
+def project_leave(project_id: int, request: Request, db: Connection = Db):
     from ...services.members import leave_project
 
     project = project_or_404(db, project_id)
@@ -42,7 +42,7 @@ def project_leave(project_id: int, request: Request, db: sqlite3.Connection = Db
 
 
 @router.get("/projects/{project_id}/members")
-def project_members(project_id: int, request: Request, db: sqlite3.Connection = Db):
+def project_members(project_id: int, request: Request, db: Connection = Db):
     """The approved owners and members. Anyone in the project can see who else is."""
     from ...services.members import list_members
 
@@ -51,7 +51,7 @@ def project_members(project_id: int, request: Request, db: sqlite3.Connection = 
 
 
 @router.put("/projects/{project_id}/members/{user_id}")
-async def project_member_role(project_id: int, user_id: int, request: Request, db: sqlite3.Connection = Db,
+async def project_member_role(project_id: int, user_id: int, request: Request, db: Connection = Db,
                               admin: dict = AdminUser):
     from ...services.members import list_members, set_member_role
 
@@ -63,7 +63,7 @@ async def project_member_role(project_id: int, user_id: int, request: Request, d
 
 
 @router.delete("/projects/{project_id}/members/{user_id}")
-def project_member_remove(project_id: int, user_id: int, db: sqlite3.Connection = Db, admin: dict = AdminUser):
+def project_member_remove(project_id: int, user_id: int, db: Connection = Db, admin: dict = AdminUser):
     from ...services.members import list_members, remove_member
 
     project_or_404(db, project_id)
@@ -74,13 +74,13 @@ def project_member_remove(project_id: int, user_id: int, db: sqlite3.Connection 
 # --- the admin's inbox -------------------------------------------------------------------------------
 
 @router.get("/admin/requests")
-def admin_requests(db: sqlite3.Connection = Db, admin: dict = AdminUser):
+def admin_requests(db: Connection = Db, admin: dict = AdminUser):
     from ...services.members import pending_requests
 
     return ok({"requests": pending_requests(db)})
 
 
-async def _decide(request_id: int, approve: bool, request: Request, db: sqlite3.Connection, admin: dict):
+async def _decide(request_id: int, approve: bool, request: Request, db: Connection, admin: dict):
     from ...services.members import decide_request
 
     body, _ = await read_body(request)
@@ -89,10 +89,10 @@ async def _decide(request_id: int, approve: bool, request: Request, db: sqlite3.
 
 
 @router.post("/admin/requests/{request_id}/approve")
-async def admin_request_approve(request_id: int, request: Request, db: sqlite3.Connection = Db, admin: dict = AdminUser):
+async def admin_request_approve(request_id: int, request: Request, db: Connection = Db, admin: dict = AdminUser):
     return await _decide(request_id, True, request, db, admin)
 
 
 @router.post("/admin/requests/{request_id}/reject")
-async def admin_request_reject(request_id: int, request: Request, db: sqlite3.Connection = Db, admin: dict = AdminUser):
+async def admin_request_reject(request_id: int, request: Request, db: Connection = Db, admin: dict = AdminUser):
     return await _decide(request_id, False, request, db, admin)

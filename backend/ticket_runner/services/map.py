@@ -3,11 +3,10 @@ the glossary and the critical path. Read only. The HTML of public/map.php is not
 
 from __future__ import annotations
 
-import sqlite3
 from typing import Any
 
 from .. import php
-from ..db import fetch_all
+from ..db import Connection, fetch_all
 from ..php import get, is_array, to_float, to_int, to_str, values
 from .workitems import list_epics, ticket_dependencies, ticket_spec, work_item_meta
 
@@ -39,7 +38,7 @@ def critical_path(items: dict[str, dict]) -> dict[str, Any]:
     return result
 
 
-def map_view_data(db: sqlite3.Connection, project_id: int = 0) -> dict[str, Any]:
+def map_view_data(db: Connection, project_id: int = 0) -> dict[str, Any]:
     meta = work_item_meta(db, project_id)
     items: dict[str, dict] = {}
     rows = fetch_all(db, "SELECT * FROM tickets WHERE work_item_id != '' AND project_id = :project ORDER BY sort_order ASC, id ASC",

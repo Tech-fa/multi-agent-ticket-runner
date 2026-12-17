@@ -6,13 +6,13 @@ took it: anyone else gets 404. See docs/agents-protocol.md.
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import Response
 
+from ...db import Connection
 from ..deps import SIGNED_IN, ApiError, Db, ok, user_of
 from ..forms import read_body, text
 
@@ -47,7 +47,7 @@ def _usage(body: dict) -> Any:
 
 
 @router.post("/jobs/next")
-async def jobs_next(request: Request, db: sqlite3.Connection = Db):
+async def jobs_next(request: Request, db: Connection = Db):
     """{machine, agent, kinds?, project_id?} -> 200 job, or 204 when there is nothing to do, or 429
     {error, reason: "budget", budget} (with Retry-After) when the user's token budget is reached and there is
     no merge job (merges use no tokens)."""
@@ -71,7 +71,7 @@ async def jobs_next(request: Request, db: sqlite3.Connection = Db):
 
 
 @router.post("/jobs/{run_id}/heartbeat")
-async def jobs_heartbeat(run_id: str, request: Request, db: sqlite3.Connection = Db):
+async def jobs_heartbeat(run_id: str, request: Request, db: Connection = Db):
     from ...services.jobs import heartbeat
 
     body, _ = await read_body(request)
@@ -79,7 +79,7 @@ async def jobs_heartbeat(run_id: str, request: Request, db: sqlite3.Connection =
 
 
 @router.post("/jobs/{run_id}/log")
-async def jobs_log(run_id: str, request: Request, db: sqlite3.Connection = Db):
+async def jobs_log(run_id: str, request: Request, db: Connection = Db):
     from ...services.jobs import append_log
 
     body, _ = await read_body(request)
@@ -87,7 +87,7 @@ async def jobs_log(run_id: str, request: Request, db: sqlite3.Connection = Db):
 
 
 @router.post("/jobs/{run_id}/usage")
-async def jobs_usage(run_id: str, request: Request, db: sqlite3.Connection = Db):
+async def jobs_usage(run_id: str, request: Request, db: Connection = Db):
     """{usage}: the final totals of a run that may already have ended (within the hour)."""
     from ...services.jobs import final_usage
 
@@ -96,7 +96,7 @@ async def jobs_usage(run_id: str, request: Request, db: sqlite3.Connection = Db)
 
 
 @router.post("/jobs/{run_id}/release")
-async def jobs_release(run_id: str, request: Request, db: sqlite3.Connection = Db):
+async def jobs_release(run_id: str, request: Request, db: Connection = Db):
     from ...services.jobs import release
 
     body, _ = await read_body(request)
@@ -104,7 +104,7 @@ async def jobs_release(run_id: str, request: Request, db: sqlite3.Connection = D
 
 
 @router.post("/jobs/{run_id}/report")
-async def jobs_report(run_id: str, request: Request, db: sqlite3.Connection = Db):
+async def jobs_report(run_id: str, request: Request, db: Connection = Db):
     """{kind: done|need_help|review|draft, ...}:
     - done: {pr_urls: [url] (or pr: url), test_cmd, test_output?}
     - need_help: {note}
@@ -146,14 +146,14 @@ async def jobs_report(run_id: str, request: Request, db: sqlite3.Connection = Db
 
 
 @router.get("/jobs/mine")
-def jobs_mine(request: Request, db: sqlite3.Connection = Db):
+def jobs_mine(request: Request, db: Connection = Db):
     from ...services.jobs import my_runs
 
     return ok({"runs": my_runs(db, user_of(request))})
 
 
 @router.put("/tickets/{key}/assignee")
-async def ticket_assignee(key: str, request: Request, db: sqlite3.Connection = Db):
+async def ticket_assignee(key: str, request: Request, db: Connection = Db):
     """{user_id: int|null}. Owner+. The assignee must be an approved member of the ticket's project."""
     from ...services.jobs import set_assignee
     from .tickets import _ticket_for

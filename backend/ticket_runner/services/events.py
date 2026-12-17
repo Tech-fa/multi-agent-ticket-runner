@@ -7,11 +7,10 @@ history is its rows, oldest first. Events with no ticket (a requirement change, 
 from __future__ import annotations
 
 import json
-import sqlite3
 from typing import Any
 
 from ..config import now_iso
-from ..db import fetch_all
+from ..db import Connection, fetch_all
 
 EVENT_LABELS = {
     "proposal_created": "Proposed a change",
@@ -50,7 +49,7 @@ EVENT_LABELS = {
 }
 
 
-def log_event(db: sqlite3.Connection, project_id: int, ticket_key: str, user: dict | None, kind: str,
+def log_event(db: Connection, project_id: int, ticket_key: str, user: dict | None, kind: str,
               detail: dict[str, Any] | None = None) -> None:
     """Record one event. Runs inside the caller's transaction when there is one."""
     db.execute(
@@ -89,7 +88,7 @@ def event_out(row: dict) -> dict:
     }
 
 
-def ticket_history(db: sqlite3.Connection, ticket_key: str) -> list[dict]:
+def ticket_history(db: Connection, ticket_key: str) -> list[dict]:
     rows = fetch_all(
         db,
         """SELECT e.*, u.login AS login, u.avatar_url AS avatar_url FROM events e LEFT JOIN users u ON u.id = e.user_id

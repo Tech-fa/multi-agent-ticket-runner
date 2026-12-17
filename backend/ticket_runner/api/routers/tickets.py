@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import os
 import re
-import sqlite3
+import psycopg
 
 from fastapi import APIRouter, Request
 
+from ...db import Connection
 from ... import php
 from ...config import env_value
 from ..deps import (
@@ -94,7 +95,7 @@ def has_chat(key: str) -> bool:
     return os.path.isfile(path) and os.path.getsize(path) > 0
 
 
-def requirement_text(db: sqlite3.Connection, project_id: int) -> dict[str, str]:
+def requirement_text(db: Connection, project_id: int) -> dict[str, str]:
     from ...services.workitems import work_item_meta
 
     out: dict[str, str] = {}
@@ -105,7 +106,7 @@ def requirement_text(db: sqlite3.Connection, project_id: int) -> dict[str, str]:
     return out
 
 
-def glossary(db: sqlite3.Connection, project_id: int) -> dict[str, str]:
+def glossary(db: Connection, project_id: int) -> dict[str, str]:
     from ...services.workitems import work_item_meta
 
     out: dict[str, str] = {}
@@ -174,7 +175,7 @@ def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict]
     }
 
 
-def _project_of(db: sqlite3.Connection, ticket: dict) -> dict:
+def _project_of(db: Connection, ticket: dict) -> dict:
     from ...services.projects import project_by_id
 
     project = project_by_id(db, php.to_int(ticket.get("project_id") or 0))
@@ -183,7 +184,7 @@ def _project_of(db: sqlite3.Connection, ticket: dict) -> dict:
     return project
 
 
-def _ticket_or_404(db: sqlite3.Connection, key: str) -> dict:
+def _ticket_or_404(db: Connection, key: str) -> dict:
     from ...services.tickets import load_ticket
 
     try:
@@ -192,7 +193,7 @@ def _ticket_or_404(db: sqlite3.Connection, key: str) -> dict:
         raise ApiError(404, "That ticket does not exist.") from None
 
 
-def _ticket_for(db: sqlite3.Connection, request: Request, key: str, write: bool = False, propose: bool = False) -> tuple[dict, str]:
+def _ticket_for(db: Connection, request: Request, key: str, write: bool = False, propose: bool = False) -> tuple[dict, str]:
     """(ticket, role). Someone outside the ticket's project gets 404, as if it did not exist. With
     write=True, a member gets 403: only an owner (or the admin) does it. With propose=True a member gets
     through, and the caller turns the change into a proposal."""
@@ -212,13 +213,13 @@ def _ticket_for(db: sqlite3.Connection, request: Request, key: str, write: bool 
     return ticket, role
 
 
-def _pending(db: sqlite3.Connection, project_id: int) -> int:
+def _pending(db: Connection, project_id: int) -> int:
     from ...services.proposals import pending_count
 
     return pending_count(db, project_id)
 
 
-def _log(db: sqlite3.Connection, request: Request, project_id: int, key: str, kind: str, detail: dict | None = None) -> None:
+def _log(db: Connection, request: Request, project_id: int, key: str, kind: str, detail: dict | None = None) -> None:
     """An owner's direct change, for the ticket history."""
     from ...services.events import log_event
 
@@ -228,7 +229,7 @@ def _log(db: sqlite3.Connection, request: Request, project_id: int, key: str, ki
 # --- the board ---------------------------------------------------------------------------------------
 
 @router.get("/projects/{project_id}/board")
-def board(project_id: int, request: Request, epic: str = "", db: sqlite3.Connection = Db):
+def board(project_id: int, request: Request, epic: str = "", db: Connection = Db):
     from ...services.forge import forge_checkout_problem
     from ...services.jobs import board_fields
     from ...services.projects import project_by_id
@@ -308,7 +309,7 @@ def board(project_id: int, request: Request, epic: str = "", db: sqlite3.Connect
 
 # --- the ticket form ---------------------------------------------------------------------------------
 
-def form_options(db: sqlite3.Connection, project_id: int, self_key: str, input: dict) -> dict:
+def form_options(db: Connection, project_id: int, self_key: str, input: dict) -> dict:
     """What the ticket form offers: epics, dependency choices grouped by epic, priorities, requirement texts."""
     from ...services.tickets import list_tickets
     from ...services.workitems import list_epics
@@ -343,7 +344,7 @@ def form_options(db: sqlite3.Connection, project_id: int, self_key: str, input: 
 
 
 @router.get("/projects/{project_id}/ticket-form")
-def new_ticket_form(project_id: int, request: Request, epic: str = "", bug_of: str = "", db: sqlite3.Connection = Db):
+def new_ticket_form(project_id: int, request: Request, epic: str = "", bug_of: str = "", db: Connection = Db):
     """The blank form behind the plus button. bug_of pre-fills "Report a bug in this ticket"."""
     from ...services.tickets import list_tickets, ticket_input_from_row
     from ...services.workitems import list_epics
@@ -361,7 +362,7 @@ def new_ticket_form(project_id: int, request: Request, epic: str = "", bug_of: s
 
 
 @router.get("/tickets/{key}")
-def ticket_get(key: str, request: Request, db: sqlite3.Connection = Db):
+def ticket_get(key: str, request: Request, db: Connection = Db):
     """One ticket with its edit form. input is null while it is in progress (it cannot be edited)."""
     from ...services.tickets import list_ticket_attachments, ticket_form_has_details, ticket_input_from_row
     from ...services.workitems import list_epics, ticket_spec, ticket_status_map
@@ -395,7 +396,7 @@ def ticket_get(key: str, request: Request, db: sqlite3.Connection = Db):
 
 
 @router.post("/projects/{project_id}/tickets")
-async def ticket_create(project_id: int, request: Request, db: sqlite3.Connection = Db):
+async def ticket_create(project_id: int, request: Request, db: Connection = Db):
     """Create from the full form. JSON (the "input" shape), or multipart with a "data" JSON field and files."""
     from ...services.tickets import create_ticket_from_form, save_uploaded_files, ticket_input_from_post
 
@@ -406,7 +407,7 @@ async def ticket_create(project_id: int, request: Request, db: sqlite3.Connectio
     input = ticket_input_from_post(post_from_ticket_input(body))
     try:
         new_key = create_ticket_from_form(db, input, str(project["key_prefix"]), project_id)
-    except sqlite3.Error:
+    except psycopg.Error:
         raise ApiError(500, "Could not save the ticket.") from None
     _log(db, request, project_id, new_key, "ticket_created")
     if uploads:
@@ -420,7 +421,7 @@ async def ticket_create(project_id: int, request: Request, db: sqlite3.Connectio
 
 
 @router.put("/tickets/{key}")
-async def ticket_update(key: str, request: Request, db: sqlite3.Connection = Db):
+async def ticket_update(key: str, request: Request, db: Connection = Db):
     from ...services.tickets import save_ticket_edit, save_uploaded_files, ticket_input_from_post
 
     ticket, role = _ticket_for(db, request, key, propose=True)
@@ -430,7 +431,7 @@ async def ticket_update(key: str, request: Request, db: sqlite3.Connection = Db)
     input = ticket_input_from_post(post_from_ticket_input(body))
     try:
         save_ticket_edit(db, key, input)
-    except sqlite3.Error:
+    except psycopg.Error:
         raise ApiError(500, "Could not save the ticket.") from None
     _log(db, request, php.to_int(ticket.get("project_id") or 0), key, "ticket_edited")
     if uploads:
@@ -444,7 +445,7 @@ async def ticket_update(key: str, request: Request, db: sqlite3.Connection = Db)
 
 
 @router.delete("/tickets/{key}")
-async def ticket_delete(key: str, request: Request, confirm: str = "", db: sqlite3.Connection = Db):
+async def ticket_delete(key: str, request: Request, confirm: str = "", db: Connection = Db):
     from ...services.tickets import delete_ticket
 
     ticket, role = _ticket_for(db, request, key, propose=True)
@@ -462,7 +463,7 @@ async def ticket_delete(key: str, request: Request, confirm: str = "", db: sqlit
 
 
 @router.post("/tickets/{key}/move")
-async def ticket_move(key: str, request: Request, db: sqlite3.Connection = Db):
+async def ticket_move(key: str, request: Request, db: Connection = Db):
     """direction: up, down or place (with position, 1-based)."""
     from ...services.tickets import move_ticket
 
@@ -479,7 +480,7 @@ async def ticket_move(key: str, request: Request, db: sqlite3.Connection = Db):
 
 
 @router.post("/tickets/{key}/requeue")
-async def ticket_requeue(key: str, request: Request, db: sqlite3.Connection = Db):
+async def ticket_requeue(key: str, request: Request, db: Connection = Db):
     from ...services.tickets import requeue_ticket
 
     ticket, role = _ticket_for(db, request, key, propose=True)
@@ -492,7 +493,7 @@ async def ticket_requeue(key: str, request: Request, db: sqlite3.Connection = Db
 
 
 @router.post("/tickets/{key}/stop")
-def ticket_stop(key: str, request: Request, db: sqlite3.Connection = Db):
+def ticket_stop(key: str, request: Request, db: Connection = Db):
     from ...services.tickets import stop_running_ticket
 
     _ticket_for(db, request, key, write=True)
@@ -503,7 +504,7 @@ def ticket_stop(key: str, request: Request, db: sqlite3.Connection = Db):
 # --- files -------------------------------------------------------------------------------------------
 
 @router.post("/tickets/{key}/files")
-async def files_upload(key: str, request: Request, db: sqlite3.Connection = Db):
+async def files_upload(key: str, request: Request, db: Connection = Db):
     from ...services.tickets import list_ticket_attachments, save_uploaded_files
 
     _ticket_for(db, request, key, write=True)
@@ -516,7 +517,7 @@ async def files_upload(key: str, request: Request, db: sqlite3.Connection = Db):
 
 
 @router.delete("/files/{file_id}")
-def file_remove(file_id: int, request: Request, db: sqlite3.Connection = Db):
+def file_remove(file_id: int, request: Request, db: Connection = Db):
     from ...db import fetch_value
     from ...services.tickets import delete_attachment
 
@@ -530,7 +531,7 @@ def file_remove(file_id: int, request: Request, db: sqlite3.Connection = Db):
 # --- chat --------------------------------------------------------------------------------------------
 
 @router.get("/tickets/{key}/chat")
-def ticket_chat(key: str, request: Request, db: sqlite3.Connection = Db):
+def ticket_chat(key: str, request: Request, db: Connection = Db):
     from ...services.runner import ticket_agent_file, ticket_chat_entries
 
     ticket, _ = _ticket_for(db, request, key)

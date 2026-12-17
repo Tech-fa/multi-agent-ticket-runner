@@ -142,7 +142,7 @@ def world(client, app_env, tmp_path, monkeypatch):  # noqa: F811
     def run_rows():
         conn = open_database()
         try:
-            return fetch_all(conn, "SELECT * FROM job_runs ORDER BY started_at, rowid")
+            return fetch_all(conn, "SELECT * FROM job_runs ORDER BY started_at, seq")
         finally:
             conn.close()
 

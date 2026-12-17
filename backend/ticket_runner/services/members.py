@@ -10,10 +10,9 @@ tickets and requirements. A member reads them (and, in a later step, proposes ch
 
 from __future__ import annotations
 
-import sqlite3
 
 from ..config import now_iso
-from ..db import fetch_all, fetch_one, transaction
+from ..db import Connection, fetch_all, fetch_one, lock, transaction
 from .users import is_admin
 
 MEMBER_ROLES = ("owner", "member")
@@ -28,12 +27,12 @@ def _clean_note(note: str) -> str:
     return note
 
 
-def membership(db: sqlite3.Connection, project_id: int, user_id: int) -> dict | None:
+def membership(db: Connection, project_id: int, user_id: int) -> dict | None:
     return fetch_one(db, "SELECT * FROM project_members WHERE project_id = :p AND user_id = :u",
                      {"p": project_id, "u": user_id})
 
 
-def project_role(db: sqlite3.Connection, user: dict | None, project_id: int) -> str | None:
+def project_role(db: Connection, user: dict | None, project_id: int) -> str | None:
     """'admin', 'owner', 'member', or None when the user cannot see the project."""
     if user is None:
         return None
@@ -45,7 +44,7 @@ def project_role(db: sqlite3.Connection, user: dict | None, project_id: int) -> 
     return "owner" if row["role"] == "owner" else "member"
 
 
-def visible_project_ids(db: sqlite3.Connection, user: dict) -> set[int] | None:
+def visible_project_ids(db: Connection, user: dict) -> set[int] | None:
     """None means every project (the admin)."""
     if is_admin(user):
         return None
@@ -54,7 +53,7 @@ def visible_project_ids(db: sqlite3.Connection, user: dict) -> set[int] | None:
     return {int(r["project_id"]) for r in rows}
 
 
-def user_memberships(db: sqlite3.Connection, user_id: int) -> list[dict]:
+def user_memberships(db: Connection, user_id: int) -> list[dict]:
     """The user's memberships that still mean something (not left), newest first, with the project name."""
     rows = fetch_all(
         db,
@@ -79,7 +78,7 @@ def membership_out(row: dict) -> dict:
     }
 
 
-def add_owner(db: sqlite3.Connection, project_id: int, user_id: int, decided_by: int | None = None) -> None:
+def add_owner(db: Connection, project_id: int, user_id: int, decided_by: int | None = None) -> None:
     """Make the user an approved owner (the creator of a project)."""
     now = now_iso()
     db.execute(
@@ -91,13 +90,14 @@ def add_owner(db: sqlite3.Connection, project_id: int, user_id: int, decided_by:
     )
 
 
-def request_join(db: sqlite3.Connection, user: dict, project_id: int, note: str = "") -> dict:
+def request_join(db: Connection, user: dict, project_id: int, note: str = "") -> dict:
     """Ask to join a project. One project at a time: refused while another request or membership is open."""
     if is_admin(user):
         raise ValueError("The admin already sees every project.")
     note = _clean_note(note)
     user_id = int(user["id"])
     with transaction(db):
+        lock(db, "membership", user_id)  # one project at a time: one request of this person at a time
         if fetch_one(db, "SELECT id FROM projects WHERE id = :id", {"id": project_id}) is None:
             raise ValueError("That project does not exist.")
         active = fetch_one(
@@ -123,7 +123,7 @@ def request_join(db: sqlite3.Connection, user: dict, project_id: int, note: str 
     return row
 
 
-def leave_project(db: sqlite3.Connection, user_id: int, project_id: int) -> None:
+def leave_project(db: Connection, user_id: int, project_id: int) -> None:
     """Leave a project, or cancel a pending request to join it."""
     row = membership(db, project_id, user_id)
     if row is None or row["status"] not in ACTIVE:
@@ -132,7 +132,7 @@ def leave_project(db: sqlite3.Connection, user_id: int, project_id: int) -> None
                {"now": now_iso(), "id": int(row["id"])})
 
 
-def pending_requests(db: sqlite3.Connection) -> list[dict]:
+def pending_requests(db: Connection) -> list[dict]:
     rows = fetch_all(
         db,
         """SELECT m.*, p.name AS project_name, u.login, u.name AS user_name, u.avatar_url
@@ -142,10 +142,13 @@ def pending_requests(db: sqlite3.Connection) -> list[dict]:
     return [{**membership_out(r), "user": _user_summary(r)} for r in rows]
 
 
-def decide_request(db: sqlite3.Connection, request_id: int, approve: bool, decided_by: int, note: str = "") -> dict:
+def decide_request(db: Connection, request_id: int, approve: bool, decided_by: int, note: str = "") -> dict:
     """Approve or reject a pending request."""
     note = _clean_note(note)
     with transaction(db):
+        row = fetch_one(db, "SELECT user_id FROM project_members WHERE id = :id", {"id": request_id})
+        if row is not None:
+            lock(db, "membership", int(row["user_id"]))
         row = fetch_one(db, "SELECT * FROM project_members WHERE id = :id", {"id": request_id})
         if row is None or row["status"] != "pending":
             raise ValueError("That request is not pending.")
@@ -168,19 +171,19 @@ def decide_request(db: sqlite3.Connection, request_id: int, approve: bool, decid
     return found
 
 
-def list_members(db: sqlite3.Connection, project_id: int) -> list[dict]:
+def list_members(db: Connection, project_id: int) -> list[dict]:
     """The approved owners and members of a project, owners first."""
     rows = fetch_all(
         db,
         """SELECT m.*, u.login, u.name AS user_name, u.avatar_url FROM project_members m JOIN users u ON u.id = m.user_id
            WHERE m.project_id = :p AND m.status = 'approved'
-           ORDER BY CASE m.role WHEN 'owner' THEN 0 ELSE 1 END, u.login COLLATE NOCASE""",
+           ORDER BY CASE m.role WHEN 'owner' THEN 0 ELSE 1 END, u.login""",
         {"p": project_id},
     )
     return [{"user": _user_summary(r), "role": str(r["role"]), "since": str(r.get("decided_at") or "")} for r in rows]
 
 
-def set_member_role(db: sqlite3.Connection, project_id: int, user_id: int, role: str) -> None:
+def set_member_role(db: Connection, project_id: int, user_id: int, role: str) -> None:
     if role not in MEMBER_ROLES:
         raise ValueError("Role must be owner or member.")
     row = membership(db, project_id, user_id)
@@ -189,7 +192,7 @@ def set_member_role(db: sqlite3.Connection, project_id: int, user_id: int, role:
     db.execute("UPDATE project_members SET role = :role WHERE id = :id", {"role": role, "id": int(row["id"])})
 
 
-def remove_member(db: sqlite3.Connection, project_id: int, user_id: int, decided_by: int) -> None:
+def remove_member(db: Connection, project_id: int, user_id: int, decided_by: int) -> None:
     row = membership(db, project_id, user_id)
     if row is None or row["status"] not in ACTIVE:
         raise ValueError("That person is not a member of this project.")
@@ -199,7 +202,7 @@ def remove_member(db: sqlite3.Connection, project_id: int, user_id: int, decided
     )
 
 
-def delete_project_members(db: sqlite3.Connection, project_id: int) -> None:
+def delete_project_members(db: Connection, project_id: int) -> None:
     db.execute("DELETE FROM project_members WHERE project_id = :p", {"p": project_id})
 
 

@@ -11,10 +11,10 @@ import math
 import os
 import re
 import shlex
-import sqlite3
 import subprocess
 from typing import Any
 
+from ..db import Connection
 from ..config import app_root, data_dir, cli_command, env_value, now_iso
 from ..php import lower, rtrim, to_int, to_str, trim
 from .evidence import capture_command
@@ -619,7 +619,7 @@ def path_belongs_to_ticket(key: str, summary: str, path: str, branch_files: list
     return any(term in segments for term in ticket_path_terms(summary))
 
 
-def repair_dirty_ticket_checkout(db: sqlite3.Connection, ticket: dict) -> str:
+def repair_dirty_ticket_checkout(db: Connection, ticket: dict) -> str:
     """Commit uncommitted paths that belong to the ticket and stash the rest.
     Returns committed, stashed, clear, or an empty string when the checkout was left dirty."""
     key = to_str(_get(ticket, "ticket_key"))
@@ -683,7 +683,7 @@ def apply_ticket_worktree(repo: str, base: str, key: str) -> None:
         raise RuntimeError("Could not apply " + key + " onto " + base + ". " + trim(merge["out"]))
 
 
-def apply_finished_ticket(db: sqlite3.Connection, ticket: dict) -> None:
+def apply_finished_ticket(db: Connection, ticket: dict) -> None:
     project_id = to_int(_get(ticket, "project_id", 0))
     project = project_by_id(db, project_id) if project_id > 0 else None
     if not isinstance(project, dict):
@@ -701,7 +701,7 @@ def apply_finished_ticket(db: sqlite3.Connection, ticket: dict) -> None:
             apply_ticket_worktree(cypress, base, key)
 
 
-def record_apply_failure(db: sqlite3.Connection, key: str, message: str) -> None:
+def record_apply_failure(db: Connection, key: str, message: str) -> None:
     db.execute(
         "UPDATE tickets SET help_note = :note WHERE ticket_key = :key",
         {"note": "The worktree could not be applied: " + message, "key": key},
@@ -755,7 +755,7 @@ def bug_prompt_block(ticket: dict) -> str:
     return block + f"In the pull request body, name {rkey} and say what in it caused the bug.\n"
 
 
-def run_after_merge_commands(db: sqlite3.Connection, project: dict, key: str) -> None:
+def run_after_merge_commands(db: Connection, project: dict, key: str) -> None:
     """Run the project's After merge commands in the ticket's checkout. A failure does not undo the merge:
     it is added to the ticket's note so a person sees it."""
     commands = declared_after_merge_commands(

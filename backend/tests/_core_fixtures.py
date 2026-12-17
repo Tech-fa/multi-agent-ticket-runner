@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import copy
-import sqlite3
 
 import pytest
 
-from ticket_runner.db import fetch_one
+from ticket_runner.db import Connection, fetch_one
 
 
 @pytest.fixture(autouse=True)
@@ -18,14 +17,14 @@ def project_storage(tmp_path, monkeypatch):
     return path
 
 
-def row(db: sqlite3.Connection, key: str) -> dict:
+def row(db: Connection, key: str) -> dict:
     found = fetch_one(db, "SELECT * FROM tickets WHERE ticket_key = :key", {"key": key})
     if found is None:
         raise RuntimeError(f"missing row {key}")
     return found
 
 
-def count(db: sqlite3.Connection, sql: str) -> int:
+def count(db: Connection, sql: str) -> int:
     return int(next(iter(db.execute(sql).fetchone().values())))
 
 

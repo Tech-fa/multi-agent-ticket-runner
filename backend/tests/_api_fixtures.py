@@ -13,8 +13,8 @@ ADMIN_LOGIN = "boss"
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch):
-    """A temp app root, database and data folders. Nothing touches the checkout's data/ or its runner."""
+def env(tmp_path, monkeypatch, pg_database):
+    """A temp app root, database (pg_database: DATABASE_URL) and data folders. Nothing touches the checkout's data/ or its runner."""
     root = tmp_path / "root"
     (root / "data").mkdir(parents=True)
     values = {
@@ -22,7 +22,6 @@ def env(tmp_path, monkeypatch):
         "APP_USERNAME": "u",
         "APP_PASSWORD": "p",
         "SECRET_KEY": "test-secret-" + "x" * 32,
-        "SQLITE_PATH": str(tmp_path / "db.sqlite"),
         "PROJECT_STORAGE": str(tmp_path / "storage"),
         "DRAFTS_DIR": str(tmp_path / "drafts"),
         "RUNNER_PID_PATH": str(tmp_path / "runner.pid"),

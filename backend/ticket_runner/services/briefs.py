@@ -10,10 +10,10 @@ A brief never holds a server path or a token. `<clone>` stands for the agent's o
 from __future__ import annotations
 
 import os
-import sqlite3
 from string import Template
 from typing import Any
 
+from ..db import Connection
 from ..php import to_int, to_str, trim
 
 BRIEFS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "briefs")
@@ -51,7 +51,7 @@ def _pr_config(config: dict) -> dict:
     return config.get("pull_request") if isinstance(config.get("pull_request"), dict) else {}
 
 
-def _ticket_for_blocks(db: sqlite3.Connection, ticket: dict) -> dict:
+def _ticket_for_blocks(db: Connection, ticket: dict) -> dict:
     """The ticket with what ticket_prompt_blocks reads: work item, bug reference, attachments as API URLs."""
     from .runner import bug_reference
     from .tickets import list_ticket_attachments
@@ -74,7 +74,7 @@ def _ticket_for_blocks(db: sqlite3.Connection, ticket: dict) -> dict:
     return out
 
 
-def _blocks(db: sqlite3.Connection, ticket: dict, review: bool = False) -> tuple[str, str]:
+def _blocks(db: Connection, ticket: dict, review: bool = False) -> tuple[str, str]:
     from .agent import ticket_prompt_blocks
 
     source = _ticket_for_blocks(db, ticket)
@@ -122,7 +122,7 @@ def rules_block(key: str, base: str, config: dict, ticket: dict | None = None) -
                              "test_rule": test_rule})
 
 
-def implement_brief(db: sqlite3.Connection, project: dict, ticket: dict, config: dict) -> str:
+def implement_brief(db: Connection, project: dict, ticket: dict, config: dict) -> str:
     key = to_str(ticket.get("ticket_key"))
     base = to_str(project.get("base_branch") or "main")
     description, blocks = _blocks(db, ticket)
@@ -134,7 +134,7 @@ def implement_brief(db: sqlite3.Connection, project: dict, ticket: dict, config:
     })
 
 
-def review_brief(db: sqlite3.Connection, project: dict, ticket: dict, config: dict, solo: bool) -> str:
+def review_brief(db: Connection, project: dict, ticket: dict, config: dict, solo: bool) -> str:
     from .review import ticket_pr_list
 
     key = to_str(ticket.get("ticket_key"))
@@ -172,7 +172,7 @@ def review_brief(db: sqlite3.Connection, project: dict, ticket: dict, config: di
     })
 
 
-def draft_brief(db: sqlite3.Connection, project: dict, draft: dict, config: dict) -> str:
+def draft_brief(db: Connection, project: dict, draft: dict, config: dict) -> str:
     from .drafts import draft_context_markdown
 
     context = draft_context_markdown(db, project, draft, remote=True)

@@ -8,11 +8,10 @@ re-import (see import_work_items).
 from __future__ import annotations
 
 import re
-import sqlite3
 from typing import Any
 
 from .. import php
-from ..db import fetch_all, transaction
+from ..db import Connection, fetch_all, lock_project, transaction
 from ..php import EMPTY_OBJECT, get, is_array, to_str, trim
 from .evidence import text_length
 from .workitems import item_requirement_ids, requirement_id_ok, ticket_spec, work_item_meta
@@ -48,7 +47,7 @@ def requirement_priorities() -> dict[str, str]:
     return {"must": "Must", "should": "Should", "could": "Could"}
 
 
-def requirement_catalogue(db: sqlite3.Connection, project_id: int) -> dict[str, dict[str, str]]:
+def requirement_catalogue(db: Connection, project_id: int) -> dict[str, dict[str, str]]:
     decoded = php.json_decode(work_item_meta(db, project_id).get("requirements", "{}"))
     if not is_array(decoded):
         return {}
@@ -59,7 +58,7 @@ def requirement_catalogue(db: sqlite3.Connection, project_id: int) -> dict[str, 
     return out
 
 
-def store_requirement_catalogue(db: sqlite3.Connection, project_id: int, catalogue: dict) -> None:
+def store_requirement_catalogue(db: Connection, project_id: int, catalogue: dict) -> None:
     db.execute(
         """INSERT INTO work_item_meta (project_id, meta_key, value) VALUES (:project, 'requirements', :v)
          ON CONFLICT(project_id, meta_key) DO UPDATE SET value = excluded.value""",
@@ -98,7 +97,7 @@ def clean_requirement_fields(input: dict, current_kind: str = "") -> dict[str, s
     return {"text": text, "kind": kind, "priority": priority, "source": source}
 
 
-def add_requirement(db: sqlite3.Connection, project_id: int, input: dict) -> str:
+def add_requirement(db: Connection, project_id: int, input: dict) -> str:
     """Add a requirement on the board. An empty id gets the next free one from the type and area."""
     from .projects import project_by_id
 
@@ -110,6 +109,7 @@ def add_requirement(db: sqlite3.Connection, project_id: int, input: dict) -> str
     if area != "" and re.fullmatch(r"[A-Z0-9]{1,10}", area) is None:
         raise ValueError("The area is up to 10 letters or digits, like RSK.")
     with transaction(db):
+        lock_project(db, project_id)  # the catalogue is read, changed and written back
         catalogue = requirement_catalogue(db, project_id)
         if id == "":
             id = next_requirement_id(catalogue, requirement_kind_prefix(fields["kind"]), area)
@@ -122,9 +122,10 @@ def add_requirement(db: sqlite3.Connection, project_id: int, input: dict) -> str
     return id
 
 
-def update_requirement(db: sqlite3.Connection, project_id: int, id: str, input: dict) -> None:
+def update_requirement(db: Connection, project_id: int, id: str, input: dict) -> None:
     """Change a requirement's text, type, priority or source. The id never changes."""
     with transaction(db):
+        lock_project(db, project_id)  # the catalogue is read, changed and written back
         catalogue = requirement_catalogue(db, project_id)
         if id not in catalogue:
             raise ValueError("That requirement does not exist.")
@@ -135,7 +136,7 @@ def update_requirement(db: sqlite3.Connection, project_id: int, id: str, input: 
         store_requirement_catalogue(db, project_id, catalogue)
 
 
-def requirement_ticket_keys(db: sqlite3.Connection, project_id: int, id: str) -> list[str]:
+def requirement_ticket_keys(db: Connection, project_id: int, id: str) -> list[str]:
     """Keys of the project's tickets that list the requirement."""
     keys = []
     for row in fetch_all(db, "SELECT ticket_key, spec FROM tickets WHERE project_id = :project AND spec != ''", {"project": project_id}):
@@ -145,9 +146,10 @@ def requirement_ticket_keys(db: sqlite3.Connection, project_id: int, id: str) ->
     return keys
 
 
-def delete_requirement(db: sqlite3.Connection, project_id: int, id: str) -> None:
+def delete_requirement(db: Connection, project_id: int, id: str) -> None:
     """Delete a requirement that no ticket lists and no open draft is working on."""
     with transaction(db):
+        lock_project(db, project_id)  # the catalogue is read, changed and written back
         catalogue = requirement_catalogue(db, project_id)
         if id not in catalogue:
             raise ValueError("That requirement does not exist.")

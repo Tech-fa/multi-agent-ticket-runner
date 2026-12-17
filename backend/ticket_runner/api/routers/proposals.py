@@ -6,12 +6,12 @@ member. This router lists proposals and lets owners approve or reject them, and 
 
 from __future__ import annotations
 
-import sqlite3
 from typing import Any
 
 from fastapi import APIRouter, Request
 from starlette.datastructures import UploadFile
 
+from ...db import Connection
 from ..deps import SIGNED_IN, ApiError, Db, Json, confirmed, ok, require_project_member, user_of, via_bearer
 from ..forms import php_files, read_body, text
 
@@ -20,7 +20,7 @@ router = APIRouter(prefix="/api", tags=["proposals"], dependencies=SIGNED_IN)
 SENT = "Sent to the project owners for approval."
 
 
-def send_proposal(db: sqlite3.Connection, request: Request, project: dict, kind: str, target_key: str, payload: Any,
+def send_proposal(db: Connection, request: Request, project: dict, kind: str, target_key: str, payload: Any,
                   body: dict | None = None, uploads: list[UploadFile] | None = None) -> Json:
     """Store the member's change as a proposal: 202 {proposal, notice}. body may carry reason and from_ticket;
     so may the query string (for DELETE)."""
@@ -54,7 +54,7 @@ def _errors(fn):
         return ok({"error": str(e), "stale": True, "current": e.current}, 409)
 
 
-def _visible(db: sqlite3.Connection, request: Request, id: int) -> dict:
+def _visible(db: Connection, request: Request, id: int) -> dict:
     from ...services.proposals import NOT_FOUND, ProposalNotFound, can_see, load_proposal
 
     try:
@@ -66,7 +66,7 @@ def _visible(db: sqlite3.Connection, request: Request, id: int) -> dict:
     return row
 
 
-def _decider(db: sqlite3.Connection, request: Request, id: int) -> dict:
+def _decider(db: Connection, request: Request, id: int) -> dict:
     """The proposal, for an owner of its project (or the admin). A member of the project gets 403; anyone else 404."""
     from ...services.members import project_role
     from ...services.proposals import NOT_FOUND, OWNER_ONLY, ProposalNotFound, load_proposal
@@ -84,7 +84,7 @@ def _decider(db: sqlite3.Connection, request: Request, id: int) -> dict:
 
 
 @router.get("/projects/{project_id}/proposals")
-def project_proposals(project_id: int, request: Request, status: str = "", db: sqlite3.Connection = Db):
+def project_proposals(project_id: int, request: Request, status: str = "", db: Connection = Db):
     """Owners see every proposal of the project; members see their own."""
     from ...services.proposals import list_proposals, pending_count
 
@@ -101,14 +101,14 @@ def project_proposals(project_id: int, request: Request, status: str = "", db: s
 
 
 @router.get("/me/proposals")
-def my_proposals(request: Request, status: str = "", db: sqlite3.Connection = Db):
+def my_proposals(request: Request, status: str = "", db: Connection = Db):
     from ...services.proposals import list_proposals
 
     return ok({"proposals": list_proposals(db, None, status or None, int(user_of(request)["id"]))})
 
 
 @router.get("/proposals/{id}")
-def proposal_get(id: int, request: Request, db: sqlite3.Connection = Db):
+def proposal_get(id: int, request: Request, db: Connection = Db):
     from ...services.members import project_role
     from ...services.proposals import proposal_out
 
@@ -118,7 +118,7 @@ def proposal_get(id: int, request: Request, db: sqlite3.Connection = Db):
 
 
 @router.post("/proposals/{id}/approve")
-async def proposal_approve(id: int, request: Request, db: sqlite3.Connection = Db):
+async def proposal_approve(id: int, request: Request, db: Connection = Db):
     """{payload?, note?, force?}. payload: the owner's edited version (same shape as the proposal's)."""
     from ...services.proposals import approve, proposal_out
 
@@ -161,7 +161,7 @@ def _applied(out: dict) -> str:
 
 
 @router.post("/proposals/{id}/reject")
-async def proposal_reject(id: int, request: Request, db: sqlite3.Connection = Db):
+async def proposal_reject(id: int, request: Request, db: Connection = Db):
     from ...services.proposals import proposal_out, reject
 
     _decider(db, request, id)
@@ -171,7 +171,7 @@ async def proposal_reject(id: int, request: Request, db: sqlite3.Connection = Db
 
 
 @router.post("/proposals/{id}/withdraw")
-def proposal_withdraw(id: int, request: Request, db: sqlite3.Connection = Db):
+def proposal_withdraw(id: int, request: Request, db: Connection = Db):
     from ...services.proposals import proposal_out, withdraw
 
     _visible(db, request, id)
@@ -179,7 +179,7 @@ def proposal_withdraw(id: int, request: Request, db: sqlite3.Connection = Db):
 
 
 @router.get("/tickets/{key}/history")
-def ticket_history(key: str, request: Request, db: sqlite3.Connection = Db):
+def ticket_history(key: str, request: Request, db: Connection = Db):
     """The ticket's events, oldest first (members)."""
     from ...services.events import ticket_history as history
     from .tickets import _ticket_for

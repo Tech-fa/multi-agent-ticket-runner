@@ -18,14 +18,13 @@ import glob
 import os
 import re
 import shlex
-import sqlite3
 import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 
 from ..config import env_value, now_iso
-from ..db import fetch_all, fetch_one, fetch_value
+from ..db import Connection, fetch_all, fetch_one, fetch_value
 from ..php import rtrim, to_int, to_str, trim
 from .agent import ticket_worktree_path
 from .evidence import capture_command
@@ -96,7 +95,7 @@ def ticket_tmp_spellings(key: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def ticket_worktree_dirs(db: sqlite3.Connection, key: str) -> list[str]:
+def ticket_worktree_dirs(db: Connection, key: str) -> list[str]:
     """Worktrees this ticket runs in: the project checkout and the Cypress checkout."""
     project_id = to_int(fetch_value(db, "SELECT project_id FROM tickets WHERE ticket_key = :key", {"key": key}))
     repos: list[str] = []
@@ -179,7 +178,7 @@ def app_owned_pids(table: dict[int, dict]) -> dict[int, bool]:
     return owned
 
 
-def ticket_resource_processes(db: sqlite3.Connection, key: str, table: dict[int, dict] | None = None) -> list[dict]:
+def ticket_resource_processes(db: Connection, key: str, table: dict[int, dict] | None = None) -> list[dict]:
     """The processes this ticket's agent left behind, with the reason each one counts."""
     if table is None:
         table = process_table()
@@ -209,7 +208,7 @@ def ticket_resource_processes(db: sqlite3.Connection, key: str, table: dict[int,
     return [{"pid": pid, "reason": reason, "command": table[pid]["command"]} for pid, reason in found.items()]
 
 
-def register_ticket_resource(db: sqlite3.Connection, key: str, pid: int, label: str) -> None:
+def register_ticket_resource(db: Connection, key: str, pid: int, label: str) -> None:
     """Record a process the agent started. Refuses a process that was running before this ticket's run began."""
     ticket = load_ticket(db, key)
     if to_str(ticket["status"]) != "in_progress":
@@ -263,7 +262,7 @@ def remove_tree(directory: str) -> None:
         pass
 
 
-def cleanup_ticket_resources(db: sqlite3.Connection, key: str, dry_run: bool = False) -> list[dict]:
+def cleanup_ticket_resources(db: Connection, key: str, dry_run: bool = False) -> list[dict]:
     """Stop what the ticket's agent left running and remove its temp folder.
     Returns what was found (and stopped unless dry_run)."""
     found = ticket_resource_processes(db, key)
@@ -282,7 +281,7 @@ def cleanup_ticket_resources(db: sqlite3.Connection, key: str, dry_run: bool = F
     return found
 
 
-def tickets_with_resources(db: sqlite3.Connection) -> list[str]:
+def tickets_with_resources(db: Connection) -> list[str]:
     """Tickets with something to clean: a temp folder on disk or a registered process not yet cleaned."""
     keys: dict[str, bool] = {}
     for directory in sorted(glob.glob(glob.escape(ticket_tmp_root()) + "/*")):
@@ -293,7 +292,7 @@ def tickets_with_resources(db: sqlite3.Connection) -> list[str]:
     return list(keys)
 
 
-def sweep_ticket_resources(db: sqlite3.Connection, grace_seconds: int = 120) -> str:
+def sweep_ticket_resources(db: Connection, grace_seconds: int = 120) -> str:
     """Clean up after every ticket that has left In progress. A ticket whose agent is still exiting
     (it reported within the last 2 minutes) waits for the next pass. Returns a short status line."""
     from .runner import ticket_agent_file
@@ -324,7 +323,7 @@ def sweep_ticket_resources(db: sqlite3.Connection, grace_seconds: int = 120) -> 
     return ", ".join(notes)
 
 
-def run_ticket_cleanup_commands(db: sqlite3.Connection, key: str) -> None:
+def run_ticket_cleanup_commands(db: Connection, key: str) -> None:
     """Run the project's declared cleanup commands for a ticket, such as dropping the ticket's database copy.
     Runs once per ticket run: a marker in the agents folder stops the sweep repeating it."""
     from .runner import ticket_agent_file

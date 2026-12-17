@@ -435,7 +435,7 @@ def test_transaction_nests_as_a_savepoint():
     from ticket_runner.db import memory_db, transaction
 
     db = memory_db()
-    db.execute("BEGIN IMMEDIATE")
+    db.execute("BEGIN")
     with pytest.raises(ValueError):
         with transaction(db):
             db.execute("INSERT INTO ticket_seq (id, n) VALUES (1, 5)")

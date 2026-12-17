@@ -5,7 +5,6 @@ from __future__ import annotations
 import io
 import json
 import os
-import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -20,7 +19,7 @@ from _core_fixtures import (  # noqa: F401 - project_storage is an autouse fixtu
 
 from ticket_runner import php
 from ticket_runner.config import app_root
-from ticket_runner.db import connect, memory_db, migrate
+from ticket_runner.db import memory_db, open_database
 from ticket_runner.services.workitems import (
     acceptance_body_problems,
     branch_changed_files,
@@ -123,14 +122,17 @@ def test_a_bad_work_items_file_imports_nothing():
 
 
 def test_an_old_database_gets_the_work_item_columns_on_open():
-    db = connect(":memory:")
+    """The SQLite schema code migrate-from-sqlite runs on its copy brings an old PHP file up to date."""
+    from ticket_runner import sqlite_legacy
+
+    db = sqlite_legacy.connect(":memory:")
     db.execute("CREATE TABLE tickets (id INTEGER PRIMARY KEY, ticket_key TEXT NOT NULL UNIQUE, summary TEXT NOT NULL DEFAULT '', "
                "description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'todo', help_note TEXT NOT NULL DEFAULT '', "
                "pr_urls TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
     db.execute("INSERT INTO tickets (ticket_key, summary, created_at, updated_at) "
                "VALUES ('T-1', 'Old', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')")
-    migrate(db)
-    migrate(db)
+    sqlite_legacy.migrate(db)
+    sqlite_legacy.migrate(db)
     cols = [r["name"] for r in db.execute("PRAGMA table_info(tickets)").fetchall()]
     for col in ("work_item_id", "epic", "phase", "priority", "estimate_days", "depends_on", "sort_order", "queue_order", "spec",
                 "pr_comments", "claim_boost", "review_epoch"):
@@ -181,8 +183,6 @@ def test_branch_changed_files_reads_a_real_git_branch(tmp_path):
 def test_bin_import_php_checks_and_imports_the_real_backlog_file(tmp_path, monkeypatch):
     file = app_root() + "/internal-audit-agent-work-items.json"
     assert os.path.isfile(file), "backlog file missing at " + file
-    db_path = str(tmp_path / "import.sqlite")
-    monkeypatch.setenv("SQLITE_PATH", db_path)
     # boot() reads .env from the app root: point it at an empty folder so the checkout's .env is not loaded.
     file_root = tmp_path / "root"
     file_root.mkdir()
@@ -195,15 +195,14 @@ def test_bin_import_php_checks_and_imports_the_real_backlog_file(tmp_path, monke
 
     code, out = run("--check")
     assert code == 0 and "Nothing imported" in out, "check failed: " + out
-    assert not os.path.isfile(db_path) or sqlite3.connect(db_path).execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 0, \
-        "check stored rows"
+    db = open_database()  # DATABASE_URL, the test's database
+    assert count(db, "SELECT COUNT(*) FROM tickets") == 0, "check stored rows"
     code, out = run()
     doc = json.loads(Path(file).read_text(encoding="utf-8"))
     n = len(doc["work_items"])
     assert code == 0 and f"{n} created" in out, "import failed: " + out
-    db = sqlite3.connect(db_path)
-    assert db.execute("SELECT COUNT(*) FROM tickets WHERE work_item_id != ''").fetchone()[0] == n, "not every item stored"
-    assert db.execute("SELECT COUNT(*) FROM epics").fetchone()[0] == len(doc["epics"]), "epics not stored"
+    assert count(db, "SELECT COUNT(*) FROM tickets WHERE work_item_id != ''") == n, "not every item stored"
+    assert count(db, "SELECT COUNT(*) FROM epics") == len(doc["epics"]), "epics not stored"
     db.close()
     code, out = run()
     assert code == 0 and f"{n} unchanged" in out, "re-import was not idempotent: " + out

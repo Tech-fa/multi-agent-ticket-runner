@@ -8,14 +8,13 @@ ADMIN_GITHUB_LOGINS, checked again at every sign-in.
 from __future__ import annotations
 
 import os
-import sqlite3
 from typing import Any
 from urllib.parse import urlencode
 
 import httpx
 
 from ..config import now_iso
-from ..db import fetch_one, transaction
+from ..db import Connection, fetch_one, lock, transaction
 
 GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
 GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
@@ -58,7 +57,7 @@ def public_url() -> str:
 
 # --- rows --------------------------------------------------------------------------------------------
 
-def user_by_id(db: sqlite3.Connection, user_id: int) -> dict | None:
+def user_by_id(db: Connection, user_id: int) -> dict | None:
     return fetch_one(db, "SELECT * FROM users WHERE id = :id", {"id": user_id})
 
 
@@ -76,7 +75,7 @@ def is_admin(user: dict | None) -> bool:
     return user is not None and user.get("role") == "admin"
 
 
-def _free_login(db: sqlite3.Connection, login: str, keep_id: int | None) -> None:
+def _free_login(db: Connection, login: str, keep_id: int | None) -> None:
     """A login is unique. When another row holds it (a GitHub account that was renamed, or the local
     break-glass user), that row is renamed so the new owner of the name gets it."""
     other = fetch_one(db, "SELECT id, github_id, login FROM users WHERE login = :login", {"login": login})
@@ -86,7 +85,7 @@ def _free_login(db: sqlite3.Connection, login: str, keep_id: int | None) -> None
     db.execute("UPDATE users SET login = :new WHERE id = :id", {"new": str(other["login"]) + suffix, "id": int(other["id"])})
 
 
-def upsert_github_user(db: sqlite3.Connection, identity: dict[str, Any]) -> dict:
+def upsert_github_user(db: Connection, identity: dict[str, Any]) -> dict:
     """Create or update the user for a GitHub identity ({id, login, name, avatar_url}). Sets the role from
     ADMIN_GITHUB_LOGINS and the last login time."""
     try:
@@ -101,6 +100,7 @@ def upsert_github_user(db: sqlite3.Connection, identity: dict[str, Any]) -> dict
     role = "admin" if login.lower() in admin_logins() else "user"
     now = now_iso()
     with transaction(db):
+        lock(db, "users")  # logins are unique: one sign-in writes users at a time
         existing = fetch_one(db, "SELECT id FROM users WHERE github_id = :gid", {"gid": github_id})
         _free_login(db, login, int(existing["id"]) if existing else None)
         if existing:
@@ -113,19 +113,20 @@ def upsert_github_user(db: sqlite3.Connection, identity: dict[str, Any]) -> dict
         else:
             cur = db.execute(
                 """INSERT INTO users (github_id, login, name, avatar_url, role, created_at, last_login_at)
-                   VALUES (:gid, :login, :name, :avatar, :role, :now, :now)""",
+                   VALUES (:gid, :login, :name, :avatar, :role, :now, :now) RETURNING id""",
                 {"gid": github_id, "login": login, "name": name, "avatar": avatar, "role": role, "now": now},
             )
-            user_id = int(cur.lastrowid or 0)
+            user_id = int(cur.fetchone()["id"])
     found = user_by_id(db, user_id)
     assert found is not None
     return found
 
 
-def local_admin_user(db: sqlite3.Connection, username: str) -> dict:
+def local_admin_user(db: Connection, username: str) -> dict:
     """The break-glass admin (no GitHub id) for APP_USERNAME, created on first use."""
     now = now_iso()
     with transaction(db):
+        lock(db, "users")
         row = fetch_one(
             db,
             "SELECT id FROM users WHERE github_id IS NULL AND login IN (:a, :b) ORDER BY id LIMIT 1",
@@ -139,10 +140,10 @@ def local_admin_user(db: sqlite3.Connection, username: str) -> dict:
             login = username + LOCAL_SUFFIX if taken else username
             cur = db.execute(
                 """INSERT INTO users (github_id, login, name, avatar_url, role, created_at, last_login_at)
-                   VALUES (NULL, :login, :name, '', 'admin', :now, :now)""",
+                   VALUES (NULL, :login, :name, '', 'admin', :now, :now) RETURNING id""",
                 {"login": login, "name": username, "now": now},
             )
-            user_id = int(cur.lastrowid or 0)
+            user_id = int(cur.fetchone()["id"])
     found = user_by_id(db, user_id)
     assert found is not None
     return found

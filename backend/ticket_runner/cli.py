@@ -303,6 +303,37 @@ def backfill_repos() -> None:
     _with_db(go)
 
 
+
+@app.command("migrate-from-sqlite")
+def migrate_from_sqlite(
+    path: str = typer.Argument("", help="The SQLite file of the PHP app or the SQLite-era server. Default: SQLITE_PATH."),
+    force: bool = typer.Option(False, "--force", help="Empty a Postgres database that already has rows, then copy."),
+) -> None:
+    """Copy an existing SQLite database into Postgres (DATABASE_URL) once: every table, ids kept, in one
+    transaction. The file is only read (a temporary copy is migrated). Refuses a non-empty target without --force."""
+    from .config import boot
+    from .sqlite_legacy import migrate_from_sqlite as copy_all
+
+    try:
+        boot()
+        path = path or os.environ.get("SQLITE_PATH", "")
+        if path == "":
+            raise ValueError("Give the SQLite file: ticket-runner migrate-from-sqlite PATH (or set SQLITE_PATH).")
+        counts, adopted = copy_all(path, force=force)
+    except Exception as e:  # noqa: BLE001
+        _fail(str(e))
+        return
+    width = max(len(t) for t in counts)
+    _out(f"{'table'.ljust(width)}  sqlite  postgres")
+    for table, (lite, pg) in counts.items():
+        _out(f"{table.ljust(width)}  {lite:>6}  {pg:>8}")
+    mismatched = [t for t, (lite, pg) in counts.items() if lite != pg]
+    if mismatched:
+        _fail("Row counts differ for " + ", ".join(mismatched) + ".")
+    if adopted is not None:
+        _out(f"The tickets without a project now belong to the new project {adopted}.")
+    _out("Copied. The SQLite file was not changed.")
+
 def main() -> None:
     app()
 

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import sqlite3
 
 from fastapi import APIRouter, Request
 
+from ...db import Connection
 from ..deps import (
     SIGNED_IN,
     AdminUser,
@@ -76,7 +76,7 @@ def _not_installed(e) -> object:
     return ok({"error": str(e), "install_url": e.install_url, "github_repo": e.repo}, 400)
 
 
-def _refresh_quietly(db: sqlite3.Connection, project_id: int) -> None:
+def _refresh_quietly(db: Connection, project_id: int) -> None:
     """Read ticket-runner.yml right after a repository is linked. A failure is stored on the project and shown
     on its GitHub panel; it never fails the save."""
     from ...services.github_app import GitHubAppError, app_client
@@ -114,7 +114,7 @@ def checkouts(project: dict) -> list[dict]:
     return out
 
 
-def _with_pending(db: sqlite3.Connection, out: dict) -> dict:
+def _with_pending(db: Connection, out: dict) -> dict:
     """The owner's badge: how many proposals wait in the project's inbox (None for a member)."""
     from ...services.proposals import pending_count
 
@@ -123,7 +123,7 @@ def _with_pending(db: sqlite3.Connection, out: dict) -> dict:
 
 
 @router.get("")
-def projects_list(request: Request, db: sqlite3.Connection = Db):
+def projects_list(request: Request, db: Connection = Db):
     from ..deps import visible_projects
 
     user = user_of(request)
@@ -135,7 +135,7 @@ def projects_list(request: Request, db: sqlite3.Connection = Db):
 
 
 @router.post("")
-async def project_create(request: Request, db: sqlite3.Connection = Db, admin: dict = AdminUser):
+async def project_create(request: Request, db: Connection = Db, admin: dict = AdminUser):
     """Only the admin creates projects. The creator becomes the project's first owner."""
     from ...services.github_sync import RepoNotInstalled, set_project_repo, set_review_threshold
     from ...services.members import add_owner
@@ -172,7 +172,7 @@ async def project_create(request: Request, db: sqlite3.Connection = Db, admin: d
 
 
 @router.get("/{project_id}")
-def project_get(project_id: int, request: Request, db: sqlite3.Connection = Db):
+def project_get(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import list_project_documents, project_style
 
     project, role = require_project_member(db, request, project_id, remember=True)
@@ -192,7 +192,7 @@ def project_get(project_id: int, request: Request, db: sqlite3.Connection = Db):
 
 
 @router.put("/{project_id}")
-async def project_save(project_id: int, request: Request, db: sqlite3.Connection = Db):
+async def project_save(project_id: int, request: Request, db: Connection = Db):
     """Save the settings. A field left out keeps its stored value (cypress_directory, auto_approve, parallel,
     github_repo, review_threshold)."""
     from ...services.github_app import clean_github_repo
@@ -235,7 +235,7 @@ async def project_save(project_id: int, request: Request, db: sqlite3.Connection
 
 
 @router.delete("/{project_id}")
-def project_delete(project_id: int, request: Request, confirm: str = "", db: sqlite3.Connection = Db,
+def project_delete(project_id: int, request: Request, confirm: str = "", db: Connection = Db,
                    admin: dict = AdminUser):
     """Only the admin deletes projects."""
     from ...services.members import delete_project_members
@@ -253,7 +253,7 @@ def project_delete(project_id: int, request: Request, confirm: str = "", db: sql
 # --- settings the board changes in place -------------------------------------------------------------
 
 @router.put("/{project_id}/parallel")
-async def project_parallel_set(project_id: int, request: Request, db: sqlite3.Connection = Db):
+async def project_parallel_set(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import project_by_id, set_project_parallel
 
     _, role = require_project_owner(db, request, project_id)
@@ -263,7 +263,7 @@ async def project_parallel_set(project_id: int, request: Request, db: sqlite3.Co
 
 
 @router.put("/{project_id}/auto-approve")
-async def project_auto_approve_set(project_id: int, request: Request, db: sqlite3.Connection = Db):
+async def project_auto_approve_set(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import project_by_id, set_project_auto_approve
 
     _, role = require_project_owner(db, request, project_id)
@@ -273,7 +273,7 @@ async def project_auto_approve_set(project_id: int, request: Request, db: sqlite
 
 
 @router.put("/{project_id}/cypress-directory")
-async def project_cypress_set(project_id: int, request: Request, db: sqlite3.Connection = Db):
+async def project_cypress_set(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import project_by_id, update_project
 
     project, role = require_project_owner(db, request, project_id)
@@ -287,7 +287,7 @@ async def project_cypress_set(project_id: int, request: Request, db: sqlite3.Con
 # --- runner ------------------------------------------------------------------------------------------
 
 @router.post("/{project_id}/start")
-def project_start(project_id: int, request: Request, db: sqlite3.Connection = Db):
+def project_start(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import project_by_id
     from ...services.runner import start_project
 
@@ -297,7 +297,7 @@ def project_start(project_id: int, request: Request, db: sqlite3.Connection = Db
 
 
 @router.post("/{project_id}/stop")
-def project_stop(project_id: int, request: Request, db: sqlite3.Connection = Db):
+def project_stop(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import project_by_id
     from ...services.runner import stop_project
 
@@ -309,7 +309,7 @@ def project_stop(project_id: int, request: Request, db: sqlite3.Connection = Db)
 # --- skills and knowledge documents --------------------------------------------------------------------
 
 @router.post("/{project_id}/documents")
-async def document_add(project_id: int, request: Request, db: sqlite3.Connection = Db):
+async def document_add(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import save_project_document
 
     require_project_owner(db, request, project_id)
@@ -319,7 +319,7 @@ async def document_add(project_id: int, request: Request, db: sqlite3.Connection
 
 
 @router.put("/{project_id}/documents/{doc_id}")
-async def document_save(project_id: int, doc_id: int, request: Request, db: sqlite3.Connection = Db):
+async def document_save(project_id: int, doc_id: int, request: Request, db: Connection = Db):
     from ...services.projects import save_project_document
 
     require_project_owner(db, request, project_id)
@@ -329,7 +329,7 @@ async def document_save(project_id: int, doc_id: int, request: Request, db: sqli
 
 
 @router.delete("/{project_id}/documents/{doc_id}")
-def document_delete(project_id: int, doc_id: int, request: Request, confirm: str = "", db: sqlite3.Connection = Db):
+def document_delete(project_id: int, doc_id: int, request: Request, confirm: str = "", db: Connection = Db):
     from ...services.projects import delete_project_document
 
     require_project_owner(db, request, project_id)

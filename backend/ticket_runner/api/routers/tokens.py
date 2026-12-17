@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import sqlite3
 import threading
 import time
 
 from fastapi import APIRouter, Request
 
+from ...db import Connection
 from ..deps import SIGNED_IN, ApiError, CurrentUser, Db, client_address, ok, user_of
 from ..forms import read_body, text
 
@@ -44,14 +44,14 @@ class RateLimiter:
 # --- tokens ------------------------------------------------------------------------------------------
 
 @router.get("")
-def tokens_list(request: Request, db: sqlite3.Connection = Db):
+def tokens_list(request: Request, db: Connection = Db):
     from ...services.tokens import list_tokens, token_out
 
     return ok({"tokens": [token_out(t) for t in list_tokens(db, int(user_of(request)["id"]))]})
 
 
 @router.post("")
-async def token_create(request: Request, db: sqlite3.Connection = Db):
+async def token_create(request: Request, db: Connection = Db):
     """The token is in this response only. Store it now; the server keeps its hash."""
     from ...services.tokens import create_token, token_out
 
@@ -61,7 +61,7 @@ async def token_create(request: Request, db: sqlite3.Connection = Db):
 
 
 @router.delete("/{token_id}")
-def token_revoke(token_id: int, request: Request, db: sqlite3.Connection = Db):
+def token_revoke(token_id: int, request: Request, db: Connection = Db):
     from ...services.tokens import revoke_token
 
     revoke_token(db, int(user_of(request)["id"]), token_id)
@@ -79,7 +79,7 @@ def _device_limiter(request: Request) -> RateLimiter:
 
 
 @device_router.post("/start")
-async def device_start(request: Request, db: sqlite3.Connection = Db):
+async def device_start(request: Request, db: Connection = Db):
     """No login: the CLI calls it. Rate-limited per client address (behind TRUSTED_PROXIES, the forwarded one)."""
     from ...services.tokens import device_start as start
     from ...services.users import public_url
@@ -93,7 +93,7 @@ async def device_start(request: Request, db: sqlite3.Connection = Db):
 
 
 @device_router.get("", dependencies=SIGNED_IN)
-def device_lookup(user_code: str = "", db: sqlite3.Connection = Db):
+def device_lookup(user_code: str = "", db: Connection = Db):
     """What the /device page shows before approving: the machine name."""
     from ...services.tokens import device_lookup as lookup
 
@@ -101,7 +101,7 @@ def device_lookup(user_code: str = "", db: sqlite3.Connection = Db):
 
 
 @device_router.post("/approve")
-async def device_approve(request: Request, db: sqlite3.Connection = Db, user: dict = CurrentUser):
+async def device_approve(request: Request, db: Connection = Db, user: dict = CurrentUser):
     from ...services.tokens import device_approve as approve
 
     body, _ = await read_body(request)
@@ -111,7 +111,7 @@ async def device_approve(request: Request, db: sqlite3.Connection = Db, user: di
 
 
 @device_router.post("/token")
-async def device_token(request: Request, db: sqlite3.Connection = Db):
+async def device_token(request: Request, db: Connection = Db):
     """The CLI polls this with its device_code: pending, then ok with the token once, else expired."""
     from ...services.tokens import device_poll
 

@@ -263,5 +263,4 @@ def test_worker_tick_skips_github_without_app(monkeypatch):
     from ticket_runner.worker import tick_github_step
 
     monkeypatch.delenv("GITHUB_APP_ID", raising=False)
-    monkeypatch.setenv("SQLITE_PATH", ":memory:")
     assert tick_github_step(memory_db()) == ""

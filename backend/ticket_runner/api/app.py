@@ -6,8 +6,9 @@ Run: .venv/bin/uvicorn ticket_runner.api.app:app --port 8000
 from __future__ import annotations
 
 import os
-import sqlite3
+from contextlib import asynccontextmanager
 
+import psycopg
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse
@@ -16,6 +17,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..config import boot
+from ..db import Connection, close_pools
 from ..version import app_version
 from .deps import ApiError, Db, frontend_dist, ok
 from .routers import auth, budgets, files, github, imports, jobs, map as map_router, members, projects, proposals, requirements, session, style, tickets, tokens, usage
@@ -58,7 +60,13 @@ def _error(status: int, message: str):
 
 def create_app() -> FastAPI:
     boot()
-    app = FastAPI(title="Ticket runner", docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json")
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        yield
+        close_pools()  # the request connections go back to Postgres on shutdown
+
+    app = FastAPI(title="Ticket runner", docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json",
+                  lifespan=lifespan)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, exc: StarletteHTTPException):
@@ -83,8 +91,8 @@ def create_app() -> FastAPI:
             return _error(503, "Not available yet: " + name.rsplit(".", 1)[-1] + " is not ported.")
         return _error(500, "That did not work. Nothing was changed.")
 
-    @app.exception_handler(sqlite3.Error)
-    async def db_error(request: Request, exc: sqlite3.Error):
+    @app.exception_handler(psycopg.Error)
+    async def db_error(request: Request, exc: psycopg.Error):
         return _error(500, "That did not work. Nothing was changed.")
 
     @app.exception_handler(RuntimeError)
@@ -99,10 +107,11 @@ def create_app() -> FastAPI:
     app.include_router(tokens.device_router)
 
     @app.get("/api/health", include_in_schema=False)
-    def health(db: sqlite3.Connection = Db):
-        """The container health check. Opening the database runs the migrations, so a healthy web container has
-        migrated it (the compose worker waits for that)."""
-        db.execute("SELECT 1")
+    def health(db: Connection = Db):
+        """The container health check: the database answers SELECT 1. The first connection of the process runs the
+        migrations, so a healthy web container has migrated the database (the compose worker waits for that). Any
+        database error is a 500 (the psycopg.Error handler)."""
+        db.execute("SELECT 1").fetchone()
         return ok({"ok": True, "version": app_version()})
 
     @app.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)

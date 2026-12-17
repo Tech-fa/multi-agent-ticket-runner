@@ -12,12 +12,11 @@ from __future__ import annotations
 import hashlib
 import re
 import secrets
-import sqlite3
 import time
 from datetime import datetime, timezone
 
 from ..config import now_iso
-from ..db import fetch_all, fetch_one, transaction
+from ..db import Connection, fetch_all, fetch_one, lock, transaction
 from .users import user_by_id, user_out
 
 TOKEN_PREFIX = "tr_"
@@ -69,26 +68,26 @@ def token_out(row: dict) -> dict:
     }
 
 
-def create_token(db: sqlite3.Connection, user_id: int, machine: str) -> tuple[dict, str]:
+def create_token(db: Connection, user_id: int, machine: str) -> tuple[dict, str]:
     """(row, token). The token is returned here only; the database keeps its hash and prefix."""
     machine = clean_machine(machine)
     token = TOKEN_PREFIX + secrets.token_urlsafe(30)
     cur = db.execute(
         """INSERT INTO api_tokens (user_id, machine, token_hash, prefix, created_at)
-           VALUES (:u, :machine, :hash, :prefix, :now)""",
+           VALUES (:u, :machine, :hash, :prefix, :now) RETURNING id""",
         {"u": user_id, "machine": machine, "hash": token_hash(token), "prefix": token[:PREFIX_LEN], "now": now_iso()},
     )
-    row = fetch_one(db, "SELECT * FROM api_tokens WHERE id = :id", {"id": int(cur.lastrowid or 0)})
+    row = fetch_one(db, "SELECT * FROM api_tokens WHERE id = :id", {"id": int(cur.fetchone()["id"])})
     assert row is not None
     return row, token
 
 
-def list_tokens(db: sqlite3.Connection, user_id: int) -> list[dict]:
+def list_tokens(db: Connection, user_id: int) -> list[dict]:
     """The user's tokens that still work, newest first."""
     return fetch_all(db, "SELECT * FROM api_tokens WHERE user_id = :u AND revoked_at = '' ORDER BY id DESC", {"u": user_id})
 
 
-def revoke_token(db: sqlite3.Connection, user_id: int, token_id: int) -> None:
+def revoke_token(db: Connection, user_id: int, token_id: int) -> None:
     cur = db.execute(
         "UPDATE api_tokens SET revoked_at = :now WHERE id = :id AND user_id = :u AND revoked_at = ''",
         {"now": now_iso(), "id": token_id, "u": user_id},
@@ -97,7 +96,7 @@ def revoke_token(db: sqlite3.Connection, user_id: int, token_id: int) -> None:
         raise ValueError("That token does not exist.")
 
 
-def user_for_token(db: sqlite3.Connection, token: str, now: float | None = None) -> dict | None:
+def user_for_token(db: Connection, token: str, now: float | None = None) -> dict | None:
     """The user a bearer token belongs to, or None when it is unknown or revoked. Marks it used, at most
     once a minute."""
     if TOKEN_RE.fullmatch(token or "") is None:
@@ -128,7 +127,7 @@ def _new_user_code() -> str:
     return letters[:4] + "-" + letters[4:]
 
 
-def device_start(db: sqlite3.Connection, machine: str, now: float | None = None) -> dict:
+def device_start(db: Connection, machine: str, now: float | None = None) -> dict:
     """A new device login: the secret device_code for the CLI and the short user_code for the person."""
     machine = clean_machine(machine)
     now = time.time() if now is None else now
@@ -150,23 +149,24 @@ def device_start(db: sqlite3.Connection, machine: str, now: float | None = None)
             "expires_in": DEVICE_TTL_SECONDS}
 
 
-def _open_device(db: sqlite3.Connection, user_code: str, now: float) -> dict:
+def _open_device(db: Connection, user_code: str, now: float) -> dict:
     row = fetch_one(db, "SELECT * FROM device_codes WHERE user_code = :c", {"c": normalize_user_code(user_code)})
     if row is None or _parse_iso(str(row["expires_at"])) <= now or int(row["token_issued"]) != 0:
         raise ValueError("That code is wrong or has expired. Run trun login again.")
     return row
 
 
-def device_lookup(db: sqlite3.Connection, user_code: str, now: float | None = None) -> dict:
+def device_lookup(db: Connection, user_code: str, now: float | None = None) -> dict:
     """What the /device page shows before approving: the machine and when the code expires."""
     row = _open_device(db, user_code, time.time() if now is None else now)
     return {"user_code": str(row["user_code"]), "machine": str(row["machine"]), "expires_at": str(row["expires_at"]),
             "approved": row["approved_user_id"] is not None}
 
 
-def device_approve(db: sqlite3.Connection, user_code: str, user_id: int, now: float | None = None) -> dict:
+def device_approve(db: Connection, user_code: str, user_id: int, now: float | None = None) -> dict:
     now = time.time() if now is None else now
     with transaction(db):
+        lock(db, "device_codes")
         row = _open_device(db, user_code, now)
         if row["approved_user_id"] is not None:
             raise ValueError("That code is already approved.")
@@ -175,11 +175,12 @@ def device_approve(db: sqlite3.Connection, user_code: str, user_id: int, now: fl
     return {"machine": str(row["machine"])}
 
 
-def device_poll(db: sqlite3.Connection, device_code: str, now: float | None = None) -> dict:
+def device_poll(db: Connection, device_code: str, now: float | None = None) -> dict:
     """{"status": "pending"} until approved, then {"status": "ok", token, user} once. After that, or after
     the code expires, or for an unknown code: {"status": "expired"}."""
     now = time.time() if now is None else now
     with transaction(db):
+        lock(db, "device_codes")  # a token is issued once, even for two polls at the same moment
         row = fetch_one(db, "SELECT * FROM device_codes WHERE device_code_hash = :h", {"h": token_hash(device_code or "")})
         if row is None or int(row["token_issued"]) != 0 or _parse_iso(str(row["expires_at"])) <= now:
             return {"status": "expired"}

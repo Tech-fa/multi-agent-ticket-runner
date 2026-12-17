@@ -29,6 +29,7 @@ GitHub credentials.
 | Picking order | Alternate implementation and review, in queue order. Reviews come first when the review queue is long. |
 | Sandbox | The agent always runs locally, on the host, with its own login. Isolation comes from a fresh temporary clone, a private `TMPDIR` and process cleanup per job. There are no containers, and `trun` installs nothing: it checks the repo's `requires` and skips a project whose prerequisites this machine lacks. |
 | Server-launched agents | Removed. A host that wants an always-on agent runs `trun work` like everyone else. |
+| Database | Postgres (`DATABASE_URL`), with no SQLite mode, so several agents can ask for work at once safely. Handing out work takes a per-project advisory lock (no two agents get the same ticket or review, and the parallel limit holds); one-row read-modify-writes lock the row `FOR UPDATE`; one worker per database (a session advisory lock). An existing SQLite board is copied over once with `ticket-runner migrate-from-sqlite`. |
 
 ## Ticket lifecycle
 
@@ -298,6 +299,9 @@ These run through the GitHub App, not a local checkout:
 The agent's local test output is stored as notes. CI is the proof.
 
 ## Data changes (migrations)
+
+The schema lives in Postgres (`backend/ticket_runner/db.py`, `migrate()`, see `backend/PORTING.md`
+"Database"); the PHP app's SQLite file is copied into it once with `ticket-runner migrate-from-sqlite`.
 
 - `users` (github_id, login, name, avatar_url, role, created_at)
 - `project_members` (user_id, project_id, role owner|member, status pending|approved|rejected|left, decided_by, decided_at)

@@ -7,7 +7,7 @@ import json
 import os
 import re
 import secrets
-import sqlite3
+import psycopg
 import zlib
 from typing import Any, Iterator
 
@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 
 from .. import php
 from ..config import app_root, data_dir
-from ..db import open_database
+from ..db import Connection, pooled_database
 
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
@@ -51,11 +51,12 @@ def ok(data: Any, status: int = 200) -> Json:
 
 # --- database -------------------------------------------------------------------------------------
 
-def get_db() -> Iterator[sqlite3.Connection]:
-    """One connection per request, opened (and migrated) like the PHP open_database()."""
+def get_db() -> Iterator[Connection]:
+    """One connection per request from the process's pool (psycopg_pool); the first one migrates the database.
+    Given back at the end of the request (rolled back by the pool if a transaction was left open)."""
     try:
-        db = open_database()
-    except (OSError, sqlite3.Error, RuntimeError):
+        db = pooled_database()
+    except (OSError, psycopg.Error, RuntimeError):
         raise ApiError(500, "This app is not configured.") from None
     try:
         yield db
@@ -97,7 +98,7 @@ def bearer_token(request: Request) -> str | None:
     return header[len(BEARER_PREFIX):].strip()
 
 
-def session_user(db: sqlite3.Connection, request: Request) -> dict | None:
+def session_user(db: Connection, request: Request) -> dict | None:
     """The signed-in user: the bearer token's user, else the cookie session's. Cached on the request.
     An unknown or revoked bearer token is a 401, even when a cookie is also sent."""
     if hasattr(request.state, "user"):
@@ -135,7 +136,7 @@ def require_csrf(request: Request) -> None:
         raise ApiError(403, "The form expired. Try again.")
 
 
-def current_user(request: Request, db: sqlite3.Connection = Db) -> dict:
+def current_user(request: Request, db: Connection = Db) -> dict:
     """The dependency of every signed-in route: the user (401 when signed out), then the CSRF check."""
     user = session_user(db, request)
     if user is None:
@@ -148,7 +149,7 @@ CurrentUser = Depends(current_user)
 SIGNED_IN = [CurrentUser]
 
 
-def require_admin(request: Request, db: sqlite3.Connection = Db) -> dict:
+def require_admin(request: Request, db: Connection = Db) -> dict:
     from ..services.users import is_admin
 
     user = current_user(request, db)
@@ -168,14 +169,14 @@ def user_of(request: Request) -> dict:
     return user
 
 
-def project_role(db: sqlite3.Connection, user: dict | None, project_id: int) -> str | None:
+def project_role(db: Connection, user: dict | None, project_id: int) -> str | None:
     """'admin', 'owner', 'member', or None (cannot see the project)."""
     from ..services.members import project_role as role_of
 
     return role_of(db, user, project_id)
 
 
-def require_project_member(db: sqlite3.Connection, request: Request, project_id: int, remember: bool = False) -> tuple[dict, str]:
+def require_project_member(db: Connection, request: Request, project_id: int, remember: bool = False) -> tuple[dict, str]:
     """(project, role) for a project the user can see. Someone outside the project gets the same 404 as for
     a project that does not exist. remember=True makes it the session's current project."""
     role = project_role(db, user_of(request), project_id) if project_id > 0 else None
@@ -185,7 +186,7 @@ def require_project_member(db: sqlite3.Connection, request: Request, project_id:
     return project, role
 
 
-def require_project_owner(db: sqlite3.Connection, request: Request, project_id: int, remember: bool = False) -> tuple[dict, str]:
+def require_project_owner(db: Connection, request: Request, project_id: int, remember: bool = False) -> tuple[dict, str]:
     """(project, role) when the user may change the project: an owner or the admin. A member gets 403."""
     project, role = require_project_member(db, request, project_id, remember)
     if role not in ("owner", "admin"):
@@ -199,7 +200,7 @@ def can_write(role: str | None) -> bool:
 
 # --- the runner -------------------------------------------------------------------------------------
 
-def reconcile(db: sqlite3.Connection) -> str:
+def reconcile(db: Connection) -> str:
     """reconcile_runner(), as the board does on every load: settles stopping projects. Returns the problem to
     show, if any (projects are on but the worker is not running)."""
     from ..services.runner import reconcile_runner
@@ -213,7 +214,7 @@ def reconcile(db: sqlite3.Connection) -> str:
 
 # --- projects ---------------------------------------------------------------------------------------
 
-def current_project(db: sqlite3.Connection, session: dict, requested: int = 0, user: dict | None = None) -> dict | None:
+def current_project(db: Connection, session: dict, requested: int = 0, user: dict | None = None) -> dict | None:
     """projects.php current_project(): the requested project, else the session's, else the first one.
     With a user, only the projects that user can see count."""
     from ..services.projects import list_projects
@@ -231,7 +232,7 @@ def current_project(db: sqlite3.Connection, session: dict, requested: int = 0, u
     return projects[0]
 
 
-def visible_projects(db: sqlite3.Connection, user: dict) -> list[dict]:
+def visible_projects(db: Connection, user: dict) -> list[dict]:
     """Every project for the admin; the approved projects for anyone else."""
     from ..services.members import visible_project_ids
     from ..services.projects import list_projects
@@ -240,7 +241,7 @@ def visible_projects(db: sqlite3.Connection, user: dict) -> list[dict]:
     return [p for p in list_projects(db) if ids is None or int(p["id"]) in ids]
 
 
-def project_or_404(db: sqlite3.Connection, project_id: int, session: dict | None = None) -> dict:
+def project_or_404(db: Connection, project_id: int, session: dict | None = None) -> dict:
     from ..services.projects import project_by_id
 
     project = project_by_id(db, project_id) if project_id > 0 else None

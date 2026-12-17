@@ -32,13 +32,12 @@ import json
 import os
 import re
 import secrets
-import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ..config import env_value
-from ..db import fetch_all, fetch_one, fetch_value, transaction
+from ..db import Connection, fetch_all, fetch_one, fetch_value, lock_project, transaction
 from ..php import to_int, to_str, trim
 from .events import log_event
 
@@ -150,18 +149,18 @@ def project_takes_jobs(project: dict) -> bool:
     )
 
 
-def approved_member_count(db: sqlite3.Connection, project_id: int) -> int:
+def approved_member_count(db: Connection, project_id: int) -> int:
     """Owners and members whose membership is approved. The admin is not counted."""
     return to_int(fetch_value(db, "SELECT COUNT(*) FROM project_members WHERE project_id = :p AND status = 'approved'",
                               {"p": project_id}))
 
 
-def single_member(db: sqlite3.Connection, project_id: int) -> bool:
+def single_member(db: Connection, project_id: int) -> bool:
     """A project with one approved member lets that member's agent review its own tickets."""
     return approved_member_count(db, project_id) == 1
 
 
-def _job_projects(db: sqlite3.Connection, user: dict, project_id: int | None) -> list[dict]:
+def _job_projects(db: Connection, user: dict, project_id: int | None) -> list[dict]:
     """The projects this user may take jobs in, in the order to try them. Raises JobForbidden."""
     from .members import project_role
     from .users import is_admin
@@ -180,7 +179,7 @@ def _job_projects(db: sqlite3.Connection, user: dict, project_id: int | None) ->
     return rows
 
 
-def _user_brief(db: sqlite3.Connection, user_id: Any) -> dict | None:
+def _user_brief(db: Connection, user_id: Any) -> dict | None:
     if user_id is None:
         return None
     row = fetch_one(db, "SELECT id, login, avatar_url FROM users WHERE id = :id", {"id": int(user_id)})
@@ -189,7 +188,7 @@ def _user_brief(db: sqlite3.Connection, user_id: Any) -> dict | None:
     return {"id": int(row["id"]), "login": str(row["login"]), "avatar_url": str(row.get("avatar_url") or "")}
 
 
-def _login(db: sqlite3.Connection, user_id: Any) -> str:
+def _login(db: Connection, user_id: Any) -> str:
     found = _user_brief(db, user_id)
     return found["login"] if found else ""
 
@@ -233,7 +232,7 @@ def clean_usage(usage: Any) -> dict[str, Any] | None:
     return out
 
 
-def _store_usage(db: sqlite3.Connection, run_id: str, usage: dict[str, Any] | None) -> None:
+def _store_usage(db: Connection, run_id: str, usage: dict[str, Any] | None) -> None:
     if not usage:
         return
     sets = ", ".join(f"{k} = :{k}" for k in usage)
@@ -247,7 +246,7 @@ def usage_out(row: dict) -> dict:
             "model": str(row.get("model") or ""), "source": str(row.get("usage_source") or "unavailable")}
 
 
-def ticket_usage_totals(db: sqlite3.Connection, keys: list[str] | None = None) -> dict[str, dict]:
+def ticket_usage_totals(db: Connection, keys: list[str] | None = None) -> dict[str, dict]:
     """{ticket_key: {input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, total_tokens, cost_usd,
     runs}} over every job run of the ticket (implement and review)."""
     rows = fetch_all(db, """SELECT ticket_key, COUNT(*) AS runs, SUM(input_tokens) AS input_tokens,
@@ -268,8 +267,13 @@ def ticket_usage_totals(db: sqlite3.Connection, keys: list[str] | None = None) -
 
 # --- runs ---------------------------------------------------------------------------------------------------------
 
-def _own_run(db: sqlite3.Connection, user: dict, run_id: str, open_only: bool = True) -> dict:
+def _own_run(db: Connection, user: dict, run_id: str, open_only: bool = True, lock: bool = True) -> dict:
+    """The caller's run. Inside a transaction (and unless lock=False) the run's project handout lock is taken
+    first and the run is read again under it, so a report and a handout or a lease expiry never interleave."""
     run = fetch_one(db, "SELECT * FROM job_runs WHERE id = :id", {"id": to_str(run_id)})
+    if run is not None and lock and db.in_transaction:
+        lock_project(db, int(run["project_id"]))
+        run = fetch_one(db, "SELECT * FROM job_runs WHERE id = :id FOR UPDATE", {"id": to_str(run_id)})
     if run is None or int(run["user_id"]) != int(user["id"]):
         raise JobNotFound("That job does not exist.")
     if open_only and to_str(run["ended_at"]) != "":
@@ -277,7 +281,7 @@ def _own_run(db: sqlite3.Connection, user: dict, run_id: str, open_only: bool = 
     return run
 
 
-def _close_run(db: sqlite3.Connection, run_id: str, outcome: str, now: datetime, note: str = "") -> None:
+def _close_run(db: Connection, run_id: str, outcome: str, now: datetime, note: str = "") -> None:
     db.execute("UPDATE job_runs SET ended_at = :now, outcome = :o, note = :note WHERE id = :id AND ended_at = ''",
                {"now": _stamp(now), "o": outcome, "note": note[:2000], "id": run_id})
 
@@ -293,7 +297,7 @@ def run_out(run: dict) -> dict:
     }
 
 
-def my_runs(db: sqlite3.Connection, user: dict) -> list[dict]:
+def my_runs(db: Connection, user: dict) -> list[dict]:
     """The caller's open runs, oldest first."""
     rows = fetch_all(db, "SELECT * FROM job_runs WHERE user_id = :u AND ended_at = '' ORDER BY started_at, id",
                      {"u": int(user["id"])})
@@ -323,7 +327,7 @@ def _clean_label(value: Any, name: str, limit: int = 80) -> str:
     return text
 
 
-def eligible_reviews(db: sqlite3.Connection, project_id: int, user_id: int, solo: bool) -> list[dict]:
+def eligible_reviews(db: Connection, project_id: int, user_id: int, solo: bool) -> list[dict]:
     """In-review tickets ready for this user to review, oldest green CI first: CI passed, nobody reviewing, not
     approved yet, and not authored by this user (unless the project has a single member)."""
     sql = """SELECT * FROM tickets WHERE project_id = :p AND status = 'in_review' AND ci_state = 'passed'
@@ -334,13 +338,13 @@ def eligible_reviews(db: sqlite3.Connection, project_id: int, user_id: int, solo
     return fetch_all(db, sql, {"p": project_id, "u": int(user_id)})
 
 
-def last_finished_kind(db: sqlite3.Connection, user_id: int, project_id: int) -> str:
+def last_finished_kind(db: Connection, user_id: int, project_id: int) -> str:
     return to_str(fetch_value(db, """SELECT kind FROM job_runs WHERE user_id = :u AND project_id = :p AND ended_at <> ''
-                                    AND kind IN ('implement', 'review') ORDER BY ended_at DESC, rowid DESC LIMIT 1""",
+                                    AND kind IN ('implement', 'review') ORDER BY ended_at DESC, seq DESC LIMIT 1""",
                               {"u": int(user_id), "p": int(project_id)}) or "")
 
 
-def next_job(db: sqlite3.Connection, user: dict, machine: str, agent: str, kinds: Any = KINDS,
+def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = KINDS,
              project_id: int | None = None, now: datetime | None = None) -> dict | None:
     """Claim the next job for this user, or None when there is nothing to do. One transaction, so two agents
     never get the same job.
@@ -372,12 +376,15 @@ def next_job(db: sqlite3.Connection, user: dict, machine: str, agent: str, kinds
     return job
 
 
-def _next_job(db: sqlite3.Connection, user: dict, machine: str, agent: str, wanted: list[str],
+def _next_job(db: Connection, user: dict, machine: str, agent: str, wanted: list[str],
               project_id: int | None, now: datetime) -> dict | None:
     uid = int(user["id"])
+    expire_leases(db, now)  # its own transaction, before the handout takes any project lock
     with transaction(db):
         projects = _job_projects(db, user, project_id)
-        expire_leases(db, now)
+        # One handout at a time per project: the project locks (in id order) before anything is read, so two
+        # agents never get the same ticket, review, merge or draft, and the parallel limit holds.
+        lock_project(db, *[p["id"] for p in projects if project_takes_jobs(p)])
         for project in projects:
             if not project_takes_jobs(project):
                 continue
@@ -407,7 +414,7 @@ def _next_job(db: sqlite3.Connection, user: dict, machine: str, agent: str, want
     return None
 
 
-def _insert_run(db: sqlite3.Connection, run_id: str, kind: str, project_id: int, user: dict, machine: str, agent: str,
+def _insert_run(db: Connection, run_id: str, kind: str, project_id: int, user: dict, machine: str, agent: str,
                 now: datetime, lease: str, ticket_key: str = "", draft_id: int | None = None) -> None:
     db.execute(
         """INSERT INTO job_runs (id, kind, project_id, ticket_key, draft_id, user_id, machine, agent, started_at,
@@ -418,7 +425,7 @@ def _insert_run(db: sqlite3.Connection, run_id: str, kind: str, project_id: int,
     )
 
 
-def _claim_implement(db: sqlite3.Connection, user: dict, project: dict, machine: str, agent: str,
+def _claim_implement(db: Connection, user: dict, project: dict, machine: str, agent: str,
                      now: datetime) -> dict | None:
     from .tickets import claim_next_ticket
 
@@ -439,7 +446,7 @@ def _claim_implement(db: sqlite3.Connection, user: dict, project: dict, machine:
     return job
 
 
-def _claim_review(db: sqlite3.Connection, user: dict, project: dict, reviews: list[dict], machine: str, agent: str,
+def _claim_review(db: Connection, user: dict, project: dict, reviews: list[dict], machine: str, agent: str,
                   now: datetime, solo: bool) -> dict | None:
     run_id = _new_run_id()
     lease = _stamp(now + timedelta(seconds=lease_seconds()))
@@ -462,7 +469,7 @@ def _claim_review(db: sqlite3.Connection, user: dict, project: dict, reviews: li
     return None
 
 
-def _claim_draft(db: sqlite3.Connection, user: dict, project: dict, machine: str, agent: str,
+def _claim_draft(db: Connection, user: dict, project: dict, machine: str, agent: str,
                  now: datetime) -> dict | None:
     draft = fetch_one(db, "SELECT * FROM drafts WHERE project_id = :p AND status = 'queued' ORDER BY id LIMIT 1",
                       {"p": int(project["id"])})
@@ -481,7 +488,7 @@ def _claim_draft(db: sqlite3.Connection, user: dict, project: dict, machine: str
     return _job_out(db, "draft", run_id, project, lease, draft=draft, user=user)
 
 
-def _ticket_pr_rows(db: sqlite3.Connection, ticket: dict) -> list[tuple[str, dict]] | None:
+def _ticket_pr_rows(db: Connection, ticket: dict) -> list[tuple[str, dict]] | None:
     """[(url, pr_state row)] for every pull request of the ticket, or None when one is not known yet."""
     from .github_sync import pr_state_row
     from .review import ticket_pr_list
@@ -496,7 +503,7 @@ def _ticket_pr_rows(db: sqlite3.Connection, ticket: dict) -> list[tuple[str, dic
     return out or None
 
 
-def mergeable_now(db: sqlite3.Connection, ticket: dict) -> list[tuple[str, dict]] | None:
+def mergeable_now(db: Connection, ticket: dict) -> list[tuple[str, dict]] | None:
     """The pull requests a merge job merges, when the approved ticket can be merged now: CI passed (the ticket's
     ci_state and the stored checks of the head commit), no merge job holds it, every pull request is known, its head is still the approved commit, and each one not merged
     yet is open and mergeable. None otherwise."""
@@ -521,7 +528,7 @@ def mergeable_now(db: sqlite3.Connection, ticket: dict) -> list[tuple[str, dict]
     return todo
 
 
-def _claim_merge(db: sqlite3.Connection, user: dict, project: dict, machine: str, agent: str,
+def _claim_merge(db: Connection, user: dict, project: dict, machine: str, agent: str,
                  now: datetime) -> dict | None:
     """Any approved member may merge an approved pull request: the oldest approval first."""
     candidates = fetch_all(db, """SELECT * FROM tickets WHERE project_id = :p AND status = 'in_review'
@@ -549,7 +556,7 @@ def _claim_merge(db: sqlite3.Connection, user: dict, project: dict, machine: str
     return None
 
 
-def _ticket_job_fields(db: sqlite3.Connection, ticket: dict) -> dict:
+def _ticket_job_fields(db: Connection, ticket: dict) -> dict:
     from .review import ticket_pr_list
     from .tickets import list_ticket_attachments
     from .workitems import ticket_acceptance_ids, ticket_dependencies, ticket_requirement_ids
@@ -572,7 +579,7 @@ def _ticket_job_fields(db: sqlite3.Connection, ticket: dict) -> dict:
     }
 
 
-def _job_out(db: sqlite3.Connection, kind: str, run_id: str, project: dict, lease: str, ticket: dict | None = None,
+def _job_out(db: Connection, kind: str, run_id: str, project: dict, lease: str, ticket: dict | None = None,
              draft: dict | None = None, user: dict | None = None, solo: bool = False,
              pulls: list[tuple[str, dict]] | None = None) -> dict:
     from .briefs import draft_brief, implement_brief, review_brief
@@ -619,13 +626,13 @@ def _job_out(db: sqlite3.Connection, kind: str, run_id: str, project: dict, leas
 
 # --- heartbeat, log, release ---------------------------------------------------------------------------------------
 
-def heartbeat(db: sqlite3.Connection, user: dict, run_id: str, usage: Any = None, now: datetime | None = None) -> dict:
+def heartbeat(db: Connection, user: dict, run_id: str, usage: Any = None, now: datetime | None = None) -> dict:
     """Extend the lease and store the usage totals so far. Refused when the run ended or is not the caller's."""
     now = _utc(now)
     cleaned = clean_usage(usage)
     lease = _stamp(now + timedelta(seconds=lease_seconds()))
     with transaction(db):
-        run = _own_run(db, user, run_id)
+        run = _own_run(db, user, run_id, lock=False)  # conditional updates of its own rows only
         db.execute("UPDATE job_runs SET last_heartbeat = :now, lease_expires_at = :lease WHERE id = :id",
                    {"now": _stamp(now), "lease": lease, "id": run_id})
         _store_usage(db, run_id, cleaned)
@@ -655,7 +662,7 @@ def heartbeat(db: sqlite3.Connection, user: dict, run_id: str, usage: Any = None
     return {"run_id": run_id, "lease_expires_at": lease}
 
 
-def final_usage(db: sqlite3.Connection, user: dict, run_id: str, usage: Any, now: datetime | None = None) -> dict:
+def final_usage(db: Connection, user: dict, run_id: str, usage: Any, now: datetime | None = None) -> dict:
     """The run's usage totals after it ended: `trun` reads the agent's last turn (after the agent reported) only
     when the agent exits. Allowed on the caller's own run, open or ended within the last hour. Each count only
     grows: totals are running totals."""
@@ -678,7 +685,7 @@ def final_usage(db: sqlite3.Connection, user: dict, run_id: str, usage: Any, now
 LOG_AFTER_END_SECONDS = 600
 
 
-def append_log(db: sqlite3.Connection, user: dict, run_id: str, lines: Any, now: datetime | None = None) -> dict:
+def append_log(db: Connection, user: dict, run_id: str, lines: Any, now: datetime | None = None) -> dict:
     """Append agent output lines to the ticket's agent log (the chat view reads it). At most 256 KB a call.
     A run that ended in the last 10 minutes still takes lines: the agent's last words come after its report."""
     run = _own_run(db, user, run_id, open_only=False)
@@ -696,7 +703,7 @@ def append_log(db: sqlite3.Connection, user: dict, run_id: str, lines: Any, now:
     return {"run_id": run_id, "bytes": size}
 
 
-def release(db: sqlite3.Connection, user: dict, run_id: str, reason: str = "", usage: Any = None,
+def release(db: Connection, user: dict, run_id: str, reason: str = "", usage: Any = None,
             now: datetime | None = None) -> dict:
     """Give a job back: an implementation goes back to to-do (its branch and pull request stay), a review frees
     the ticket for another reviewer, a draft goes back to the queue, a merge waits for the next member's trun."""
@@ -723,7 +730,7 @@ def _note_with(existing: Any, line: str) -> str:
     return line if existing == "" else existing + "\n\n" + line
 
 
-def _put_back(db: sqlite3.Connection, run: dict, now: datetime, note: str, user: dict | None) -> str:
+def _put_back(db: Connection, run: dict, now: datetime, note: str, user: dict | None) -> str:
     """Return a run's work to the queue (release). Returns what happened."""
     kind = to_str(run["kind"])
     if kind == "implement":
@@ -750,7 +757,7 @@ def _put_back(db: sqlite3.Connection, run: dict, now: datetime, note: str, user:
 
 # --- lease expiry --------------------------------------------------------------------------------------------------
 
-def expire_leases(db: sqlite3.Connection, now: datetime | None = None) -> str:
+def expire_leases(db: Connection, now: datetime | None = None) -> str:
     """Put back the work of every open run whose lease has passed (the worker tick, and every next_job).
     - implement: back to to-do with a "continue" note, counted like a silent agent: after AGENT_QUIET_RETRIES
       returns the ticket is blocked (need_help) instead;
@@ -763,9 +770,13 @@ def expire_leases(db: sqlite3.Connection, now: datetime | None = None) -> str:
     now = _utc(now)
     stamp = _stamp(now)
     notes: list[str] = []
+    expired = "SELECT * FROM job_runs WHERE ended_at = '' AND lease_expires_at <> '' AND lease_expires_at < :now ORDER BY seq"
     with transaction(db):
-        runs = fetch_all(db, "SELECT * FROM job_runs WHERE ended_at = '' AND lease_expires_at <> '' AND lease_expires_at < :now",
-                         {"now": stamp})
+        runs = fetch_all(db, expired, {"now": stamp})
+        if runs:
+            # The projects' handout locks, then read again: a run reported or expired meanwhile is gone.
+            lock_project(db, *[r["project_id"] for r in runs])
+            runs = fetch_all(db, expired, {"now": stamp})
         for run in runs:
             kind = to_str(run["kind"])
             minutes = max(1, lease_seconds() // 60)
@@ -941,15 +952,18 @@ def pull_request_check(client: Any, project: dict, ticket: dict, urls: list[str]
 
 # --- reports -------------------------------------------------------------------------------------------------------
 
-def _run_ticket(db: sqlite3.Connection, run: dict, status: str, column: str) -> dict:
-    ticket = fetch_one(db, f"SELECT * FROM tickets WHERE ticket_key = :k AND status = :s AND {column} = :r",
+def _run_ticket(db: Connection, run: dict, status: str, column: str) -> dict:
+    """The run's ticket, locked: the project's handout lock first (always before any row lock), then the row."""
+    if db.in_transaction:
+        lock_project(db, int(run["project_id"]))
+    ticket = fetch_one(db, f"SELECT * FROM tickets WHERE ticket_key = :k AND status = :s AND {column} = :r FOR UPDATE",
                        {"k": run["ticket_key"], "s": status, "r": run["id"]})
     if ticket is None:
         raise JobEnded("This job is no longer yours: the ticket moved on. Ask for the next job.")
     return ticket
 
 
-def _project_of(db: sqlite3.Connection, run: dict) -> dict:
+def _project_of(db: Connection, run: dict) -> dict:
     project = fetch_one(db, "SELECT * FROM projects WHERE id = :id", {"id": int(run["project_id"])})
     if project is None:
         raise JobEnded("The project was deleted.")
@@ -961,7 +975,7 @@ def _require_kind(run: dict, kind: str) -> None:
         raise ValueError("This is a " + str(run["kind"]) + " job, not a " + kind + " job.")
 
 
-def report_done(db: sqlite3.Connection, user: dict, run_id: str, pr_urls: Any, test_cmd: str, test_output: str = "",
+def report_done(db: Connection, user: dict, run_id: str, pr_urls: Any, test_cmd: str, test_output: str = "",
                 usage: Any = None, lookup: Any = None, now: datetime | None = None) -> dict:
     """The agent says its pull request is ready. The server checks it through the App; any problem raises
     ValueError and the ticket stays in progress with its lease. On success the ticket is in review, waiting
@@ -988,6 +1002,7 @@ def report_done(db: sqlite3.Connection, user: dict, run_id: str, pr_urls: Any, t
             problems, prs = pull_request_check(client, project, ticket, urls, test_cmd, config)
             if not problems:
                 with transaction(db):
+                    lock_project(db, int(run["project_id"]))
                     _store_usage(db, run_id, cleaned)
                     head_sha = ",".join(str((p.get("head") or {}).get("sha") or "") for p in prs)
                     output = to_str(test_output)
@@ -1032,11 +1047,11 @@ def report_done(db: sqlite3.Connection, user: dict, run_id: str, pr_urls: Any, t
             "notice": str(ticket["ticket_key"]) + " is in review, waiting for CI."}
 
 
-def _ci_state(db: sqlite3.Connection, key: str) -> str:
+def _ci_state(db: Connection, key: str) -> str:
     return to_str(fetch_value(db, "SELECT ci_state FROM tickets WHERE ticket_key = :k", {"k": key}) or "")
 
 
-def report_need_help(db: sqlite3.Connection, user: dict, run_id: str, note: str, usage: Any = None,
+def report_need_help(db: Connection, user: dict, run_id: str, note: str, usage: Any = None,
                      now: datetime | None = None) -> dict:
     """The agent is stuck. An implementation or a review blocks the ticket with the note (the branch and pull
     request stay); a draft fails with it."""
@@ -1104,7 +1119,7 @@ def _app_comments(client: Any, inst: int, owner: str, name: str, number: int, re
     return rows
 
 
-def report_review(db: sqlite3.Connection, user: dict, run_id: str, outcome: str, merged: bool = False, note: str = "",
+def report_review(db: Connection, user: dict, run_id: str, outcome: str, merged: bool = False, note: str = "",
                   usage: Any = None, lookup: Any = None, now: datetime | None = None) -> dict:
     """The reviewer's result, verified through the App before anything changes:
     - merged: the pull request is merged -> done;
@@ -1229,7 +1244,7 @@ def report_review(db: sqlite3.Connection, user: dict, run_id: str, outcome: str,
     return {"run_id": run_id, "key": key, "status": status, "notice": notice}
 
 
-def report_merge(db: sqlite3.Connection, user: dict, run_id: str, merged: bool, error: str = "", usage: Any = None,
+def report_merge(db: Connection, user: dict, run_id: str, merged: bool, error: str = "", usage: Any = None,
                  lookup: Any = None, now: datetime | None = None) -> dict:
     """The result of a merge job (`gh pr merge` run by trun, no agent).
     - merged: checked through the App (every pull request of the ticket is merged) -> done;
@@ -1318,7 +1333,7 @@ def not_ready_error(error: str) -> bool:
     return bool(_MERGEABILITY_ERROR.search(error or "")) and "policy" not in (error or "").lower()
 
 
-def _not_ready_merges(db: sqlite3.Connection, key: str, ticket: dict) -> int:
+def _not_ready_merges(db: Connection, key: str, ticket: dict) -> int:
     """Merges of this ticket closed as merge_not_ready since its current approval. Past
     MERGE_NOT_READY_LIMIT a not-ready merge counts as a normal failure, so it cannot retry forever."""
     since = to_str(ticket.get("approved_at") or "")
@@ -1330,7 +1345,7 @@ def _not_ready_merges(db: sqlite3.Connection, key: str, ticket: dict) -> int:
     ) or 0)
 
 
-def _merge_not_ready(db: sqlite3.Connection, user: dict, run: dict, ticket: dict, project: dict, error: str,
+def _merge_not_ready(db: Connection, user: dict, run: dict, ticket: dict, project: dict, error: str,
                      cleaned: dict[str, Any] | None, lookup: Any, now: datetime) -> dict:
     """A merge claimed while mergeable was unknown failed for a mergeability reason: free the merge without
     counting a failure, then read the pull requests through the App right away. A conflict then sends the ticket
@@ -1366,7 +1381,7 @@ def _merge_not_ready(db: sqlite3.Connection, user: dict, run: dict, ticket: dict
     return {"run_id": run_id, "key": key, "status": status, "notice": notice}
 
 
-def report_draft(db: sqlite3.Connection, user: dict, run_id: str, answer: Any, usage: Any = None,
+def report_draft(db: Connection, user: dict, run_id: str, answer: Any, usage: Any = None,
                  now: datetime | None = None) -> dict:
     """The draft agent's answer (the JSON object, or its output text). The draft's own checks make it ready
     or failed."""
@@ -1381,6 +1396,7 @@ def report_draft(db: sqlite3.Connection, user: dict, run_id: str, answer: Any, u
         raise JobEnded("This draft is no longer running.")
     output = answer if isinstance(answer, str) else json.dumps(answer)
     with transaction(db):
+        lock_project(db, int(run["project_id"]))
         _store_usage(db, run_id, cleaned)
         line = finish_draft_output(db, draft, output)
         status = to_str(fetch_value(db, "SELECT status FROM drafts WHERE id = :id", {"id": int(draft["id"])}))
@@ -1393,7 +1409,7 @@ def report_draft(db: sqlite3.Connection, user: dict, run_id: str, answer: Any, u
 
 # --- the CI gate ---------------------------------------------------------------------------------------------------
 
-def _mark_done(db: sqlite3.Connection, ticket: dict, now: datetime) -> None:
+def _mark_done(db: Connection, ticket: dict, now: datetime) -> None:
     """Merged: the ticket is done. No local worktree to apply: the merge happened on GitHub."""
     db.execute(f"""UPDATE tickets SET status = 'done', claim_boost = 0, queue_order = NULL, {CLEAR_CLAIM}, {CLEAR_REVIEWER},
                    {CLEAR_APPROVAL}, merge_failures = 0, updated_at = :now
@@ -1401,7 +1417,7 @@ def _mark_done(db: sqlite3.Connection, ticket: dict, now: datetime) -> None:
                {"now": _stamp(now), "id": int(ticket["id"])})
 
 
-def _close_review_run(db: sqlite3.Connection, ticket: dict, outcome: str, now: datetime) -> None:
+def _close_review_run(db: Connection, ticket: dict, outcome: str, now: datetime) -> None:
     """Close the ticket's open review run and merge run (the work moved on without them)."""
     for column in ("review_run_id", "merge_run_id"):
         run_id = to_str(ticket.get(column) or "")
@@ -1455,7 +1471,7 @@ def _feedback_after_epoch(ticket: dict, row: dict, ignore: set[str]) -> list[dic
     return out
 
 
-def on_pr_state_changed(db: sqlite3.Connection, row: dict, now: datetime | None = None) -> None:
+def on_pr_state_changed(db: Connection, row: dict, now: datetime | None = None) -> None:
     """The CI gate and the review rules, run after every pr_state change, for each in-review ticket of that
     pull request (and once a tick for the no-CI timeout). Idempotent: a second call with the same state
     changes nothing."""
@@ -1474,7 +1490,7 @@ def on_pr_state_changed(db: sqlite3.Connection, row: dict, now: datetime | None 
         evaluate_ticket(db, ticket, now)
 
 
-def evaluate_ticket(db: sqlite3.Connection, ticket: dict, now: datetime | None = None) -> str:
+def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -> str:
     """Apply the pull request state to one in-review ticket. Returns what happened ('' for nothing)."""
     from .github_sync import pr_state_row
     from .review import merge_pr_comments, pr_comments_list, review_comments_json, ticket_pr_list
@@ -1496,7 +1512,8 @@ def evaluate_ticket(db: sqlite3.Connection, ticket: dict, now: datetime | None =
     key = str(ticket["ticket_key"])
     pid = int(project["id"])
     with transaction(db):
-        current = fetch_one(db, "SELECT * FROM tickets WHERE id = :id AND status = 'in_review'", {"id": int(ticket["id"])})
+        lock_project(db, pid)
+        current = fetch_one(db, "SELECT * FROM tickets WHERE id = :id AND status = 'in_review' FOR UPDATE", {"id": int(ticket["id"])})
         if current is None:
             return ""
         ticket = current
@@ -1603,7 +1620,7 @@ def evaluate_ticket(db: sqlite3.Connection, ticket: dict, now: datetime | None =
     return ""
 
 
-def ci_tick(db: sqlite3.Connection, now: datetime | None = None) -> str:
+def ci_tick(db: Connection, now: datetime | None = None) -> str:
     """The worker's pass over tickets awaiting CI: the no-CI timeout needs a clock, not a webhook."""
     notes = []
     for ticket in fetch_all(db, """SELECT t.* FROM tickets t JOIN projects p ON p.id = t.project_id
@@ -1614,7 +1631,7 @@ def ci_tick(db: sqlite3.Connection, now: datetime | None = None) -> str:
     return ", ".join(notes)
 
 
-def tick(db: sqlite3.Connection, now: datetime | None = None) -> str:
+def tick(db: Connection, now: datetime | None = None) -> str:
     """The worker's jobs step: expired leases, then the CI timeouts."""
     bits = [b for b in (expire_leases(db, now), ci_tick(db, now)) if b]
     return "; ".join(bits)
@@ -1622,7 +1639,7 @@ def tick(db: sqlite3.Connection, now: datetime | None = None) -> str:
 
 # --- board fields --------------------------------------------------------------------------------------------------
 
-def board_fields(db: sqlite3.Connection, tickets: list[dict]) -> dict[str, dict]:
+def board_fields(db: Connection, tickets: list[dict]) -> dict[str, dict]:
     """For each ticket: claim, reviewer, author, assignee (people as {id, login, avatar_url}), ci_state and
     usage_total, for the cards."""
     keys = [str(t["ticket_key"]) for t in tickets]
@@ -1670,7 +1687,7 @@ def board_fields(db: sqlite3.Connection, tickets: list[dict]) -> dict[str, dict]
     return out
 
 
-def set_assignee(db: sqlite3.Connection, owner: dict, key: str, user_id: int | None) -> dict:
+def set_assignee(db: Connection, owner: dict, key: str, user_id: int | None) -> dict:
     """An owner assigns a ticket to an approved member (their agent gets it first; nobody else's does), or
     clears it."""
     from .tickets import load_ticket
@@ -1683,6 +1700,7 @@ def set_assignee(db: sqlite3.Connection, owner: dict, key: str, user_id: int | N
         if member is None:
             raise ValueError("Only an approved member of the project can be assigned.")
     with transaction(db):
+        lock_project(db, pid)
         db.execute("UPDATE tickets SET assignee_id = :u, updated_at = :now WHERE id = :id",
                    {"u": user_id, "now": _stamp(_utc(None)), "id": int(ticket["id"])})
         log_event(db, pid, key, owner, "ticket_assigned", {"assignee": _login(db, user_id) if user_id else ""})

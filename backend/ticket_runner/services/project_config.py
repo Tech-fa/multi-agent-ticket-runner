@@ -12,14 +12,13 @@ from __future__ import annotations
 
 import json
 import re
-import sqlite3
 from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from ..config import now_iso
-from ..db import fetch_all, transaction
+from ..db import Connection, fetch_all, lock_project, transaction
 
 CONFIG_FILE = "ticket-runner.yml"
 SKILL_MAX_FILES = 50
@@ -342,7 +341,7 @@ def fetch_skills(client: Any, installation_id: int, owner: str, repo: str, ref: 
     return out, warnings
 
 
-def refresh_project_config(db: sqlite3.Connection, project: dict, client: Any) -> dict[str, Any]:
+def refresh_project_config(db: Connection, project: dict, client: Any) -> dict[str, Any]:
     """Read ticket-runner.yml at the head of the project's base branch, store the normalised config (or a
     precise error) and the skill files it names. Returns {ok, error, sha, skills, warnings}.
 
@@ -393,6 +392,7 @@ def refresh_project_config(db: sqlite3.Connection, project: dict, client: Any) -
     if file is None:
         warnings.insert(0, CONFIG_FILE + " is not in the repository yet; the defaults apply.")
     with transaction(db):
+        lock_project(db, project_id)
         store(sha, json.dumps(config_json(config), separators=(",", ":")), "", warnings)
         db.execute("DELETE FROM project_skill_cache WHERE project_id = :id", {"id": project_id})
         for s in skills:
@@ -405,12 +405,12 @@ def refresh_project_config(db: sqlite3.Connection, project: dict, client: Any) -
     return {"ok": True, "error": "", "sha": sha, "skills": len(skills), "warnings": warnings}
 
 
-def project_skills(db: sqlite3.Connection, project_id: int) -> list[dict]:
+def project_skills(db: Connection, project_id: int) -> list[dict]:
     return fetch_all(db, """SELECT path, kind, size, sha, fetched_at FROM project_skill_cache WHERE project_id = :id
                           ORDER BY CASE kind WHEN 'always' THEN 0 ELSE 1 END, id""", {"id": project_id})
 
 
-def project_skill(db: sqlite3.Connection, project_id: int, path: str) -> dict | None:
+def project_skill(db: Connection, project_id: int, path: str) -> dict | None:
     rows = fetch_all(db, "SELECT path, kind, size, sha, content, fetched_at FROM project_skill_cache WHERE project_id = :id AND path = :path",
                      {"id": project_id, "path": path})
     return rows[0] if rows else None

@@ -3,12 +3,13 @@ export a project's requirements or backlog as such a file."""
 
 from __future__ import annotations
 
-import sqlite3
+import psycopg
 
 from fastapi import APIRouter, Request
 from fastapi.responses import Response
 from starlette.datastructures import UploadFile
 
+from ...db import Connection
 from ... import php
 from ..deps import SIGNED_IN, ApiError, Db, confirmed, ok, require_project_member, user_of, via_bearer
 from .proposals import send_proposal
@@ -19,7 +20,7 @@ MAX_BYTES = 4 * 1024 * 1024
 
 
 @router.post("/{project_id}/import")
-async def import_items(project_id: int, request: Request, check: str = "", db: sqlite3.Connection = Db):
+async def import_items(project_id: int, request: Request, check: str = "", db: Connection = Db):
     """multipart/form-data with the file in "work_items". check=1 (query or form field) only validates."""
     from ...services.workitems import import_summary, import_work_items, parse_work_items_json, preview_import, requirement_counts_text
 
@@ -46,7 +47,7 @@ async def import_items(project_id: int, request: Request, check: str = "", db: s
         # The import runs and is rolled back, so the check shows exactly what would change.
         try:
             preview = preview_import(db, doc, project_id)
-        except sqlite3.Error:
+        except psycopg.Error:
             raise ApiError(500, "Could not check the work items.") from None
         items = len(php.values(php.get(doc, "work_items", [])))
         epics = 0 if preview.get("requirements_only") else len(php.values(php.get(doc, "epics", [])))
@@ -64,7 +65,7 @@ async def import_items(project_id: int, request: Request, check: str = "", db: s
         return send_proposal(db, request, project, "import", "", {"document": doc}, extra)
     try:
         result = import_work_items(db, doc, project_id)
-    except sqlite3.Error:
+    except psycopg.Error:
         raise ApiError(500, "Could not save the work items.") from None
     from ...services.events import log_event
 
@@ -82,7 +83,7 @@ def _download(doc: dict, filename: str) -> Response:
 
 
 @router.get("/{project_id}/export/requirements")
-def export_requirements_file(project_id: int, request: Request, db: sqlite3.Connection = Db):
+def export_requirements_file(project_id: int, request: Request, db: Connection = Db):
     """The requirement catalogue as a requirements-only work items file. Members."""
     from ...services.backlog_export import export_filename, export_requirements
 
@@ -92,7 +93,7 @@ def export_requirements_file(project_id: int, request: Request, db: sqlite3.Conn
 
 
 @router.get("/{project_id}/export/backlog")
-def export_backlog_file(project_id: int, request: Request, db: sqlite3.Connection = Db):
+def export_backlog_file(project_id: int, request: Request, db: Connection = Db):
     """The whole backlog (meta, epics, requirements, work items) as a work items file. Members."""
     from ...services.backlog_export import export_backlog, export_filename
 

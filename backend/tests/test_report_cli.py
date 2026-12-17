@@ -33,19 +33,17 @@ def _run(capsys, argv: list[str]) -> dict:
 
 
 def test_report_php_runs_the_test_command_and_stores_the_capture(tmp_path, monkeypatch, capsys):
-    db_path = tmp_path / "tickets.sqlite"
     repo = tmp_path / "repo"
     repo.mkdir()
     ok = tmp_path / "ok.py"
     bad = tmp_path / "bad.py"
     ok.write_text('import sys\nsys.stdout.write("captured-ok\\n")\n')
     bad.write_text('import sys\nsys.stdout.write("captured-fail\\n")\nsys.exit(2)\n')
-    db = open_database(str(db_path))
+    db = open_database()  # DATABASE_URL: the test's database, which report_main opens too
     create_todo_ticket(db, "Show evidence", "")
     claim_next_ticket(db)
     monkeypatch.setenv("PROJECT_SKILL_PATH", "none")
     monkeypatch.setenv("REPO_PATH", str(repo))
-    monkeypatch.setenv("SQLITE_PATH", str(db_path))
 
     def run(script) -> dict:
         return _run(capsys, ["report.php", "--key", "T-1", "--status", "done", "--pr", "https://github.com/org/repo/pull/1",
@@ -69,7 +67,6 @@ def test_report_php_runs_the_test_command_and_stores_the_capture(tmp_path, monke
 def test_report_php_refuses_done_until_the_branch_updates_the_project_skill(tmp_path, monkeypatch, capsys):
     repo = tmp_path / "skill"
     repo.mkdir(mode=0o700)
-    db_path = tmp_path / "skill.sqlite"
 
     def git(*args: str) -> None:
         subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@example.invalid", "-c", "user.name=t", *args],
@@ -83,13 +80,12 @@ def test_report_php_refuses_done_until_the_branch_updates_the_project_skill(tmp_
     (repo / "feature.py").write_text("\n")
     git("add", "-A")
     git("commit", "-q", "-m", "feature")
-    db = open_database(str(db_path))
+    db = open_database()  # DATABASE_URL: the test's database, which report_main opens too
     create_todo_ticket(db, "Feature", "")
     claim_next_ticket(db)
     monkeypatch.setenv("BASE_BRANCH", "main")
     monkeypatch.setenv("PROJECT_SKILL_PATH", ".cursor/skills/internal-audit-agent/SKILL.md")
     monkeypatch.setenv("REPO_PATH", str(repo))
-    monkeypatch.setenv("SQLITE_PATH", str(db_path))
 
     def report() -> dict:
         return _run(capsys, ["report.php", "--key", "T-1", "--status", "done", "--pr", "https://github.com/o/r/pull/1",

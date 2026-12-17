@@ -21,12 +21,11 @@ from __future__ import annotations
 import copy
 import math
 import re
-import sqlite3
 from typing import Any
 
 from .. import php
 from ..config import now_iso
-from ..db import fetch_all
+from ..db import Connection, fetch_all
 from ..php import EMPTY_OBJECT, get, is_array, is_empty, is_list, to_str, trim, values
 from .projects import project_by_id
 from .reqcatalog import requirement_catalogue
@@ -43,7 +42,7 @@ def export_filename(project: dict, what: str, when: str = "") -> str:
     return project_slug(to_str(get(project, "name", ""))) + "-" + what + "-" + day + ".json"
 
 
-def _project(db: sqlite3.Connection, project_id: int) -> dict:
+def _project(db: Connection, project_id: int) -> dict:
     project = project_by_id(db, project_id) if project_id > 0 else None
     if project_id > 0 and project is None:
         raise ValueError("That project does not exist.")
@@ -56,7 +55,7 @@ def _exported_from(project: dict) -> dict:
     return {"instance": public_url(), "project": to_str(get(project, "name", "")), "exported_at": now_iso()}
 
 
-def _catalogue(db: sqlite3.Connection, project_id: int) -> dict:
+def _catalogue(db: Connection, project_id: int) -> dict:
     out: dict[str, dict] = {}
     for rid, req in requirement_catalogue(db, project_id).items():
         out[rid] = {
@@ -78,7 +77,7 @@ def _decoded(meta: dict, key: str, want_list: bool) -> Any:
     return value if isinstance(value, dict) else {}
 
 
-def export_requirements(db: sqlite3.Connection, project_id: int) -> dict:
+def export_requirements(db: Connection, project_id: int) -> dict:
     """A requirements-only document: every catalogue entry, and no work items."""
     project = _project(db, project_id)
     meta = work_item_meta(db, project_id)
@@ -136,7 +135,7 @@ def _drop_dependencies(items: list[dict], gone: set[str], excluded: list[dict]) 
         item["depends_on"] = kept
 
 
-def export_backlog(db: sqlite3.Connection, project_id: int) -> dict:
+def export_backlog(db: Connection, project_id: int) -> dict:
     """The full work items document of the project. Raises ValueError only when the result would not import,
     which the exclusions below are there to prevent."""
     project = _project(db, project_id)

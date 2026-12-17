@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import sqlite3
 
 from fastapi import APIRouter, Request
 
+from ...db import Connection
 from ... import php
 from ..deps import SIGNED_IN, Db, ok, reconcile, require_project_member, require_project_owner, user_of, via_bearer
 from ..forms import read_body, text
@@ -53,7 +53,7 @@ def draft_out(draft: dict) -> dict:
 
 
 @router.get("/{project_id}/requirements")
-def requirements_page(project_id: int, request: Request, state: str = "", kind: str = "", db: sqlite3.Connection = Db):
+def requirements_page(project_id: int, request: Request, state: str = "", kind: str = "", db: Connection = Db):
     from ...services.drafts import list_drafts, open_draft_requirement_ids
     from ...services.projects import project_runner_on
     from ...services.reqcatalog import requirement_catalogue, requirement_kinds, requirement_priorities
@@ -123,14 +123,14 @@ def requirements_page(project_id: int, request: Request, state: str = "", kind: 
     })
 
 
-def _log(db: sqlite3.Connection, request: Request, project_id: int, kind: str, detail: dict) -> None:
+def _log(db: Connection, request: Request, project_id: int, kind: str, detail: dict) -> None:
     from ...services.events import log_event
 
     log_event(db, project_id, "", user_of(request), kind, {**detail, "via": "agent" if via_bearer(request) else "web"})
 
 
 @router.post("/{project_id}/requirements")
-async def requirement_add(project_id: int, request: Request, db: sqlite3.Connection = Db):
+async def requirement_add(project_id: int, request: Request, db: Connection = Db):
     """kind, priority, area, id (empty = next free), text, source."""
     from ...services.reqcatalog import add_requirement
 
@@ -145,7 +145,7 @@ async def requirement_add(project_id: int, request: Request, db: sqlite3.Connect
 
 
 @router.put("/{project_id}/requirements/{rid}")
-async def requirement_update(project_id: int, rid: str, request: Request, db: sqlite3.Connection = Db):
+async def requirement_update(project_id: int, rid: str, request: Request, db: Connection = Db):
     from ...services.reqcatalog import update_requirement
 
     project, role = require_project_member(db, request, project_id)
@@ -160,7 +160,7 @@ async def requirement_update(project_id: int, rid: str, request: Request, db: sq
 
 
 @router.delete("/{project_id}/requirements/{rid}")
-async def requirement_delete(project_id: int, rid: str, request: Request, db: sqlite3.Connection = Db):
+async def requirement_delete(project_id: int, rid: str, request: Request, db: Connection = Db):
     from ...services.reqcatalog import delete_requirement
 
     project, role = require_project_member(db, request, project_id)
@@ -176,7 +176,7 @@ async def requirement_delete(project_id: int, rid: str, request: Request, db: sq
 # --- drafts ------------------------------------------------------------------------------------------
 
 @router.post("/{project_id}/drafts")
-async def draft_queue(project_id: int, request: Request, db: sqlite3.Connection = Db):
+async def draft_queue(project_id: int, request: Request, db: Connection = Db):
     """ids: the ticked requirement ids; note: optional."""
     from ...services.drafts import queue_draft
 
@@ -190,7 +190,7 @@ async def draft_queue(project_id: int, request: Request, db: sqlite3.Connection 
 
 
 @router.post("/{project_id}/drafts/{draft_id}/accept")
-def draft_accept(project_id: int, draft_id: int, request: Request, db: sqlite3.Connection = Db):
+def draft_accept(project_id: int, draft_id: int, request: Request, db: Connection = Db):
     from ...services.drafts import accept_draft
 
     require_project_owner(db, request, project_id)
@@ -202,7 +202,7 @@ def draft_accept(project_id: int, draft_id: int, request: Request, db: sqlite3.C
 
 
 @router.post("/{project_id}/drafts/{draft_id}/discard")
-def draft_discard(project_id: int, draft_id: int, request: Request, db: sqlite3.Connection = Db):
+def draft_discard(project_id: int, draft_id: int, request: Request, db: Connection = Db):
     from ...services.drafts import discard_draft
 
     require_project_owner(db, request, project_id)
@@ -211,7 +211,7 @@ def draft_discard(project_id: int, draft_id: int, request: Request, db: sqlite3.
 
 
 @router.post("/{project_id}/drafts/{draft_id}/retry")
-def draft_retry(project_id: int, draft_id: int, request: Request, db: sqlite3.Connection = Db):
+def draft_retry(project_id: int, draft_id: int, request: Request, db: Connection = Db):
     from ...services.drafts import retry_draft
 
     require_project_owner(db, request, project_id)

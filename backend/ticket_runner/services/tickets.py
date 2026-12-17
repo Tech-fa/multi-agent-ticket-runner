@@ -12,12 +12,11 @@ import os
 import re
 import secrets
 import shutil
-import sqlite3
 from typing import Any
 
 from .. import php
 from ..config import env_value, now_iso
-from ..db import fetch_all, fetch_one, fetch_value, sql_int_in, transaction
+from ..db import Connection, fetch_all, fetch_one, fetch_value, lock_project, sql_int_in, transaction
 from ..php import get, has_key, is_array, is_empty, to_int, to_str, trim, values
 from .evidence import evidence_problems, text_length
 from .projects import project_parallel
@@ -62,21 +61,21 @@ def ticket_fields(summary: str, description: str) -> tuple[str, str]:
     return summary, description
 
 
-def load_ticket(db: sqlite3.Connection, key: str) -> dict:
+def load_ticket(db: Connection, key: str) -> dict:
     row = fetch_one(db, "SELECT * FROM tickets WHERE ticket_key = :key", {"key": key})
     if not row:
         raise ValueError("That ticket does not exist.")
     return row
 
 
-def require_editable(db: sqlite3.Connection, key: str) -> dict:
+def require_editable(db: Connection, key: str) -> dict:
     row = load_ticket(db, key)
     if row["status"] == "in_progress":
         raise ValueError("A ticket that is in progress cannot be edited.")
     return row
 
 
-def list_tickets(db: sqlite3.Connection, project_id: int | None = None) -> list[dict]:
+def list_tickets(db: Connection, project_id: int | None = None) -> list[dict]:
     if project_id is None:
         return fetch_all(db, "SELECT * FROM tickets ORDER BY created_at ASC, id ASC")
     return fetch_all(db, "SELECT * FROM tickets WHERE project_id = :project ORDER BY created_at ASC, id ASC", {"project": project_id})
@@ -85,7 +84,7 @@ def list_tickets(db: sqlite3.Connection, project_id: int | None = None) -> list[
 CLAIM_COLUMNS = ("claim_user_id", "claim_machine", "claim_agent", "claim_run_id", "lease_expires_at")
 
 
-def claim_next_ticket(db: sqlite3.Connection, project_ids: list[int] | None = None, user_id: int | None = None,
+def claim_next_ticket(db: Connection, project_ids: list[int] | None = None, user_id: int | None = None,
                       claim: dict[str, Any] | None = None) -> dict | None:
     """Claim the next ready to-do ticket.
 
@@ -98,8 +97,14 @@ def claim_next_ticket(db: sqlite3.Connection, project_ids: list[int] | None = No
     """
     if project_ids is not None and len(project_ids) == 0:
         return None
-    # BEGIN IMMEDIATE takes the write lock before the empty check.
+    # The projects' handout locks are taken before anything is read (lock_project).
     with transaction(db):
+        # Two agents never get the same ticket, and a project's parallel limit holds: the projects' handout
+        # locks first, then everything is read (READ COMMITTED reads what the last holder committed).
+        if project_ids is None:
+            lock_project(db, *[r["project_id"] for r in fetch_all(db, "SELECT DISTINCT project_id FROM tickets WHERE status = 'todo'")])
+        else:
+            lock_project(db, *project_ids)
         used: dict[int, int] = {}
         for busy in fetch_all(db, "SELECT project_id FROM tickets WHERE status = 'in_progress'"):
             pid = to_int(get(busy, "project_id", 0))
@@ -214,7 +219,7 @@ def parse_report_args(argv: list[str]) -> dict:
     }
 
 
-def report_ticket(db: sqlite3.Connection, key: str, status: str, pr_urls: list, note: str, evidence: str = "",
+def report_ticket(db: Connection, key: str, status: str, pr_urls: list, note: str, evidence: str = "",
                   merged: bool = False) -> None:
     if status != "done" and status != "need_help":
         raise ValueError("Status must be done or need_help.")
@@ -256,7 +261,7 @@ def report_ticket(db: sqlite3.Connection, key: str, status: str, pr_urls: list, 
         raise ValueError("Only an in-progress ticket can be reported.")
 
 
-def stop_running_ticket(db: sqlite3.Connection, key: str, reason: str = "Stopped from the board.") -> None:
+def stop_running_ticket(db: Connection, key: str, reason: str = "Stopped from the board.") -> None:
     # runner.py and watchdog.py are ported separately.
     from .runner import ticket_agent_file
     from .watchdog import pid_matches, stop_process
@@ -294,7 +299,7 @@ def stop_running_ticket(db: sqlite3.Connection, key: str, reason: str = "Stopped
         raise ValueError("Only a ticket that is running can be stopped.")
 
 
-def requeue_ticket(db: sqlite3.Connection, key: str, answer: str) -> None:
+def requeue_ticket(db: Connection, key: str, answer: str) -> None:
     row = fetch_one(db, "SELECT help_note FROM tickets WHERE ticket_key = :key AND status = 'need_help'", {"key": key})
     if not row:
         raise ValueError("Only a need_help ticket can go back to todo.")
@@ -311,7 +316,7 @@ def requeue_ticket(db: sqlite3.Connection, key: str, answer: str) -> None:
         raise ValueError("Only a need_help ticket can go back to todo.")
 
 
-def return_quiet_ticket(db: sqlite3.Connection, key: str, note: str) -> None:
+def return_quiet_ticket(db: Connection, key: str, note: str) -> None:
     """Put an in-progress ticket back in to-do after the checker stopped a silent agent.
     Counts the return and keeps its place in the queue."""
     cur = db.execute(
@@ -338,13 +343,14 @@ def ticket_prefix_ok(prefix: str) -> bool:
     return re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,9}", prefix) is not None
 
 
-def _next_key(db: sqlite3.Connection, prefix: str) -> str:
-    db.execute("INSERT INTO ticket_seq (id, n) VALUES (1, 0) ON CONFLICT(id) DO NOTHING")
-    db.execute("UPDATE ticket_seq SET n = n + 1 WHERE id = 1")
-    return prefix + "-" + str(to_int(fetch_value(db, "SELECT n FROM ticket_seq WHERE id = 1")))
+def _next_key(db: Connection, prefix: str) -> str:
+    # One statement: the upsert takes the row lock, so two transactions never get the same number.
+    n = fetch_value(db, """INSERT INTO ticket_seq (id, n) VALUES (1, 1)
+                           ON CONFLICT (id) DO UPDATE SET n = ticket_seq.n + 1 RETURNING n""")
+    return prefix + "-" + str(to_int(n))
 
 
-def create_todo_ticket(db: sqlite3.Connection, summary: str, description: str, prefix: str = "T", project_id: int = 0) -> dict:
+def create_todo_ticket(db: Connection, summary: str, description: str, prefix: str = "T", project_id: int = 0) -> dict:
     """Store a to-do ticket and return the row fields. The key is assigned here. No remote call."""
     summary, description = ticket_fields(summary, description)
     if not ticket_prefix_ok(prefix):
@@ -364,7 +370,7 @@ def create_todo_ticket(db: sqlite3.Connection, summary: str, description: str, p
     return {"ticket_key": key, "summary": summary, "description": description, "status": "todo"}
 
 
-def update_ticket(db: sqlite3.Connection, key: str, summary: str, description: str) -> None:
+def update_ticket(db: Connection, key: str, summary: str, description: str) -> None:
     require_editable(db, key)
     summary, description = ticket_fields(summary, description)
     cur = db.execute(
@@ -444,7 +450,7 @@ def order_column(cards: list[dict], status: str) -> list[dict]:
     return sorted(cards, key=functools.cmp_to_key(compare))
 
 
-def move_ticket(db: sqlite3.Connection, key: str, direction: str, position: int | None = None) -> None:
+def move_ticket(db: Connection, key: str, direction: str, position: int | None = None) -> None:
     """Move a ticket within its column. In To do this is the order the runner claims, after review feedback."""
     row = load_ticket(db, key)
     if row["status"] == "in_progress":
@@ -479,11 +485,12 @@ def move_ticket(db: sqlite3.Connection, key: str, direction: str, position: int 
     moved = ordered.pop(index)
     ordered.insert(to, moved)
     with transaction(db):
+        lock_project(db, to_int(get(moved, "project_id", 0)))
         for n, ticket in enumerate(ordered):
             db.execute("UPDATE tickets SET queue_order = :n WHERE ticket_key = :key", {"n": n, "key": ticket["ticket_key"]})
 
 
-def delete_ticket(db: sqlite3.Connection, key: str, directory: str) -> list[str]:
+def delete_ticket(db: Connection, key: str, directory: str) -> list[str]:
     """Delete a ticket that is not in progress, its files, and any dependency on it.
     Returns the tickets that no longer depend on it."""
     row = load_ticket(db, key)
@@ -505,11 +512,11 @@ def delete_ticket(db: sqlite3.Connection, key: str, directory: str) -> list[str]
     return affected
 
 
-def tickets_by_key(db: sqlite3.Connection, project_id: int | None = None) -> dict[str, dict]:
+def tickets_by_key(db: Connection, project_id: int | None = None) -> dict[str, dict]:
     return {to_str(row["ticket_key"]): row for row in list_tickets(db, project_id)}
 
 
-def detach_ticket(db: sqlite3.Connection, key: str, project_id: int | None = None) -> list[str]:
+def detach_ticket(db: Connection, key: str, project_id: int | None = None) -> list[str]:
     affected = []
     now = now_iso()
     for id, row in tickets_by_key(db, project_id).items():
@@ -548,7 +555,7 @@ def detach_ticket(db: sqlite3.Connection, key: str, project_id: int | None = Non
     return affected
 
 
-def store_spec(db: sqlite3.Connection, key: str, spec: dict) -> None:
+def store_spec(db: Connection, key: str, spec: dict) -> None:
     db.execute("UPDATE tickets SET spec = :spec WHERE ticket_key = :key",
                {"spec": php.json_encode(spec, unescaped_slashes=True, unescaped_unicode=True), "key": key})
 
@@ -689,14 +696,14 @@ def ticket_form_has_details(input: dict) -> bool:
     return False
 
 
-def save_ticket_edit(db: sqlite3.Connection, key: str, input: dict) -> None:
+def save_ticket_edit(db: Connection, key: str, input: dict) -> None:
     row = require_editable(db, key)
     parsed = parse_ticket_form(db, row, input)
     with transaction(db):
         apply_ticket_edit(db, key, row, parsed)
 
 
-def create_ticket_from_form(db: sqlite3.Connection, input: dict, prefix: str, project_id: int) -> str:
+def create_ticket_from_form(db: Connection, input: dict, prefix: str, project_id: int) -> str:
     """Create a ticket from the full form: title, details, requirements, acceptance criteria and the rest.
     Everything is checked first, and the ticket appears on the board only once all of it is saved."""
     if not ticket_prefix_ok(prefix):
@@ -712,7 +719,7 @@ def new_ticket_row(project_id: int) -> dict:
     return {"ticket_key": "", "project_id": project_id, "epic": "", "priority": "", "depends_on": "", "summary": ""}
 
 
-def insert_parsed_ticket(db: sqlite3.Connection, parsed: dict, prefix: str, project_id: int) -> str:
+def insert_parsed_ticket(db: Connection, parsed: dict, prefix: str, project_id: int) -> str:
     """Number and insert a to-do ticket, then write the parsed form onto it. The caller holds the transaction."""
     if not ticket_prefix_ok(prefix):
         raise ValueError("Ticket prefix must start with a letter and use only letters and digits.")
@@ -727,7 +734,7 @@ def insert_parsed_ticket(db: sqlite3.Connection, parsed: dict, prefix: str, proj
     return key
 
 
-def apply_ticket_edit(db: sqlite3.Connection, key: str, row: dict, parsed: dict) -> None:
+def apply_ticket_edit(db: Connection, key: str, row: dict, parsed: dict) -> None:
     """Write a parsed form onto a ticket. The caller holds the transaction."""
     old_deps = ticket_dependencies(row)
     old_summary = to_str(row["summary"])
@@ -762,7 +769,7 @@ def apply_ticket_edit(db: sqlite3.Connection, key: str, row: dict, parsed: dict)
         refresh_link_titles(db, key, parsed["summary"])
 
 
-def parse_ticket_form(db: sqlite3.Connection, row: dict, input: dict) -> dict:
+def parse_ticket_form(db: Connection, row: dict, input: dict) -> dict:
     summary, description = ticket_fields(to_str(get(input, "summary", "")), to_str(get(input, "description", "")))
     project_id = to_int(get(row, "project_id", 0))
     epic = clean_epic(db, to_str(get(input, "epic", "")), to_str(get(row, "epic", "")), project_id)
@@ -819,7 +826,7 @@ def _split_ids(text: str) -> list[str]:
     return re.split(r"[\s,]+", text, flags=re.A)
 
 
-def clean_requirement_ids(db: sqlite3.Connection, text: str, current: list[str], project_id: int) -> list[str]:
+def clean_requirement_ids(db: Connection, text: str, current: list[str], project_id: int) -> list[str]:
     """Requirement ids, one per line or separated by commas. When the project has a requirement catalogue,
     a new id must be in it; ids already on the ticket stay."""
     ids: list[str] = []
@@ -840,7 +847,7 @@ def clean_requirement_ids(db: sqlite3.Connection, text: str, current: list[str],
     return ids
 
 
-def clean_epic(db: sqlite3.Connection, epic: str, current: str, project_id: int = 0) -> str:
+def clean_epic(db: Connection, epic: str, current: str, project_id: int = 0) -> str:
     epic = trim(epic)
     if epic == "":
         return ""
@@ -879,7 +886,7 @@ def clean_estimate(estimate: str) -> float | None:
     return float(estimate)
 
 
-def clean_bug_of(db: sqlite3.Connection, value: str, self_key: str, project_id: int) -> str:
+def clean_bug_of(db: Connection, value: str, self_key: str, project_id: int) -> str:
     """Blank, or the key of another ticket in the same project that this ticket is a bug in."""
     value = trim(value)
     if value == "":
@@ -911,7 +918,7 @@ def ticket_max_minutes(ticket: dict) -> int:
     return default if default > 0 else 45
 
 
-def clean_dependencies(db: sqlite3.Connection, key: str, submitted: Any, previous: list[str], project_id: int = 0) -> list[str]:
+def clean_dependencies(db: Connection, key: str, submitted: Any, previous: list[str], project_id: int = 0) -> list[str]:
     if not is_array(submitted):
         submitted = []
     clean: list[str] = []
@@ -1160,7 +1167,7 @@ def provides_text(row: dict) -> str:
     return trim(to_str(get(context, "provides", "")))
 
 
-def patch_needed_by(db: sqlite3.Connection, key: str, old_deps: list[str], new_deps: list[str], summary: str) -> None:
+def patch_needed_by(db: Connection, key: str, old_deps: list[str], new_deps: list[str], summary: str) -> None:
     removed = [d for d in old_deps if d not in new_deps]
     added = [d for d in new_deps if d not in old_deps]
     for dep in removed:
@@ -1169,7 +1176,7 @@ def patch_needed_by(db: sqlite3.Connection, key: str, old_deps: list[str], new_d
         change_needed_by(db, to_str(dep), key, summary)
 
 
-def change_needed_by(db: sqlite3.Connection, dep: str, key: str, summary: str | None) -> None:
+def change_needed_by(db: Connection, dep: str, key: str, summary: str | None) -> None:
     row = load_ticket(db, dep)
     spec = ticket_spec(row)
     if spec is None:
@@ -1189,7 +1196,7 @@ def change_needed_by(db: sqlite3.Connection, dep: str, key: str, summary: str | 
     store_spec(db, dep, spec)
 
 
-def refresh_link_titles(db: sqlite3.Connection, key: str, summary: str) -> None:
+def refresh_link_titles(db: Connection, key: str, summary: str) -> None:
     for id, row in tickets_by_key(db).items():
         if id == key:
             continue
@@ -1264,22 +1271,22 @@ def attachment_is_image(mime: str) -> bool:
     return mime in ("image/jpeg", "image/png", "image/gif", "image/webp")
 
 
-def attachments_by_ticket(db: sqlite3.Connection) -> dict[str, list[dict]]:
+def attachments_by_ticket(db: Connection) -> dict[str, list[dict]]:
     grouped: dict[str, list[dict]] = {}
     for row in fetch_all(db, "SELECT * FROM attachments ORDER BY id ASC"):
         grouped.setdefault(row["ticket_key"], []).append(row)
     return grouped
 
 
-def list_ticket_attachments(db: sqlite3.Connection, key: str) -> list[dict]:
+def list_ticket_attachments(db: Connection, key: str) -> list[dict]:
     return fetch_all(db, "SELECT * FROM attachments WHERE ticket_key = :key ORDER BY id ASC", {"key": key})
 
 
-def attachment_count(db: sqlite3.Connection, key: str) -> int:
+def attachment_count(db: Connection, key: str) -> int:
     return to_int(fetch_value(db, "SELECT COUNT(*) FROM attachments WHERE ticket_key = :key", {"key": key}))
 
 
-def store_attachment(db: sqlite3.Connection, key: str, original: str, source: str, directory: str, from_upload: bool = False,
+def store_attachment(db: Connection, key: str, original: str, source: str, directory: str, from_upload: bool = False,
                      max_bytes: int = 8388608, max_count: int = 10) -> dict:
     """Copy a file into $directory and record it. from_upload moves the file (a temporary upload) instead of copying it."""
     require_editable(db, key)
@@ -1313,7 +1320,7 @@ def store_attachment(db: sqlite3.Connection, key: str, original: str, source: st
     try:
         cur = db.execute(
             """INSERT INTO attachments (ticket_key, filename, stored_name, mime, size, created_at)
-             VALUES (:key, :filename, :stored, :mime, :size, :created)""",
+             VALUES (:key, :filename, :stored, :mime, :size, :created) RETURNING id""",
             {"key": key, "filename": filename, "stored": stored, "mime": mime, "size": size, "created": now_iso()},
         )
     except Exception:
@@ -1322,10 +1329,10 @@ def store_attachment(db: sqlite3.Connection, key: str, original: str, source: st
         except OSError:
             pass
         raise
-    return {"id": int(cur.lastrowid or 0), "filename": filename, "stored_name": stored, "mime": mime, "size": size}
+    return {"id": int(cur.fetchone()["id"]), "filename": filename, "stored_name": stored, "mime": mime, "size": size}
 
 
-def delete_attachment(db: sqlite3.Connection, id: int, directory: str) -> None:
+def delete_attachment(db: Connection, id: int, directory: str) -> None:
     row = fetch_one(db, "SELECT * FROM attachments WHERE id = :id", {"id": id})
     if not row:
         raise ValueError("That file does not exist.")
@@ -1338,7 +1345,7 @@ def delete_attachment(db: sqlite3.Connection, id: int, directory: str) -> None:
     db.execute("DELETE FROM attachments WHERE id = :id", {"id": id})
 
 
-def find_attachment(db: sqlite3.Connection, id: int, directory: str) -> dict | None:
+def find_attachment(db: Connection, id: int, directory: str) -> dict | None:
     row = fetch_one(db, "SELECT * FROM attachments WHERE id = :id", {"id": id})
     if not row or re.fullmatch(r"[a-f0-9]{32}", to_str(row["stored_name"])) is None:
         return None
@@ -1353,7 +1360,7 @@ def find_attachment(db: sqlite3.Connection, id: int, directory: str) -> dict | N
     return row
 
 
-def save_uploaded_files(db: sqlite3.Connection, key: str, files: dict, directory: str) -> None:
+def save_uploaded_files(db: Connection, key: str, files: dict, directory: str) -> None:
     """files: the multipart entry for a multiple file input, shaped like PHP's $_FILES entry
     ({name: [...], tmp_name: [...], error: [...]})."""
     if not php.isset(files, "name"):

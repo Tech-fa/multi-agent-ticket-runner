@@ -1,5 +1,5 @@
 """The jobs service (services/jobs.py): next job, leases, reports checked through the App, the CI gate.
-GitHub is a FakeGitHub; the database is a temp file so threads can share it."""
+GitHub is a FakeGitHub; threads open their own connections to the test's database."""
 
 from __future__ import annotations
 
@@ -19,9 +19,9 @@ PR = f"https://github.com/{REPO}/pull/5"
 
 
 @pytest.fixture
-def dbpath(tmp_path, monkeypatch):
-    path = str(tmp_path / "jobs.sqlite")
-    monkeypatch.setenv("SQLITE_PATH", path)
+def dbpath(pg_database, monkeypatch):
+    """The test's database URL (DATABASE_URL): threads open their own connections to it."""
+    path = pg_database
     monkeypatch.delenv("AGENT_QUIET_RETRIES", raising=False)
     monkeypatch.delenv("JOB_LEASE_SECONDS", raising=False)
     monkeypatch.delenv("CI_NONE_MINUTES", raising=False)
@@ -856,7 +856,7 @@ def test_legacy_projects_are_not_jobs_and_repo_tickets_are_not_watched(db, monke
     from ticket_runner.services.runner import run_once, watch_once
 
     legacy = db.execute("""INSERT INTO projects (name, directory, base_branch, key_prefix, created_at, updated_at, runner_on)
-                           VALUES ('Old', '', 'main', 'O', '2026-01-01', '2026-01-01', 1)""").lastrowid
+                           VALUES ('Old', '', 'main', 'O', '2026-01-01', '2026-01-01', 1) RETURNING id""").fetchone()["id"]
     owner = user(db, "olga", 3)
     member(db, legacy, owner, "owner")
     ticket(db, legacy, "O-1")

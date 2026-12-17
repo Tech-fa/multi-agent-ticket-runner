@@ -10,16 +10,15 @@ from __future__ import annotations
 import glob
 import os
 import re
-import sqlite3
 from typing import Any
 
 from ..config import app_root, data_dir, cli_command, now_iso
-from ..db import fetch_all, fetch_one, fetch_value, sql_int_in
+from ..db import Connection, fetch_all, fetch_one, fetch_value, sql_int_in
 from ..php import get, to_int, to_str, trim
 from .evidence import text_length
 
 
-def adopt_existing_board(db: sqlite3.Connection) -> None:
+def adopt_existing_board(db: Connection) -> None:
     """The first time the app opens a board that already has tickets, that board becomes a project."""
     from .workitems import project_skill_path
 
@@ -40,11 +39,11 @@ def adopt_existing_board(db: sqlite3.Connection) -> None:
     db.execute("UPDATE work_item_meta SET project_id = :id WHERE project_id = 0", {"id": id})
 
 
-def list_projects(db: sqlite3.Connection) -> list[dict]:
-    return fetch_all(db, "SELECT * FROM projects ORDER BY name COLLATE NOCASE ASC, id ASC")
+def list_projects(db: Connection) -> list[dict]:
+    return fetch_all(db, "SELECT * FROM projects ORDER BY lower(name) ASC, id ASC")
 
 
-def project_by_id(db: sqlite3.Connection, id: int) -> dict | None:
+def project_by_id(db: Connection, id: int) -> dict | None:
     return fetch_one(db, "SELECT * FROM projects WHERE id = :id", {"id": id})
 
 
@@ -65,22 +64,22 @@ def project_runner_stopping(project: dict) -> bool:
 REPO_PROJECTS_SQL = "(SELECT id FROM projects WHERE github_repo <> '')"
 
 
-def legacy_project_ids(db: sqlite3.Connection, project_ids: list[int] | None = None) -> list[int]:
+def legacy_project_ids(db: Connection, project_ids: list[int] | None = None) -> list[int]:
     """The projects (of project_ids, or all) that the server still runs itself: no GitHub repository."""
     ids = [int(r["id"]) for r in fetch_all(db, "SELECT id FROM projects WHERE github_repo = '' ORDER BY id ASC")]
     return ids if project_ids is None else [i for i in ids if i in set(int(p) for p in project_ids)]
 
 
-def running_project_ids(db: sqlite3.Connection) -> list[int]:
+def running_project_ids(db: Connection) -> list[int]:
     return project_ids_in_states(db, [1])
 
 
-def active_project_ids(db: sqlite3.Connection) -> list[int]:
+def active_project_ids(db: Connection) -> list[int]:
     """Projects that are running or waiting for an in-progress ticket to finish."""
     return project_ids_in_states(db, [1, 2])
 
 
-def project_ids_in_states(db: sqlite3.Connection, states: list[int]) -> list[int]:
+def project_ids_in_states(db: Connection, states: list[int]) -> list[int]:
     if not states:
         return []
     holders, params = sql_int_in("state", states)
@@ -88,11 +87,11 @@ def project_ids_in_states(db: sqlite3.Connection, states: list[int]) -> list[int
     return [to_int(r["id"]) for r in rows]
 
 
-def set_project_runner(db: sqlite3.Connection, project_id: int, on: bool) -> None:
+def set_project_runner(db: Connection, project_id: int, on: bool) -> None:
     set_project_runner_state(db, project_id, 1 if on else 0)
 
 
-def set_project_runner_state(db: sqlite3.Connection, project_id: int, state: int) -> None:
+def set_project_runner_state(db: Connection, project_id: int, state: int) -> None:
     if type(state) is not int or state not in (0, 1, 2):
         raise ValueError("Unknown runner state.")
     if project_by_id(db, project_id) is None:
@@ -105,7 +104,7 @@ def project_auto_approve(project: dict) -> bool:
     return to_int(get(project, "auto_approve", 0)) == 1
 
 
-def set_project_auto_approve(db: sqlite3.Connection, project_id: int, on: bool) -> None:
+def set_project_auto_approve(db: Connection, project_id: int, on: bool) -> None:
     if project_by_id(db, project_id) is None:
         raise ValueError("That project does not exist.")
     db.execute("UPDATE projects SET auto_approve = :on, updated_at = :now WHERE id = :id",
@@ -119,7 +118,7 @@ def project_parallel_limit(project: dict) -> int:
     return 8 if n > 8 else n
 
 
-def project_parallel(db: sqlite3.Connection, project_id: int) -> int:
+def project_parallel(db: Connection, project_id: int) -> int:
     """How many of this project's tickets may be in progress at once. A ticket with no project stays at one."""
     if project_id < 1:
         return 1
@@ -127,7 +126,7 @@ def project_parallel(db: sqlite3.Connection, project_id: int) -> int:
     return 1 if project is None else project_parallel_limit(project)
 
 
-def set_project_parallel(db: sqlite3.Connection, project_id: int, raw: str) -> None:
+def set_project_parallel(db: Connection, project_id: int, raw: str) -> None:
     if project_by_id(db, project_id) is None:
         raise ValueError("That project does not exist.")
     raw = trim(raw)
@@ -137,13 +136,13 @@ def set_project_parallel(db: sqlite3.Connection, project_id: int, raw: str) -> N
                {"n": int(raw), "now": now_iso(), "id": project_id})
 
 
-def create_project(db: sqlite3.Connection, name: str, directory: str, base_branch: str, checkout_skill: str, prefix: str,
+def create_project(db: Connection, name: str, directory: str, base_branch: str, checkout_skill: str, prefix: str,
                    copy_static_knowledge: bool = False, cypress_directory: str = "") -> dict:
     fields = clean_project_fields(name, directory, base_branch, checkout_skill, prefix, cypress_directory)
     now = now_iso()
     cur = db.execute(
         """INSERT INTO projects (name, directory, base_branch, checkout_skill, key_prefix, cypress_directory, created_at, updated_at)
-         VALUES (:name, :directory, :base, :skill, :prefix, :cypress, :created, :updated)""",
+         VALUES (:name, :directory, :base, :skill, :prefix, :cypress, :created, :updated) RETURNING id""",
         {
             "name": fields["name"],
             "directory": fields["directory"],
@@ -155,7 +154,7 @@ def create_project(db: sqlite3.Connection, name: str, directory: str, base_branc
             "updated": now,
         },
     )
-    id = int(cur.lastrowid or 0)
+    id = int(cur.fetchone()["id"])
     seed_project_documents(db, id, copy_static_knowledge)
     project = project_by_id(db, id)
     if project is None:
@@ -164,7 +163,7 @@ def create_project(db: sqlite3.Connection, name: str, directory: str, base_branc
     return project
 
 
-def update_project(db: sqlite3.Connection, id: int, name: str, directory: str, base_branch: str, checkout_skill: str, prefix: str,
+def update_project(db: Connection, id: int, name: str, directory: str, base_branch: str, checkout_skill: str, prefix: str,
                    cypress_directory: str | None = None) -> None:
     """cypress_directory None keeps the stored value, so callers that do not know the field do not clear it."""
     existing = project_by_id(db, id)
@@ -189,7 +188,7 @@ def update_project(db: sqlite3.Connection, id: int, name: str, directory: str, b
     )
 
 
-def delete_project(db: sqlite3.Connection, id: int) -> None:
+def delete_project(db: Connection, id: int) -> None:
     if project_by_id(db, id) is None:
         raise ValueError("That project does not exist.")
     if to_int(fetch_value(db, "SELECT COUNT(*) FROM tickets WHERE project_id = :id AND status = 'in_progress'", {"id": id})) > 0:
@@ -273,7 +272,7 @@ def _read(path: str) -> str:
 DEFAULT_TICKET_SKILL = "Branch name is the ticket key. Open one pull request and report with the report command.\n"
 
 
-def seed_project_documents(db: sqlite3.Connection, project_id: int, copy_static_knowledge: bool) -> None:
+def seed_project_documents(db: Connection, project_id: int, copy_static_knowledge: bool) -> None:
     root = app_root()
     skill_file = root + "/docs/skill.md"
     skill = _read(skill_file) if os.path.isfile(skill_file) else DEFAULT_TICKET_SKILL
@@ -287,7 +286,7 @@ def seed_project_documents(db: sqlite3.Connection, project_id: int, copy_static_
     save_project_document(db, project_id, 0, "knowledge", "Big picture", "What this project is, how it is built, and the words it uses.\n")
 
 
-def list_project_documents(db: sqlite3.Connection, project_id: int, role: str = "") -> list[dict]:
+def list_project_documents(db: Connection, project_id: int, role: str = "") -> list[dict]:
     sql = "SELECT * FROM project_documents WHERE project_id = :project"
     params: dict[str, Any] = {"project": project_id}
     if role != "":
@@ -297,7 +296,7 @@ def list_project_documents(db: sqlite3.Connection, project_id: int, role: str = 
     return fetch_all(db, sql, params)
 
 
-def save_project_document(db: sqlite3.Connection, project_id: int, id: int, role: str, title: str, body: str) -> int:
+def save_project_document(db: Connection, project_id: int, id: int, role: str, title: str, body: str) -> int:
     if project_by_id(db, project_id) is None:
         raise ValueError("That project does not exist.")
     if role != "skill" and role != "knowledge":
@@ -324,15 +323,15 @@ def save_project_document(db: sqlite3.Connection, project_id: int, id: int, role
                                   {"project": project_id}))
         cur = db.execute(
             """INSERT INTO project_documents (project_id, role, title, body, sort_order, updated_at)
-             VALUES (:project, :role, :title, :body, :sort, :updated)""",
+             VALUES (:project, :role, :title, :body, :sort, :updated) RETURNING id""",
             {"project": project_id, "role": role, "title": title, "body": body, "sort": sort, "updated": now},
         )
-        id = int(cur.lastrowid or 0)
+        id = int(cur.fetchone()["id"])
     materialize_project_documents(db, project_id)
     return id
 
 
-def delete_project_document(db: sqlite3.Connection, project_id: int, id: int) -> None:
+def delete_project_document(db: Connection, project_id: int, id: int) -> None:
     cur = db.execute("DELETE FROM project_documents WHERE id = :id AND project_id = :project", {"id": id, "project": project_id})
     if cur.rowcount != 1:
         raise ValueError("That document does not exist.")
@@ -364,7 +363,7 @@ def _write(path: str, body: str, error: str) -> None:
         raise RuntimeError(error) from None
 
 
-def materialize_project_documents(db: sqlite3.Connection, project_id: int) -> list[dict[str, str]]:
+def materialize_project_documents(db: Connection, project_id: int) -> list[dict[str, str]]:
     """Write the project's skills and knowledge where the agent can read them. Returns [{role, title, path}]."""
     written = []
     keep: dict[str, dict[str, bool]] = {"skills": {}, "knowledge": {}}
@@ -387,7 +386,7 @@ def materialize_project_documents(db: sqlite3.Connection, project_id: int) -> li
     return written
 
 
-def project_style(db: sqlite3.Connection, project_id: int) -> str:
+def project_style(db: Connection, project_id: int) -> str:
     """The project's style page, or '' when it has none. It is optional."""
     body = fetch_value(db, "SELECT body FROM project_styles WHERE project_id = :project", {"project": project_id})
     return body if isinstance(body, str) else ""
@@ -397,7 +396,7 @@ def project_style_path(project_id: int) -> str:
     return project_storage_dir(project_id) + "/style/style.html"
 
 
-def save_project_style(db: sqlite3.Connection, project_id: int, body: str) -> None:
+def save_project_style(db: Connection, project_id: int, body: str) -> None:
     """Save the style page. An empty body removes it."""
     if project_by_id(db, project_id) is None:
         raise ValueError("That project does not exist.")
@@ -415,7 +414,7 @@ def save_project_style(db: sqlite3.Connection, project_id: int, body: str) -> No
     materialize_project_style(db, project_id)
 
 
-def materialize_project_style(db: sqlite3.Connection, project_id: int) -> str:
+def materialize_project_style(db: Connection, project_id: int) -> str:
     """Write the style page where the agent can read it. Returns its path, or '' when the project has none."""
     path = project_style_path(project_id)
     body = project_style(db, project_id)
@@ -427,7 +426,7 @@ def materialize_project_style(db: sqlite3.Connection, project_id: int) -> str:
     return path
 
 
-def agent_config_for_project(db: sqlite3.Connection, project: dict) -> dict:
+def agent_config_for_project(db: Connection, project: dict) -> dict:
     """Agent settings for one project. Skills and knowledge are files, not the app's fixed docs."""
     root = app_root()
     documents = materialize_project_documents(db, to_int(project["id"]))

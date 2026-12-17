@@ -378,7 +378,6 @@ def test_backfill_repos_from_local_origin(tmp_path, monkeypatch):
         path.mkdir()
         subprocess.run(["git", "init", "-q", str(path)], check=True)
         subprocess.run(["git", "-C", str(path), "remote", "add", "origin", url], check=True)
-    monkeypatch.setenv("SQLITE_PATH", str(tmp_path / "db.sqlite"))
     monkeypatch.setenv("PROJECT_STORAGE", str(tmp_path / "storage"))
     db = open_database()
     a = int(create_project(db, "GH", str(gh_repo), "main", "", "A")["id"])

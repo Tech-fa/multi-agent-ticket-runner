@@ -10,13 +10,12 @@ from __future__ import annotations
 import json
 import os
 import re
-import sqlite3
 import time
 from functools import cmp_to_key
 from typing import Any, Callable
 
 from ..config import now_iso
-from ..db import fetch_all, sql_int_in
+from ..db import Connection, fetch_all, sql_int_in
 from ..php import json_encode, to_int, to_str, trim, upper, lower
 from .forge import forge_merge_pr, forge_redact, forge_review_snapshot
 from .github import gh_normalize_state, gh_parse_pr_url, gh_run
@@ -280,7 +279,7 @@ def review_decode_json(stdout: str) -> Any:
         return None
 
 
-def apply_review(db: sqlite3.Connection, ticket: dict, outcome: dict) -> bool:
+def apply_review(db: Connection, ticket: dict, outcome: dict) -> bool:
     """Apply one verdict. Returns True when the row changed."""
     action = to_str(outcome.get("action") if outcome.get("action") is not None else "stay")
     if action == "wait":
@@ -370,7 +369,7 @@ def apply_review(db: sqlite3.Connection, ticket: dict, outcome: dict) -> bool:
     return False
 
 
-def review_checkout_dirs(db: sqlite3.Connection, ticket: dict) -> list[str]:
+def review_checkout_dirs(db: Connection, ticket: dict) -> list[str]:
     """Checkouts that can read or merge this ticket's pull requests."""
     dirs: list[str] = []
     project_id = to_int(ticket.get("project_id") if ticket.get("project_id") is not None else 0)
@@ -388,7 +387,7 @@ def review_checkout_dirs(db: sqlite3.Connection, ticket: dict) -> list[str]:
 
 
 def review_once(
-    db: sqlite3.Connection,
+    db: Connection,
     lookup: Callable[..., Any] | None = None,
     project_ids: list[int] | None = None,
     merge: Callable[..., Any] | None = None,

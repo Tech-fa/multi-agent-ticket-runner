@@ -42,7 +42,6 @@ from ticket_runner.worker import run_worker
 @pytest.fixture
 def paths(tmp_path, monkeypatch, app_root_in_tmp):
     values = {
-        "SQLITE_PATH": str(tmp_path / "db.sqlite"),
         "RUNNER_PID_PATH": str(tmp_path / "run" / "runner.pid"),
         "RUNNER_BEAT_PATH": str(tmp_path / "run" / "runner.beat"),
         "TICKET_TMP_ROOT": str(tmp_path / "t"),

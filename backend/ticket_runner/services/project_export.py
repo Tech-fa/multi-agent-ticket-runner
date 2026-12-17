@@ -8,11 +8,11 @@ from __future__ import annotations
 import io
 import os
 import re
-import sqlite3
 import zipfile
 
 import yaml
 
+from ..db import Connection
 from ..config import app_root
 from .project_config import CONFIG_FILE, parse_config
 
@@ -57,7 +57,7 @@ def _checkout_skill_body(project: dict) -> str:
         return ""
 
 
-def export_files(db: sqlite3.Connection, project: dict) -> list[dict[str, str]]:
+def export_files(db: Connection, project: dict) -> list[dict[str, str]]:
     """[{path, content}] to add to the repository."""
     from .projects import DEFAULT_TICKET_SKILL, list_project_documents, project_style
     from .prverify import (

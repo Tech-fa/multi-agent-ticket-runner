@@ -10,12 +10,11 @@ import hashlib
 import hmac
 import json
 import re
-import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ..config import now_iso
-from ..db import fetch_all, fetch_one, transaction
+from ..db import Connection, fetch_all, fetch_one, lock, lock_project, transaction
 from .github_app import GitHubApp, GitHubAppError, app_client, clean_github_repo, install_url, split_repo
 
 DELIVERY_KEEP_DAYS = 7
@@ -43,7 +42,7 @@ def _ago(iso: str) -> float | None:
 
 # --- projects and their repository ----------------------------------------------------------------------
 
-def projects_for_repo(db: sqlite3.Connection, repo: str) -> list[dict]:
+def projects_for_repo(db: Connection, repo: str) -> list[dict]:
     return fetch_all(db, "SELECT * FROM projects WHERE github_repo <> '' AND lower(github_repo) = lower(:r) ORDER BY id",
                      {"r": repo})
 
@@ -74,13 +73,14 @@ class RepoNotInstalled(ValueError):
         super().__init__(text)
 
 
-def set_project_repo(db: sqlite3.Connection, project_id: int, github_repo: str, installation_id: int | None) -> None:
+def set_project_repo(db: Connection, project_id: int, github_repo: str, installation_id: int | None) -> None:
     """Link (or unlink, with '') a project to a repository. A new repository forgets the old config and skills."""
     row = fetch_one(db, "SELECT github_repo FROM projects WHERE id = :id", {"id": project_id})
     if row is None:
         raise ValueError("That project does not exist.")
     changed = str(row["github_repo"] or "").lower() != github_repo.lower()
     with transaction(db):
+        lock_project(db, project_id)
         db.execute("UPDATE projects SET github_repo = :r, installation_id = :i, updated_at = :now WHERE id = :id",
                    {"r": github_repo, "i": installation_id, "now": now_iso(), "id": project_id})
         if changed:
@@ -89,7 +89,7 @@ def set_project_repo(db: sqlite3.Connection, project_id: int, github_repo: str, 
             db.execute("DELETE FROM project_skill_cache WHERE project_id = :id", {"id": project_id})
 
 
-def set_review_threshold(db: sqlite3.Connection, project_id: int, raw: str) -> None:
+def set_review_threshold(db: Connection, project_id: int, raw: str) -> None:
     raw = raw.strip()
     if re.fullmatch(r"[0-9]{1,3}", raw) is None or not 1 <= int(raw) <= REVIEW_THRESHOLD_MAX:
         raise ValueError(f"The review threshold must be a whole number from 1 to {REVIEW_THRESHOLD_MAX}.")
@@ -97,7 +97,7 @@ def set_review_threshold(db: sqlite3.Connection, project_id: int, raw: str) -> N
                {"n": int(raw), "now": now_iso(), "id": project_id})
 
 
-def backfill_repos(db: sqlite3.Connection) -> list[str]:
+def backfill_repos(db: Connection) -> list[str]:
     """Fill github_repo from each project's local checkout origin (existing projects). Local git config only:
     no network. Returns one line per project looked at."""
     from .forge import forge_kind, forge_remote, forge_repo
@@ -138,16 +138,16 @@ def verify_signature(secret: str, body: bytes, header: str) -> bool:
     return hmac.compare_digest(expected.encode("ascii"), header.strip().encode("ascii", "replace"))
 
 
-def record_delivery(db: sqlite3.Connection, delivery_id: str, event: str) -> bool:
+def record_delivery(db: Connection, delivery_id: str, event: str) -> bool:
     """True the first time a delivery is seen. Deliveries older than DELIVERY_KEEP_DAYS are forgotten."""
     cutoff = (datetime.now(timezone.utc) - timedelta(days=DELIVERY_KEEP_DAYS)).replace(microsecond=0).isoformat()
     db.execute("DELETE FROM github_deliveries WHERE received_at < :cutoff", {"cutoff": cutoff})
-    cur = db.execute("INSERT OR IGNORE INTO github_deliveries (delivery_id, event, received_at) VALUES (:d, :e, :now)",
+    cur = db.execute("INSERT INTO github_deliveries (delivery_id, event, received_at) VALUES (:d, :e, :now) ON CONFLICT DO NOTHING",
                      {"d": delivery_id, "e": event, "now": now_iso()})
     return cur.rowcount == 1
 
 
-def forget_delivery(db: sqlite3.Connection, delivery_id: str) -> None:
+def forget_delivery(db: Connection, delivery_id: str) -> None:
     db.execute("DELETE FROM github_deliveries WHERE delivery_id = :d", {"d": delivery_id})
 
 
@@ -156,7 +156,7 @@ def _repo_name(payload: dict) -> str:
     return str(repo.get("full_name") or "") if isinstance(repo, dict) else ""
 
 
-def handle_event(db: sqlite3.Connection, event: str, payload: dict, client: GitHubApp | None) -> str:
+def handle_event(db: Connection, event: str, payload: dict, client: GitHubApp | None) -> str:
     """Apply one webhook event. Returns a short line saying what was done (or 'ignored')."""
     if not isinstance(payload, dict):
         return "ignored"
@@ -180,7 +180,7 @@ def _installation_id(payload: dict) -> int:
     return int(inst.get("id") or 0) if isinstance(inst, dict) else 0
 
 
-def _set_installation(db: sqlite3.Connection, repos: list[str], installation_id: int | None) -> int:
+def _set_installation(db: Connection, repos: list[str], installation_id: int | None) -> int:
     n = 0
     for repo in repos:
         cur = db.execute("UPDATE projects SET installation_id = :i WHERE github_repo <> '' AND lower(github_repo) = lower(:r)",
@@ -193,7 +193,7 @@ def _full_names(items: Any) -> list[str]:
     return [str(r["full_name"]) for r in (items or []) if isinstance(r, dict) and r.get("full_name")]
 
 
-def _on_installation(db: sqlite3.Connection, payload: dict) -> str:
+def _on_installation(db: Connection, payload: dict) -> str:
     action = str(payload.get("action") or "")
     inst_id = _installation_id(payload)
     if inst_id < 1:
@@ -214,14 +214,14 @@ def _on_installation(db: sqlite3.Connection, payload: dict) -> str:
     return "ignored"
 
 
-def _on_installation_repositories(db: sqlite3.Connection, payload: dict) -> str:
+def _on_installation_repositories(db: Connection, payload: dict) -> str:
     inst_id = _installation_id(payload)
     added = _set_installation(db, _full_names(payload.get("repositories_added")), inst_id or None)
     removed = _set_installation(db, _full_names(payload.get("repositories_removed")), None)
     return f"installation repositories: set {added}, cleared {removed}"
 
 
-def _on_push(db: sqlite3.Connection, payload: dict, client: GitHubApp | None) -> str:
+def _on_push(db: Connection, payload: dict, client: GitHubApp | None) -> str:
     ref = str(payload.get("ref") or "")
     if not ref.startswith("refs/heads/"):
         return "ignored"
@@ -243,8 +243,14 @@ def _on_push(db: sqlite3.Connection, payload: dict, client: GitHubApp | None) ->
 
 # --- pr_state -------------------------------------------------------------------------------------------
 
-def pr_state_row(db: sqlite3.Connection, repo: str, number: int) -> dict | None:
-    row = fetch_one(db, "SELECT * FROM pr_state WHERE repo = :r AND number = :n", {"r": repo, "n": int(number)})
+def pr_state_row(db: Connection, repo: str, number: int, for_update: bool = False) -> dict | None:
+    """The stored pull request. for_update (inside a transaction, for a read-modify-write): the pull request's
+    advisory lock (it covers a row that does not exist yet) and the row locked FOR UPDATE, held to the commit."""
+    sql = "SELECT * FROM pr_state WHERE repo = :r AND number = :n"
+    if for_update and db.in_transaction:
+        lock(db, "pr", repo.lower(), int(number))
+        sql += " FOR UPDATE"
+    row = fetch_one(db, sql, {"r": repo, "n": int(number)})
     if row is None:
         return None
     row["reviews"] = _loads(row.get("reviews"))
@@ -349,14 +355,14 @@ def status_state(state: str) -> str:
     return {"success": "success", "pending": "pending", "failure": "failure", "error": "failure"}.get(state, "pending")
 
 
-def upsert_pr(db: sqlite3.Connection, repo: str, pr: dict) -> dict:
+def upsert_pr(db: Connection, repo: str, pr: dict) -> dict:
     """Store the fields of a GitHub pull request object. A new head sha starts with no checks."""
     number = int(pr.get("number") or 0)
     head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
     user = pr.get("user") if isinstance(pr.get("user"), dict) else {}
     sha = str(head.get("sha") or "")
     gh_updated = str(pr.get("updated_at") or "")
-    old = pr_state_row(db, repo, number)
+    old = pr_state_row(db, repo, number, for_update=True)  # locked when the caller runs it in a transaction
     if old is not None and gh_updated != "" and str(old.get("gh_updated_at") or "") > gh_updated:
         return old  # an older snapshot delivered late: keep the newer state (GitHub's timestamps are ISO, UTC, Z)
     checks = old["checks"] if old is not None and old["head_sha"] == sha else summarize_checks({})
@@ -378,13 +384,13 @@ def upsert_pr(db: sqlite3.Connection, repo: str, pr: dict) -> dict:
     return pr_state_row(db, repo, number) or {}
 
 
-def _save_json(db: sqlite3.Connection, repo: str, number: int, field: str, value: dict) -> dict:
+def _save_json(db: Connection, repo: str, number: int, field: str, value: dict) -> dict:
     db.execute(f"UPDATE pr_state SET {field} = :v, updated_at = :now WHERE repo = :r AND number = :n",
                {"v": json.dumps(value), "now": now_iso(), "r": repo, "n": int(number)})
     return pr_state_row(db, repo, number) or {}
 
 
-def on_pr_state_changed(db: sqlite3.Connection, row: dict) -> None:
+def on_pr_state_changed(db: Connection, row: dict) -> None:
     """Called after every pr_state change: the CI gate and the review rules for the tickets of that pull
     request (services.jobs.on_pr_state_changed)."""
     from .jobs import on_pr_state_changed as gate
@@ -392,12 +398,12 @@ def on_pr_state_changed(db: sqlite3.Connection, row: dict) -> None:
     gate(db, row)
 
 
-def _on_pull_request(db: sqlite3.Connection, event: str, payload: dict) -> str:
+def _on_pull_request(db: Connection, event: str, payload: dict) -> str:
     repo = _repo_name(payload)
     pr = payload.get("pull_request")
     if repo == "" or not isinstance(pr, dict) or not projects_for_repo(db, repo):
         return "ignored"
-    # Read-modify-write under the write lock: concurrent deliveries for one pull request must not lose updates.
+    # Read-modify-write with the row locked (upsert_pr): concurrent deliveries for one pull request lose no update.
     with transaction(db):
         row = upsert_pr(db, repo, pr)
         if event == "pull_request_review" and isinstance(payload.get("review"), dict):
@@ -414,13 +420,13 @@ def _on_pull_request(db: sqlite3.Connection, event: str, payload: dict) -> str:
     return f"{event} #{row.get('number')}"
 
 
-def _save_comments(db: sqlite3.Connection, repo: str, number: int, comments: list[dict]) -> dict:
+def _save_comments(db: Connection, repo: str, number: int, comments: list[dict]) -> dict:
     db.execute("UPDATE pr_state SET comments = :v, updated_at = :now WHERE repo = :r AND number = :n",
                {"v": json.dumps(comments), "now": now_iso(), "r": repo, "n": int(number)})
     return pr_state_row(db, repo, number) or {}
 
 
-def _on_comment(db: sqlite3.Connection, event: str, payload: dict) -> str:
+def _on_comment(db: Connection, event: str, payload: dict) -> str:
     """issue_comment (on a pull request) and pull_request_review_comment: the comment is kept on the pull
     request's pr_state, for the review rules."""
     repo = _repo_name(payload)
@@ -437,8 +443,8 @@ def _on_comment(db: sqlite3.Connection, event: str, payload: dict) -> str:
     comment = comment_from_github(payload.get("comment") if isinstance(payload.get("comment"), dict) else {}, kind)
     if comment is None:
         return "ignored"
-    with transaction(db):  # read-modify-write of the stored comments under the write lock
-        row = pr_state_row(db, repo, number)
+    with transaction(db):  # read-modify-write of the stored comments, the row locked
+        row = pr_state_row(db, repo, number, for_update=True)
         if row is None:
             return "ignored"
         row = _save_comments(db, repo, number, merge_comments(row.get("comments") or [], [comment]))
@@ -446,14 +452,14 @@ def _on_comment(db: sqlite3.Connection, event: str, payload: dict) -> str:
     return f"{event} #{number}"
 
 
-def _check_targets(db: sqlite3.Connection, repo: str, sha: str, prs: Any) -> list[int]:
+def _check_targets(db: Connection, repo: str, sha: str, prs: Any) -> list[int]:
     numbers = {int(p["number"]) for p in (prs or []) if isinstance(p, dict) and isinstance(p.get("number"), int)}
     for row in fetch_all(db, "SELECT number FROM pr_state WHERE repo = :r AND head_sha = :sha", {"r": repo, "sha": sha}):
         numbers.add(int(row["number"]))
     return sorted(numbers)
 
 
-def _on_checks(db: sqlite3.Connection, event: str, payload: dict, client: GitHubApp | None) -> str:
+def _on_checks(db: Connection, event: str, payload: dict, client: GitHubApp | None) -> str:
     repo = _repo_name(payload)
     if repo == "" or not projects_for_repo(db, repo):
         return "ignored"
@@ -475,9 +481,9 @@ def _on_checks(db: sqlite3.Connection, event: str, payload: dict, client: GitHub
     for number in _check_targets(db, repo, sha, prs):
         if update is not None:
             # Many check_run events for one commit arrive together: merge each into the stored set under the
-            # write lock, or two deliveries read the same set and the second write drops the first's result.
+            # row locked (FOR UPDATE), or two deliveries read the same set and the second write drops the first's result.
             with transaction(db):
-                row = pr_state_row(db, repo, number)
+                row = pr_state_row(db, repo, number, for_update=True)
                 if row is None or row["head_sha"] != sha:
                     continue  # unknown pull request, or checks of an older commit
                 runs = dict((row.get("checks") or {}).get("runs") or {})
@@ -498,7 +504,7 @@ def _on_checks(db: sqlite3.Connection, event: str, payload: dict, client: GitHub
     return f"{event}: {done} pull request(s)"
 
 
-def _installation_for(db: sqlite3.Connection, repo: str, payload: dict | None = None) -> int:
+def _installation_for(db: Connection, repo: str, payload: dict | None = None) -> int:
     inst = _installation_id(payload or {})
     if inst > 0:
         return inst
@@ -508,7 +514,7 @@ def _installation_for(db: sqlite3.Connection, repo: str, payload: dict | None = 
     return 0
 
 
-def refresh_checks(db: sqlite3.Connection, client: GitHubApp, repo: str, number: int, sha: str, installation_id: int) -> dict:
+def refresh_checks(db: Connection, client: GitHubApp, repo: str, number: int, sha: str, installation_id: int) -> dict:
     """Read every check run and commit status of sha and store the summary."""
     owner, name = split_repo(repo)
     runs: dict[str, str] = {}
@@ -522,7 +528,7 @@ def refresh_checks(db: sqlite3.Connection, client: GitHubApp, repo: str, number:
     return _save_json(db, repo, number, "checks", summarize_checks(runs, urls))
 
 
-def refresh_pr(db: sqlite3.Connection, client: GitHubApp, repo: str, number: int, installation_id: int) -> dict | None:
+def refresh_pr(db: Connection, client: GitHubApp, repo: str, number: int, installation_id: int) -> dict | None:
     """Read a pull request, its reviews and its checks from GitHub and store them. None when it is gone."""
     owner, name = split_repo(repo)
     pr = client.pull_request(installation_id, owner, name, number)
@@ -556,7 +562,7 @@ def refresh_pr(db: sqlite3.Connection, client: GitHubApp, repo: str, number: int
 _PR_URL = re.compile(r"https://github\.com/([^/\s]+/[^/\s]+)/pull/(\d+)", re.I)
 
 
-def tracked_prs(db: sqlite3.Connection) -> list[tuple[str, int, int]]:
+def tracked_prs(db: Connection) -> list[tuple[str, int, int]]:
     """(repo, number, installation_id) of every pull request on a ticket that is not done, whose repository
     is a project's repository with the App installed."""
     repos = {str(p["github_repo"]).lower(): (str(p["github_repo"]), int(p["installation_id"] or 0))
@@ -570,7 +576,7 @@ def tracked_prs(db: sqlite3.Connection) -> list[tuple[str, int, int]]:
     return [(r, n, i) for (r, n), i in out.items()]
 
 
-def poll_github(db: sqlite3.Connection, client: GitHubApp | None) -> str:
+def poll_github(db: Connection, client: GitHubApp | None) -> str:
     """The fallback for missed webhooks: refresh stale project configs (older than CONFIG_STALE_MINUTES) and
     the pr_state of tracked pull requests (older than PR_STALE_MINUTES). Skipped without an App."""
     from .project_config import refresh_project_config
@@ -605,7 +611,7 @@ def poll_github(db: sqlite3.Connection, client: GitHubApp | None) -> str:
     return line + ("; " + "; ".join(problems[:3]) if problems else "")
 
 
-def tick_github(db: sqlite3.Connection) -> str:
+def tick_github(db: Connection) -> str:
     """The worker's GitHub step: poll_github with the App from the environment ('' when not configured)."""
     client = app_client()
     if client is None:

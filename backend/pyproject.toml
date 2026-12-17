@@ -13,6 +13,8 @@ dependencies = [
     "PyYAML>=6.0",
     "pydantic>=2.6",
     "tzdata>=2024.1",  # zoneinfo data for token budgets, where the OS has none
+    "psycopg[binary]>=3.2",  # Postgres (DATABASE_URL)
+    "psycopg-pool>=3.2",  # the web process's connection pool
 ]
 
 [project.optional-dependencies]

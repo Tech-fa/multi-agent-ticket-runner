@@ -12,11 +12,10 @@ Dates are UTC days (YYYY-MM-DD) on started_at; `to` is inclusive.
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from ..db import fetch_all
+from ..db import Connection, fetch_all
 from ..php import to_int
 from .users import is_admin
 
@@ -68,14 +67,14 @@ def _bounds(start: date, end: date) -> tuple[str, str]:
 
 # --- who sees what ---------------------------------------------------------------------------------------------
 
-def _memberships(db: sqlite3.Connection, user: dict) -> dict[int, str]:
+def _memberships(db: Connection, user: dict) -> dict[int, str]:
     """{project_id: 'owner'|'member'} of the user's approved memberships."""
     rows = fetch_all(db, "SELECT project_id, role FROM project_members WHERE user_id = :u AND status = 'approved'",
                      {"u": int(user["id"])})
     return {int(r["project_id"]): ("owner" if r["role"] == "owner" else "member") for r in rows}
 
 
-def scope(db: sqlite3.Connection, user: dict, project_id: int = 0, user_id: int = 0) -> dict:
+def scope(db: Connection, user: dict, project_id: int = 0, user_id: int = 0) -> dict:
     """What the viewer may see for this request:
     {kind: all|owner|member, where: SQL on job_runs r, params, member_projects: [ids whose totals only they see]}.
     A project the viewer is not in is UsageNotFound; another user's rows a member asks for are UsageForbidden."""
@@ -134,7 +133,7 @@ def _filters(scope_: dict, start: date, end: date, kind: str) -> tuple[str, dict
     return where, params
 
 
-def _totals(db: sqlite3.Connection, where: str, params: dict) -> dict:
+def _totals(db: Connection, where: str, params: dict) -> dict:
     row = fetch_all(db, f"SELECT {_SUMS} FROM job_runs r WHERE {where}", params)[0]
     out = _num(row)
     out["cost_known_runs"] = to_int(row.get("cost_known_runs") or 0)
@@ -159,7 +158,7 @@ _GROUP_SQL = {
 }
 
 
-def _groups(db: sqlite3.Connection, group: str, where: str, params: dict, start: date, end: date) -> list[dict]:
+def _groups(db: Connection, group: str, where: str, params: dict, start: date, end: date) -> list[dict]:
     key_sql, join, label_sql = _GROUP_SQL[group]
     extra = " AND r.ticket_key <> ''" if group == "ticket" else ""
     avatar = ", MAX(u.avatar_url) AS avatar_url" if group == "user" else ""
@@ -189,7 +188,7 @@ def _groups(db: sqlite3.Connection, group: str, where: str, params: dict, start:
     return out
 
 
-def _merged(db: sqlite3.Connection, where: str, params: dict) -> tuple[int, int | None]:
+def _merged(db: Connection, where: str, params: dict) -> tuple[int, int | None]:
     """(merged tickets, tokens per merged ticket) among the rows in view: tickets that are done now, and the
     tokens of their runs in view (every kind: implement, review, merge)."""
     row = fetch_all(db, f"""SELECT COUNT(DISTINCT r.ticket_key) AS n,
@@ -200,7 +199,7 @@ def _merged(db: sqlite3.Connection, where: str, params: dict) -> tuple[int, int 
     return n, (round(to_int(row.get("total") or 0) / n) if n else None)
 
 
-def _top_tickets(db: sqlite3.Connection, where: str, params: dict) -> list[dict]:
+def _top_tickets(db: Connection, where: str, params: dict) -> list[dict]:
     rows = fetch_all(db, f"""SELECT r.ticket_key AS key, MAX(t.summary) AS summary, MAX(r.project_id) AS project_id,
                                COUNT(*) AS runs,
                                SUM(r.input_tokens + r.output_tokens + r.cache_read_tokens + r.cache_write_tokens) AS total
@@ -211,7 +210,7 @@ def _top_tickets(db: sqlite3.Connection, where: str, params: dict) -> list[dict]
              "total": to_int(r.get("total") or 0), "runs": to_int(r["runs"])} for r in rows]
 
 
-def _project_totals(db: sqlite3.Connection, project_ids: list[int], start: date, end: date, kind: str) -> list[dict]:
+def _project_totals(db: Connection, project_ids: list[int], start: date, end: date, kind: str) -> list[dict]:
     """Everyone's totals of the projects where the viewer is a plain member: one row per project."""
     out = []
     for pid in project_ids:
@@ -222,16 +221,16 @@ def _project_totals(db: sqlite3.Connection, project_ids: list[int], start: date,
     return out
 
 
-def _filter_options(db: sqlite3.Connection, user: dict, scope_: dict) -> dict:
+def _filter_options(db: Connection, user: dict, scope_: dict) -> dict:
     """The projects the viewer can pick, and (owner, admin) the people."""
     if is_admin(user):
-        projects = fetch_all(db, "SELECT id, name FROM projects ORDER BY name COLLATE NOCASE, id")
+        projects = fetch_all(db, "SELECT id, name FROM projects ORDER BY lower(name), id")
         people = fetch_all(db, """SELECT DISTINCT u.id, u.login, u.avatar_url FROM users u
-                                  JOIN job_runs r ON r.user_id = u.id ORDER BY u.login COLLATE NOCASE""")
+                                  JOIN job_runs r ON r.user_id = u.id ORDER BY u.login""")
         roles = {int(p["id"]): "admin" for p in projects}
     else:
         roles = _memberships(db, user)
-        projects = [p for p in fetch_all(db, "SELECT id, name FROM projects ORDER BY name COLLATE NOCASE, id")
+        projects = [p for p in fetch_all(db, "SELECT id, name FROM projects ORDER BY lower(name), id")
                     if int(p["id"]) in roles]
         owned = [p for p, r in roles.items() if r == "owner"]
         people = []
@@ -240,13 +239,13 @@ def _filter_options(db: sqlite3.Connection, user: dict, scope_: dict) -> dict:
             people = fetch_all(db, f"""SELECT DISTINCT u.id, u.login, u.avatar_url FROM users u
                                        JOIN project_members m ON m.user_id = u.id
                                        WHERE m.project_id IN ({marks}) AND m.status = 'approved'
-                                       ORDER BY u.login COLLATE NOCASE""", {f"p{i}": p for i, p in enumerate(owned)})
+                                       ORDER BY u.login""", {f"p{i}": p for i, p in enumerate(owned)})
     return {"projects": [{"id": int(p["id"]), "name": str(p["name"]), "role": roles.get(int(p["id"]), "")} for p in projects],
             "users": [{"id": int(u["id"]), "login": str(u["login"]), "avatar_url": str(u.get("avatar_url") or "")}
                       for u in people]}
 
 
-def usage_report(db: sqlite3.Connection, user: dict, from_: str = "", to: str = "", project_id: int = 0,
+def usage_report(db: Connection, user: dict, from_: str = "", to: str = "", project_id: int = 0,
                  user_id: int = 0, kind: str = "", group: str = "user", today: date | None = None) -> dict:
     """GET /api/usage. Raises ValueError for a bad filter, UsageNotFound / UsageForbidden for visibility."""
     group = group or "user"
@@ -282,7 +281,7 @@ def _seconds(start: str, end: str) -> int | None:
     return max(0, int((b - a).total_seconds()))
 
 
-def ticket_runs(db: sqlite3.Connection, key: str) -> dict:
+def ticket_runs(db: Connection, key: str) -> dict:
     """Every job run of a ticket, oldest first, with who ran it and its usage. The caller checks membership."""
     from .jobs import usage_out
 

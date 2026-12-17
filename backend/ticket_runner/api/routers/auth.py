@@ -7,12 +7,12 @@ signs the user in and redirects to `next` (a path on this site only). Errors go 
 from __future__ import annotations
 
 import secrets
-import sqlite3
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
+from ...db import Connection
 from ..deps import ApiError, Db
 from .session import start_user_session
 
@@ -56,7 +56,7 @@ def github_start(request: Request, next: str = "/"):
 
 
 @router.get("/github/callback")
-def github_callback(request: Request, code: str = "", state: str = "", error: str = "", db: sqlite3.Connection = Db):
+def github_callback(request: Request, code: str = "", state: str = "", error: str = "", db: Connection = Db):
     from ...services import users
 
     expected = request.session.pop(STATE_KEY, None)
