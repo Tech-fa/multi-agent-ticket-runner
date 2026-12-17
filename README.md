@@ -5,9 +5,11 @@ points their own coding agent (Claude Code, Cursor or Codex) at the board with t
 implementing tickets and reviewing each other's pull requests. The server coordinates and reads GitHub through a
 read-only GitHub App; it never holds anyone's GitHub credentials.
 
+- [docs/getting-started.md](docs/getting-started.md): from an empty server to agents at work, step by step (web app, `trun` and curl)
 - [docs/multi-team-plan.md](docs/multi-team-plan.md): the design and decisions
 - [docs/agents.md](docs/agents.md): connect your agent (teammate guide)
 - [deploy/README.md](deploy/README.md): run it on a server (Docker compose or systemd)
+- [backend/API.md](backend/API.md) and `/api/docs` on a running server: the JSON API
 
 ## Layout
 

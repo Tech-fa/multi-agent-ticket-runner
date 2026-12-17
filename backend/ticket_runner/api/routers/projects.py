@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 
 from fastapi import APIRouter, Request
 
@@ -23,8 +24,11 @@ from ..deps import (
     user_of,
 )
 from ..forms import read_body, text
+from ..openapi import ADMIN, ANY, MEMBER, OWNER, SIGNED_IN_ERRORS, describe
+from .. import schemas as s
+from ..schemas import json_body
 
-router = APIRouter(prefix="/api/projects", tags=["projects"], dependencies=SIGNED_IN)
+router = APIRouter(prefix="/api/projects", tags=["projects"], dependencies=SIGNED_IN, responses=SIGNED_IN_ERRORS)
 
 
 def project_out(project: dict, role: str | None = None) -> dict:
@@ -70,6 +74,22 @@ def _linked_repo(body: dict) -> tuple[str, int | None]:
     finally:
         if client is not None:
             client.close()
+
+
+def _check_settings(body: dict) -> None:
+    """Raise ValueError (400) for a bad create field, with the services' own messages, before the GitHub check
+    and before the project exists."""
+    from ...services.github_sync import REVIEW_THRESHOLD_MAX
+    from ...services.projects import clean_project_fields
+
+    clean_project_fields(text(body, "name"), text(body, "directory"), text(body, "base_branch", "main"),
+                         text(body, "checkout_skill"), text(body, "key_prefix", "T"), text(body, "cypress_directory"))
+    if "parallel" in body and re.fullmatch(r"[1-8]", text(body, "parallel").strip()) is None:
+        raise ValueError("Tickets at a time must be a whole number from 1 to 8.")
+    if "review_threshold" in body:
+        raw = text(body, "review_threshold").strip()
+        if re.fullmatch(r"[0-9]{1,3}", raw) is None or not 1 <= int(raw) <= REVIEW_THRESHOLD_MAX:
+            raise ValueError(f"The review threshold must be a whole number from 1 to {REVIEW_THRESHOLD_MAX}.")
 
 
 def _not_installed(e) -> object:
@@ -122,7 +142,9 @@ def _with_pending(db: Connection, out: dict) -> dict:
     return out
 
 
-@router.get("")
+@router.get("", summary="List your projects", response_model=s.ProjectListOut,
+            description=describe(ANY, "Every project for the admin; the projects you are an approved member or owner of for "
+                                      "anyone else. current_id is the session's current project."))
 def projects_list(request: Request, db: Connection = Db):
     from ..deps import visible_projects
 
@@ -134,14 +156,29 @@ def projects_list(request: Request, db: Connection = Db):
     })
 
 
-@router.post("")
+@router.post("", status_code=201, summary="Create a project", response_model=s.ProjectSaved,
+             openapi_extra=json_body(s.ProjectCreateIn, form_too=True),
+             responses={400: {"model": s.RepoNotInstalledOut,
+                              "description": "Bad input. When the GitHub App is not installed on github_repo, the body "
+                                             "also has install_url and github_repo."}},
+             description=describe(ADMIN, """\
+Create a project, usually for a GitHub repository: `{name, github_repo, base_branch?, key_prefix?, parallel?,
+review_threshold?, auto_approve?}`. The creator becomes its first owner.
+
+github_repo is checked through the GitHub App before anything is created: when the App is not installed on the
+repository the answer is 400 with `install_url`; when the App is not configured on this server a repository
+cannot be linked (400) and the project can be created without one. After the link, the repository's
+ticket-runner.yml is read (a problem there is shown on the project's GitHub panel and never fails the create).
+
+directory, checkout_skill and cypress_directory are legacy (projects run by the server's own agent from a local
+checkout); GitHub projects leave them out."""))
 async def project_create(request: Request, db: Connection = Db, admin: dict = AdminUser):
-    """Only the admin creates projects. The creator becomes the project's first owner."""
     from ...services.github_sync import RepoNotInstalled, set_project_repo, set_review_threshold
     from ...services.members import add_owner
     from ...services.projects import create_project, project_by_id, set_project_auto_approve, set_project_parallel
 
     body, _ = await read_body(request)
+    _check_settings(body)  # before anything is created, so a bad value leaves no half-made project
     try:
         repo, installation_id = _linked_repo(body)
     except RepoNotInstalled as e:
@@ -171,7 +208,8 @@ async def project_create(request: Request, db: Connection = Db, admin: dict = Ad
     return ok({"project": project_out(project_by_id(db, pid) or project, "admin"), "notice": "Created " + str(project["name"]) + "."}, 201)
 
 
-@router.get("/{project_id}")
+@router.get("/{project_id}", summary="Get a project", response_model=s.ProjectDetailOut,
+            description=describe(MEMBER, "The project, your role in it, its skill and knowledge documents, and its style guide."))
 def project_get(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import list_project_documents, project_style
 
@@ -191,7 +229,11 @@ def project_get(project_id: int, request: Request, db: Connection = Db):
     })
 
 
-@router.put("/{project_id}")
+@router.put("/{project_id}", summary="Change a project's settings", response_model=s.ProjectSaved,
+            openapi_extra=json_body(s.ProjectUpdateIn, form_too=True),
+            responses={400: {"model": s.RepoNotInstalledOut, "description": "Bad input, or the App is not installed on the new github_repo."}},
+            description=describe(OWNER, "A field left out keeps its stored value. A changed github_repo is checked "
+                                        "through the GitHub App, as on create; an empty one unlinks the repository."))
 async def project_save(project_id: int, request: Request, db: Connection = Db):
     """Save the settings. A field left out keeps its stored value (cypress_directory, auto_approve, parallel,
     github_repo, review_threshold)."""
@@ -234,7 +276,9 @@ async def project_save(project_id: int, request: Request, db: Connection = Db):
     return ok({"project": project_out(project_by_id(db, project_id) or project, role), "notice": "Saved the project."})
 
 
-@router.delete("/{project_id}")
+@router.delete("/{project_id}", summary="Delete a project",
+               response_model=s.NoticeOut,
+               description=describe(ADMIN, "Needs ?confirm=1. Refused (400) while the project has tickets."))
 def project_delete(project_id: int, request: Request, confirm: str = "", db: Connection = Db,
                    admin: dict = AdminUser):
     """Only the admin deletes projects."""
@@ -252,7 +296,8 @@ def project_delete(project_id: int, request: Request, confirm: str = "", db: Con
 
 # --- settings the board changes in place -------------------------------------------------------------
 
-@router.put("/{project_id}/parallel")
+@router.put("/{project_id}/parallel", summary="Set how many tickets run at once", response_model=s.ProjectOnly,
+            openapi_extra=json_body(s.ParallelIn), description=describe(OWNER))
 async def project_parallel_set(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import project_by_id, set_project_parallel
 
@@ -262,7 +307,8 @@ async def project_parallel_set(project_id: int, request: Request, db: Connection
     return ok({"project": project_out(project_by_id(db, project_id), role)})
 
 
-@router.put("/{project_id}/auto-approve")
+@router.put("/{project_id}/auto-approve", summary="Turn auto-approve on or off", response_model=s.ProjectOnly,
+            openapi_extra=json_body(s.AutoApproveIn), description=describe(OWNER))
 async def project_auto_approve_set(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import project_by_id, set_project_auto_approve
 
@@ -272,7 +318,8 @@ async def project_auto_approve_set(project_id: int, request: Request, db: Connec
     return ok({"project": project_out(project_by_id(db, project_id), role)})
 
 
-@router.put("/{project_id}/cypress-directory")
+@router.put("/{project_id}/cypress-directory", summary="Set the Cypress tests directory (legacy)",
+            response_model=s.ProjectOnly, openapi_extra=json_body(s.CypressIn), deprecated=True, description=describe(OWNER))
 async def project_cypress_set(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import project_by_id, update_project
 
@@ -286,7 +333,8 @@ async def project_cypress_set(project_id: int, request: Request, db: Connection 
 
 # --- runner ------------------------------------------------------------------------------------------
 
-@router.post("/{project_id}/start")
+@router.post("/{project_id}/start", summary="Start the server's runner (legacy)", response_model=s.ProjectOnly,
+             description=describe(OWNER, "Legacy projects only: the server's own agent works the board."))
 def project_start(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import project_by_id
     from ...services.runner import start_project
@@ -296,7 +344,8 @@ def project_start(project_id: int, request: Request, db: Connection = Db):
     return ok({"project": project_out(project_by_id(db, project_id), role)})
 
 
-@router.post("/{project_id}/stop")
+@router.post("/{project_id}/stop", summary="Stop the server's runner (legacy)", response_model=s.ProjectOnly,
+             description=describe(OWNER))
 def project_stop(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import project_by_id
     from ...services.runner import stop_project
@@ -308,7 +357,8 @@ def project_stop(project_id: int, request: Request, db: Connection = Db):
 
 # --- skills and knowledge documents --------------------------------------------------------------------
 
-@router.post("/{project_id}/documents")
+@router.post("/{project_id}/documents", status_code=201, summary="Add a skill or knowledge document",
+             response_model=s.DocumentSaved, openapi_extra=json_body(s.DocumentIn), description=describe(OWNER))
 async def document_add(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import save_project_document
 
@@ -318,7 +368,8 @@ async def document_add(project_id: int, request: Request, db: Connection = Db):
     return ok({"id": doc_id, "notice": "Saved the document."}, 201)
 
 
-@router.put("/{project_id}/documents/{doc_id}")
+@router.put("/{project_id}/documents/{doc_id}", summary="Change a document", response_model=s.DocumentSaved,
+            openapi_extra=json_body(s.DocumentIn), description=describe(OWNER))
 async def document_save(project_id: int, doc_id: int, request: Request, db: Connection = Db):
     from ...services.projects import save_project_document
 
@@ -328,7 +379,8 @@ async def document_save(project_id: int, doc_id: int, request: Request, db: Conn
     return ok({"id": saved, "notice": "Saved the document."})
 
 
-@router.delete("/{project_id}/documents/{doc_id}")
+@router.delete("/{project_id}/documents/{doc_id}", summary="Delete a document", response_model=s.NoticeOut,
+               description=describe(OWNER, "Needs ?confirm=1."))
 def document_delete(project_id: int, doc_id: int, request: Request, confirm: str = "", db: Connection = Db):
     from ...services.projects import delete_project_document
 

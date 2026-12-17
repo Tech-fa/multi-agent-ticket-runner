@@ -27,7 +27,7 @@ from .events import log_event
 KINDS = (
     "ticket_create", "ticket_edit", "ticket_delete", "ticket_requeue",
     "requirement_add", "requirement_edit", "requirement_delete",
-    "import", "draft_queue",
+    "import", "draft_queue", "design_set",
 )
 KIND_LABELS = {
     "ticket_create": "New ticket",
@@ -39,6 +39,7 @@ KIND_LABELS = {
     "requirement_delete": "Delete requirement",
     "import": "Import work items",
     "draft_queue": "Queue a requirement draft",
+    "design_set": "Set up the design theme",
 }
 TICKET_TARGETS = ("ticket_edit", "ticket_delete", "ticket_requeue")
 REQUIREMENT_TARGETS = ("requirement_edit", "requirement_delete")
@@ -129,6 +130,10 @@ def normalize_payload(kind: str, payload: Any) -> dict:
     if kind == "draft_queue":
         ids = payload.get("ids", [])
         return {"ids": [to_str(i) for i in values(ids)] if is_array(ids) else [], "note": _text(payload, "note")}
+    if kind == "design_set":
+        from .design import clean_request
+
+        return clean_request(payload)
     return {}
 
 
@@ -191,6 +196,10 @@ def apply_change(db: Connection, project: dict, kind: str, target: str, payload:
         return {"import": import_work_items(db, doc, project_id)}
     if kind == "draft_queue":
         return {"draft_id": queue_draft(db, project_id, payload.get("ids", []), to_str(payload.get("note", "")))}
+    if kind == "design_set":
+        from .design import set_design
+
+        return set_design(db, project, payload, log=False)
     raise ValueError("Unknown kind of proposal.")
 
 
@@ -516,6 +525,8 @@ def proposal_fields(kind: str, payload: Any) -> list[dict]:
         labels = (("answer", "Answer"),)
     elif kind == "draft_queue":
         labels = (("ids", "Requirements"), ("note", "Note"))
+    elif kind == "design_set":
+        labels = (("theme", "Starter theme"), ("description", "The look"))
     else:
         return []
     out = []
@@ -559,11 +570,12 @@ CHANGE_EVENTS = {
     "ticket_create": "ticket_created", "ticket_edit": "ticket_edited", "ticket_delete": "ticket_deleted",
     "ticket_requeue": "ticket_requeued", "requirement_add": "requirement_added", "requirement_edit": "requirement_edited",
     "requirement_delete": "requirement_deleted", "import": "import", "draft_queue": "draft_queued",
+    "design_set": "design_requested",
 }
 
 
 def change_event_ticket(kind: str, target: str, result: dict) -> str:
-    if kind == "ticket_create":
+    if kind in ("ticket_create", "design_set"):
         return to_str(result.get("key", ""))
     return target if kind in TICKET_TARGETS else ""
 

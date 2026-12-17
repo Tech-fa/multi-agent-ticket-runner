@@ -90,6 +90,7 @@ def claim_next_ticket(db: Connection, project_ids: list[int] | None = None, user
 
     None claims any project (bin/run.php). A list claims only those projects. Empty claims none.
     A project claims another ticket only while it has fewer in progress than its limit. Dependencies still apply.
+    While a project's design ticket is open (design.design_gates), it is the only one of that project claimed.
 
     user_id (the jobs API): tickets assigned to that user come first and tickets assigned to someone else are
     skipped; among tickets sent back by review, the ones this user authored come first. claim sets the claim
@@ -143,6 +144,12 @@ def claim_next_ticket(db: Connection, project_ids: list[int] | None = None, user
             if used.get(pid, 0) >= limits[pid]:
                 continue
             open_rows.append(candidate)
+        # A project whose design ticket is open hands out only that ticket (services/design.py).
+        from .design import design_gates
+
+        gates = design_gates(db, [to_int(get(r, "project_id", 0)) for r in open_rows])
+        if gates:
+            open_rows = [r for r in open_rows if gates.get(to_int(get(r, "project_id", 0)), r["ticket_key"]) == r["ticket_key"]]
         row = next_ready_ticket(open_rows, ticket_status_map(db))
         if row is None:
             return None

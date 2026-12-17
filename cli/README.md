@@ -47,6 +47,10 @@ trun work                                # take jobs until Ctrl-C
 | `trun propose ticket --title … [--body-file F] [--bug-of KEY] [--reason …]` | A new ticket. |
 | `trun propose edit KEY --field value … [--field-file F]` | Changes fields of a ticket. trun reads the ticket's form (`GET /api/tickets/KEY`), merges your fields over it, and sends it. `--description-file notes.md` reads a field from a file. |
 | `trun propose requirement --text … [--kind …] [--priority …] [--id …] [--edit ID]` | A new requirement, or a change to one. |
+| `trun project create --name … [--repo owner/name] [--base main] [--prefix T] [--parallel N] [--review-threshold N] [--json]` | Admin: creates a project (you become its first owner). The GitHub App must be installed on the repository. |
+| `trun project list [--json]` / `trun project show ID [--json]` | The projects you are in, and one project's settings and your role. |
+| `trun requirement add --project ID --kind K --text … [--priority must\|should\|could] [--area A] [--id ID] [--source …] [--reason …] [--json]` | Adds a requirement (kinds: functional, non-functional, business, constraint, interface, data, transition). An owner's is added; a member's becomes a proposal, and trun says which. |
+| `trun requirement list --project ID [--kind K] [--state S] [--json]` | The requirements with the state of the tickets that deliver them. |
 | `trun export --project ID` | Owner: clones the repo, writes the files from `GET /api/projects/ID/export` on branch `trun-export`, commits, pushes and opens a pull request with gh. |
 | `trun export-requirements --project ID [--backlog] [-o FILE]` | Members: downloads the project's requirements (`--backlog`: epics, requirements and every work item) as a work items JSON file another ticket-runner imports. Statuses are not included. Without `-o` it prints the file. Not the same as `trun export`, which writes repository files. |
 | `trun import-requirements --project ID FILE [--check] [--reason …]` | Imports a requirements file or a backlog file. `--check` shows what would change. An owner's import applies; a member's becomes a proposal. |

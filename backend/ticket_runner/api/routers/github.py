@@ -12,12 +12,13 @@ from fastapi.responses import Response
 
 from ...db import Connection
 from ..deps import SIGNED_IN, ApiError, Db, ok, require_project_member, require_project_owner
+from ..openapi import MEMBER, OWNER, PUBLIC, PUBLIC_OP, SIGNED_IN_ERRORS, describe
 
 webhook_router = APIRouter(prefix="/api/github", tags=["github"])
-router = APIRouter(prefix="/api/projects", tags=["github"], dependencies=SIGNED_IN)
+router = APIRouter(prefix="/api/projects", tags=["github"], dependencies=SIGNED_IN, responses=SIGNED_IN_ERRORS)
 
 
-@webhook_router.post("/webhook")
+@webhook_router.post("/webhook", summary="GitHub App webhook", openapi_extra=PUBLIC_OP, description=describe(PUBLIC + " The X-Hub-Signature-256 HMAC proves GitHub sent it.", "Each delivery is handled once."))
 async def github_webhook(request: Request, db: Connection = Db):
     """No login: the X-Hub-Signature-256 HMAC proves GitHub sent it. Each delivery is handled once."""
     from ...services.github_app import app_client
@@ -51,6 +52,7 @@ async def github_webhook(request: Request, db: Connection = Db):
 
 
 def github_view(db: Connection, project: dict) -> dict:
+    from ...services.design import design_state
     from ...services.github_app import app_configured, install_url
     from ...services.project_config import project_skills
 
@@ -76,18 +78,19 @@ def github_view(db: Connection, project: dict) -> dict:
             "warnings": warnings if isinstance(warnings, list) else [],
             "checked_at": str(project.get("config_checked_at") or ""),
         },
+        "design": design_state(db, project),
         "skills": [{"path": s["path"], "kind": s["kind"], "size": int(s["size"]), "sha": s["sha"]}
                    for s in project_skills(db, int(project["id"]))],
     }
 
 
-@router.get("/{project_id}/github")
+@router.get("/{project_id}/github", summary="A project's GitHub link and config", description=describe(MEMBER, "The repository, whether the App is installed, and the ticket-runner.yml read from it (or its errors)."))
 def project_github(project_id: int, request: Request, db: Connection = Db):
     project, _ = require_project_member(db, request, project_id)
     return ok(github_view(db, project))
 
 
-@router.get("/{project_id}/skills/{path:path}")
+@router.get("/{project_id}/skills/{path:path}", summary="Read a skill file from the repository", description=describe(MEMBER))
 def project_skill_get(project_id: int, path: str, request: Request, db: Connection = Db):
     from ...services.project_config import project_skill
 
@@ -99,7 +102,7 @@ def project_skill_get(project_id: int, path: str, request: Request, db: Connecti
                "content": skill["content"], "fetched_at": skill["fetched_at"]})
 
 
-@router.post("/{project_id}/github/refresh")
+@router.post("/{project_id}/github/refresh", summary="Read ticket-runner.yml again", description=describe(OWNER))
 def project_github_refresh(project_id: int, request: Request, db: Connection = Db):
     from ...services.github_app import app_client
     from ...services.project_config import refresh_project_config
@@ -118,7 +121,7 @@ def project_github_refresh(project_id: int, request: Request, db: Connection = D
     return ok({**view, "notice": notice})
 
 
-@router.get("/{project_id}/export")
+@router.get("/{project_id}/export", summary="Files to add to the repository", description=describe(MEMBER, "{files: [{path, content}]}: a first ticket-runner.yml, skills and docs. ?format=zip for a zip."))
 def project_export(project_id: int, request: Request, format: str = "", db: Connection = Db):
     """The files to add to the repository: {files: [{path, content}]}, or a zip with ?format=zip."""
     from ...services.project_export import export_files, export_zip

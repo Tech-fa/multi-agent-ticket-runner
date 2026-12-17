@@ -5,11 +5,13 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, messageOf, seg } from '../api'
+import { DesignBanner } from '../components/Design'
 import { Dialog } from '../components/Dialog'
 import { Shell } from '../components/Shell'
 import { useTitle } from '../hooks'
 import type { Board, Project } from '../types'
 import { useRun } from '../useRun'
+import { useDesign } from '../design'
 import { CardView } from './Card'
 import { ImportDialog } from './ImportDialog'
 import { TicketDialog } from './TicketDialog'
@@ -43,6 +45,9 @@ export function BoardPage() {
   })
   const data = board.data
   const project = data?.project
+  // While the design ticket is open, every other to-do ticket waits on it (the server hands out only that one).
+  const design = useDesign(projectId).data?.design
+  const designKey = design?.state === 'pending' ? design.ticket_key ?? '' : ''
   const epicRow = data && data.epic_filter !== '' ? data.epics.find((e) => e.id === data.epic_filter) : undefined
   useTitle(project ? (editKey !== '' ? editKey + ' · ' : isNew ? 'New ticket · ' : epicRow ? epicRow.name + ' · ' : '') + project.name : '')
 
@@ -130,6 +135,7 @@ export function BoardPage() {
               ))}
             </nav>
           )}
+          {design && <DesignBanner projectId={projectId} design={design} canEdit={canEdit} />}
           {canEdit && (data.pending_proposals ?? 0) > 0 && (
             <p className="notice" role="status">{data.pending_proposals === 1 ? 'One proposal waits' : data.pending_proposals + ' proposals wait'} for an owner. <Link to={`/projects/${projectId}/proposals`}>Open the proposals</Link>.</p>
           )}
@@ -149,7 +155,9 @@ export function BoardPage() {
                 {col.tickets.map((card) => (
                   <CardView
                     key={card.key}
-                    card={card}
+                    card={designKey !== '' && card.status === 'todo' && card.key !== designKey && !card.blockers.some((b) => b.key === designKey)
+                      ? { ...card, blockers: [{ key: designKey, status: statusByKey[designKey] ?? 'todo' }, ...card.blockers] }
+                      : card}
                     projectId={projectId}
                     columnSize={col.tickets.length}
                     statusByKey={statusByKey}

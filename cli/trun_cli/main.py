@@ -27,6 +27,11 @@ report_app = typer.Typer(no_args_is_help=True, help="Finish the current job (run
 propose_app = typer.Typer(no_args_is_help=True, help="Propose a ticket, an edit or a requirement (owners apply directly).")
 app.add_typer(report_app, name="report")
 app.add_typer(propose_app, name="propose")
+from .project_cmd import project_app, requirement_app  # noqa: E402 - trun project, trun requirement
+app.add_typer(project_app, name="project")
+app.add_typer(requirement_app, name="requirement")
+from .design_cmd import design_app  # noqa: E402 - trun design
+app.add_typer(design_app, name="design")
 
 BACKOFF_START = 30.0
 BACKOFF_MAX = 300.0

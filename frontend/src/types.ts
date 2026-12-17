@@ -558,7 +558,7 @@ export interface MapData {
 export type ProposalKind =
   | 'ticket_create' | 'ticket_edit' | 'ticket_delete' | 'ticket_requeue'
   | 'requirement_add' | 'requirement_edit' | 'requirement_delete'
-  | 'import' | 'draft_queue'
+  | 'import' | 'draft_queue' | 'design_set'
 
 export type ProposalStatus = 'pending' | 'approved' | 'rejected' | 'withdrawn'
 

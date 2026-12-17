@@ -3,7 +3,8 @@
 The file sits at the repository root and is changed through pull requests. `trun` reads it from its clone. The
 server reads it through the GitHub App at the base branch head (refresh_project_config) to show it on the
 project tab and to refuse work for a project whose file is invalid. The skill files it names are cached in
-project_skill_cache so the project tab can show them.
+project_skill_cache so the project tab can show them, and the design page (`design:`, default docs/design.html)
+in project_design_cache so the board can show it and gate work on it (services/design.py).
 
 A missing file means the defaults: read AGENTS.md, no setup, and no test command (the agent names its own).
 """
@@ -23,6 +24,8 @@ from ..db import Connection, fetch_all, lock_project, transaction
 CONFIG_FILE = "ticket-runner.yml"
 SKILL_MAX_FILES = 50
 SKILL_MAX_BYTES = 512 * 1024
+DESIGN_DEFAULT_PATH = "docs/design.html"
+DESIGN_MAX_BYTES = 1024 * 1024
 REQUIRE_OPS = (">=", "<=", "==", "!=", ">", "<")
 _REQUIRE_RE = re.compile(r"\s*([A-Za-z0-9][A-Za-z0-9._+-]*)\s*(?:([<>=!~^]+)\s*(\S+))?\s*")
 _VERSION_RE = re.compile(r"[0-9][0-9A-Za-z.+-]*")
@@ -131,6 +134,13 @@ class ProjectConfig(_Strict):
     after_merge: list[str] = Field(default_factory=list)
     pull_request: PullRequest = Field(default_factory=PullRequest)
     review: Review = Field(default_factory=Review)
+    # The project's design page: one self-contained HTML file that is the reference for every UI change.
+    design: str = DESIGN_DEFAULT_PATH
+
+    @field_validator("design", mode="after")
+    @classmethod
+    def _design(cls, v: str) -> str:
+        return _repo_path(v)
 
     @field_validator("requires", mode="before")
     @classmethod
@@ -341,6 +351,25 @@ def fetch_skills(client: Any, installation_id: int, owner: str, repo: str, ref: 
     return out, warnings
 
 
+def fetch_design(client: Any, installation_id: int, owner: str, repo: str, ref: str,
+                 config: ProjectConfig) -> tuple[dict | None, str, bool]:
+    """The design page config.design names: ({path, sha, size, content} or None when the file is not there, a
+    warning or '', and whether the answer is certain). Not certain (it could not be read): keep the cached copy."""
+    from .github_app import GitHubAppError
+
+    path = config.design
+    try:
+        found = client.file_contents(installation_id, owner, repo, path, ref)
+    except GitHubAppError as e:
+        return None, f"Could not read the design page {path}: {e}", False
+    if found is None:
+        return None, "", True
+    size = len(found["content"].encode("utf-8"))
+    if max(size, int(found.get("size") or 0)) > DESIGN_MAX_BYTES:
+        return None, f"The design page {path} is skipped: it is larger than {DESIGN_MAX_BYTES // 1024} KB.", False
+    return {"path": path, "sha": found["sha"], "size": int(found.get("size") or size), "content": found["content"]}, "", True
+
+
 def refresh_project_config(db: Connection, project: dict, client: Any) -> dict[str, Any]:
     """Read ticket-runner.yml at the head of the project's base branch, store the normalised config (or a
     precise error) and the skill files it names. Returns {ok, error, sha, skills, warnings}.
@@ -385,6 +414,9 @@ def refresh_project_config(db: Connection, project: dict, client: Any) -> dict[s
             store(sha, "", str(e), [])
             return {"ok": False, "error": str(e), "sha": sha, "skills": 0, "warnings": []}
         skills, warnings = fetch_skills(client, installation_id, owner, name, ref, config)
+        design, design_warning, design_known = fetch_design(client, installation_id, owner, name, ref, config)
+        if design_warning:
+            warnings.append(design_warning)
     except GitHubAppError as e:
         message = "Could not read the repository through the GitHub App: " + str(e)
         store(str(project.get("config_sha") or ""), "", message, [])
@@ -401,6 +433,15 @@ def refresh_project_config(db: Connection, project: dict, client: Any) -> dict[s
                  VALUES (:p, :path, :sha, :size, :content, :kind, :now)""",
                 {"p": project_id, "path": s["path"], "sha": s["sha"], "size": s["size"], "content": s["content"],
                  "kind": s["kind"], "now": now},
+            )
+        if design_known:
+            db.execute("DELETE FROM project_design_cache WHERE project_id = :id", {"id": project_id})
+        if design is not None:
+            db.execute(
+                """INSERT INTO project_design_cache (project_id, path, sha, size, content, fetched_at)
+                 VALUES (:p, :path, :sha, :size, :content, :now)""",
+                {"p": project_id, "path": design["path"], "sha": design["sha"], "size": design["size"],
+                 "content": design["content"], "now": now},
             )
     return {"ok": True, "error": "", "sha": sha, "skills": len(skills), "warnings": warnings}
 

@@ -55,7 +55,8 @@ shows this link when the App is missing on a project's repository. A project can
 repository where the App is installed. The server then:
 
 - stores the installation;
-- reads `ticket-runner.yml` and the skills it names at the head of the base branch;
+- reads `ticket-runner.yml`, the skills it names and its design page (`design:`, default `docs/design.html`, see
+  [design.md](design.md)) at the head of the base branch;
 - shows both on the project's GitHub panel.
 
 Webhooks keep that copy up to date:

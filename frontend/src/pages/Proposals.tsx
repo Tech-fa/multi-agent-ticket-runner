@@ -182,7 +182,7 @@ function ProposalView({ proposal: p, canDecide, mine = false, showProject = fals
         <p className="proposal-decision">
           {STATUS_LABELS[p.status]}{p.decided_by && p.status !== 'withdrawn' ? ' by ' + p.decided_by.login : ''}{p.decided_at !== '' ? ' ' + age(p.decided_at) : ''}.
           {p.decision_note !== '' && <> <span className="pre-line">“{p.decision_note}”</span></>}
-          {p.status === 'approved' && typeof p.result?.key === 'string' && p.kind === 'ticket_create' && <> Added {ticketLink(p.result.key)}.</>}
+          {p.status === 'approved' && typeof p.result?.key === 'string' && (p.kind === 'ticket_create' || p.kind === 'design_set') && <> Added {ticketLink(p.result.key)}.</>}
           {p.status === 'approved' && typeof p.result?.id === 'string' && <> {p.result.id}.</>}
         </p>
       )}

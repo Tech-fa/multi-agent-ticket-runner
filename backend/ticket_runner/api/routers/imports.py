@@ -12,14 +12,28 @@ from starlette.datastructures import UploadFile
 from ...db import Connection
 from ... import php
 from ..deps import SIGNED_IN, ApiError, Db, confirmed, ok, require_project_member, user_of, via_bearer
+from ..openapi import MEMBER, PROPOSE, SIGNED_IN_ERRORS, describe
+from .. import schemas as s
+from ..schemas import multipart_body
 from .proposals import send_proposal
 
-router = APIRouter(prefix="/api/projects", tags=["imports"], dependencies=SIGNED_IN)
+router = APIRouter(prefix="/api/projects", tags=["imports"], dependencies=SIGNED_IN, responses=SIGNED_IN_ERRORS)
+
+FILE_200 = {200: {"description": "The work items JSON file (Content-Disposition: attachment).",
+                  "content": {"application/json": {"schema": {"type": "object"}}}}}
 
 MAX_BYTES = 4 * 1024 * 1024
 
 
-@router.post("/{project_id}/import")
+@router.post("/{project_id}/import", summary="Import a work items or requirements file", response_model=s.ImportOut,
+             openapi_extra=multipart_body(s.ImportForm),
+             responses={202: {"model": s.ProposalSent, "description": "The caller is a member: the import waits for an owner."}},
+             description=describe(PROPOSE + " A check (check=1) is open to members and changes nothing.", """\
+multipart/form-data with the file in `work_items` (up to 4MB). A requirements-only file (`requirements` and no
+`work_items`) adds and replaces requirements and drops none. A backlog file also creates or refreshes work item
+tickets: new ones are todo, todo and need_help ones get the new content, the others are left alone. Nothing is
+deleted. `check=1` (query or form field) runs the import, rolls it back and reports what would change. See
+docs/getting-started.md for a minimal file."""))
 async def import_items(project_id: int, request: Request, check: str = "", db: Connection = Db):
     """multipart/form-data with the file in "work_items". check=1 (query or form field) only validates."""
     from ...services.workitems import import_summary, import_work_items, parse_work_items_json, preview_import, requirement_counts_text
@@ -82,7 +96,8 @@ def _download(doc: dict, filename: str) -> Response:
                     headers={"Content-Disposition": 'attachment; filename="' + filename + '"', "Cache-Control": "no-store"})
 
 
-@router.get("/{project_id}/export/requirements")
+@router.get("/{project_id}/export/requirements", summary="Export the requirements as a file", responses=FILE_200,
+            description=describe(MEMBER, "A requirements-only work items file another ticket-runner can import."))
 def export_requirements_file(project_id: int, request: Request, db: Connection = Db):
     """The requirement catalogue as a requirements-only work items file. Members."""
     from ...services.backlog_export import export_filename, export_requirements
@@ -92,7 +107,9 @@ def export_requirements_file(project_id: int, request: Request, db: Connection =
     return _download(doc, export_filename(project, "requirements", doc["exported_from"]["exported_at"]))
 
 
-@router.get("/{project_id}/export/backlog")
+@router.get("/{project_id}/export/backlog", summary="Export the whole backlog as a file", responses=FILE_200,
+            description=describe(MEMBER, "meta, epics, requirements and work items, as a work items file. Ticket "
+                                         "statuses are not included; tickets that cannot be work items are listed in excluded."))
 def export_backlog_file(project_id: int, request: Request, db: Connection = Db):
     """The whole backlog (meta, epics, requirements, work items) as a work items file. Members."""
     from ...services.backlog_export import export_backlog, export_filename

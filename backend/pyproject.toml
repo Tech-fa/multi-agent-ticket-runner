@@ -31,7 +31,7 @@ build-backend = "setuptools.build_meta"
 include = ["ticket_runner*"]
 
 [tool.setuptools.package-data]
-ticket_runner = ["briefs/*.md"]
+ticket_runner = ["briefs/*.md", "design_themes/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Project name design</title>
+<!--
+  Project name: design reference (starter theme "Clean light").
+  This page is the project's look. Every UI change reads it first and reuses its tokens and components.
+  Self-contained: no fonts, images, stylesheets or scripts are loaded from the network.
+-->
+<style>
+:root {
+  /* Colour tokens */
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #f1f3f6;
+  --ink: #111827;
+  --muted: #5b6474;
+  --border: #e2e6ec;
+  --accent: #2563eb;
+  --accent-ink: #ffffff;
+  --accent-soft: #e8efff;
+  --success: #15803d;
+  --success-soft: #e7f6ec;
+  --warning: #b45309;
+  --warning-soft: #fdf3e2;
+  --danger: #c62828;
+  --danger-soft: #fdeceb;
+  --focus: #93b4fb;
+
+  /* Type */
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --text-xs: 12px;
+  --text-sm: 14px;
+  --text-md: 16px;
+  --text-lg: 20px;
+  --text-xl: 26px;
+  --text-2xl: 34px;
+
+  /* Spacing (4px base) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+
+  /* Radii and depth */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --shadow: 0 1px 2px rgba(17, 24, 39, .06), 0 2px 8px rgba(17, 24, 39, .05);
+}
+* { box-sizing: border-box; min-width: 0; }
+html { scroll-padding-top: 72px; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: var(--text-md)/1.55 var(--font); overflow-x: clip; }
+h1, h2, h3 { line-height: 1.15; margin: 0 0 var(--space-3); }
+h1 { font-size: var(--text-2xl); font-weight: 700; letter-spacing: -.01em; }
+h2 { font-size: var(--text-xl); font-weight: 650; }
+h3 { font-size: var(--text-lg); font-weight: 600; }
+p { margin: 0 0 var(--space-3); max-width: 68ch; }
+a { color: var(--accent); }
+code { font-family: var(--mono); font-size: .9em; background: var(--surface-2); padding: 1px 5px; border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+.muted { color: var(--muted); }
+.small { font-size: var(--text-sm); }
+
+/* Navigation */
+.nav { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: var(--space-5); padding: var(--space-3) max(5vw, 16px); background: var(--surface); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.nav .brand { font-weight: 700; display: flex; align-items: center; gap: var(--space-2); color: var(--ink); text-decoration: none; }
+.nav .mark { width: 22px; height: 22px; border-radius: 6px; background: var(--accent); }
+.nav ul { display: flex; gap: var(--space-1); list-style: none; margin: 0; padding: 0; flex-wrap: wrap; }
+.nav ul a { display: block; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); color: var(--muted); text-decoration: none; font-size: var(--text-sm); font-weight: 500; }
+.nav ul a:hover { background: var(--surface-2); color: var(--ink); }
+.nav ul a[aria-current="page"] { background: var(--accent-soft); color: var(--accent); }
+
+main { max-width: 1120px; margin: 0 auto; padding: var(--space-6) max(5vw, 16px) var(--space-7); }
+section.block { padding-block: var(--space-6); border-top: 1px solid var(--border); }
+section.block:first-of-type { border-top: 0; }
+.grid { display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); }
+
+/* Token swatches */
+.swatch { border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; background: var(--surface); }
+.swatch i { display: block; height: 56px; }
+.swatch div { padding: var(--space-2) var(--space-3); font-size: var(--text-sm); }
+.swatch code { background: none; padding: 0; color: var(--muted); }
+.scale p { margin: 0 0 var(--space-2); }
+.space-row { display: flex; align-items: center; gap: var(--space-3); font-size: var(--text-sm); margin-bottom: var(--space-2); }
+.space-row i { display: block; height: 12px; background: var(--accent); border-radius: 2px; }
+.radius-row { display: flex; gap: var(--space-4); flex-wrap: wrap; }
+.radius-row div { width: 88px; height: 64px; background: var(--accent-soft); border: 1px solid var(--accent); display: grid; place-items: center; font-size: var(--text-xs); color: var(--accent); }
+
+/* Buttons */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); min-height: 40px; padding: 0 var(--space-4); border-radius: var(--radius-md); border: 1px solid transparent; font: 600 var(--text-sm)/1 var(--font); cursor: pointer; text-decoration: none; }
+.btn:focus-visible, .input:focus-visible, .nav a:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.btn-primary { background: var(--accent); color: var(--accent-ink); }
+.btn-primary:hover { background: #1d4fd8; }
+.btn-secondary { background: var(--surface); color: var(--ink); border-color: var(--border); }
+.btn-secondary:hover { background: var(--surface-2); }
+.btn-ghost { background: transparent; color: var(--accent); }
+.btn-danger { background: var(--danger); color: #fff; }
+.btn[disabled] { opacity: .5; cursor: not-allowed; }
+.btn-sm { min-height: 32px; padding: 0 var(--space-3); font-size: var(--text-xs); }
+.row { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
+
+/* Inputs */
+.field { display: grid; gap: var(--space-1); margin-bottom: var(--space-4); max-width: 420px; }
+.field label { font-size: var(--text-sm); font-weight: 600; }
+.input { width: 100%; min-height: 40px; padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); color: var(--ink); font: var(--text-md) var(--font); }
+.input:hover { border-color: #c9cfd8; }
+.field .hint { font-size: var(--text-xs); color: var(--muted); }
+.field.invalid .input { border-color: var(--danger); }
+.field.invalid .hint { color: var(--danger); }
+.check { display: flex; gap: var(--space-2); align-items: center; font-size: var(--text-sm); }
+
+/* Tables */
+.table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); }
+table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+th { text-align: left; font-weight: 600; color: var(--muted); background: var(--surface-2); }
+th, td { padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border); white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+tbody tr:hover { background: #fafbfc; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* Badges */
+.badge { display: inline-block; padding: 2px var(--space-2); border-radius: var(--radius-pill); font-size: var(--text-xs); font-weight: 600; }
+.badge-ok { background: var(--success-soft); color: var(--success); }
+.badge-warn { background: var(--warning-soft); color: var(--warning); }
+.badge-bad { background: var(--danger-soft); color: var(--danger); }
+.badge-info { background: var(--accent-soft); color: var(--accent); }
+
+/* Cards */
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-5); box-shadow: var(--shadow); }
+.card h3 { font-size: var(--text-md); }
+.stat { font-size: var(--text-2xl); font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
+
+/* Alerts */
+.alert { display: flex; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-radius: var(--radius-md); border: 1px solid; font-size: var(--text-sm); margin-bottom: var(--space-3); max-width: 720px; }
+.alert strong { display: block; }
+.alert-info { background: var(--accent-soft); border-color: #c7d7fd; color: #1e3a8a; }
+.alert-success { background: var(--success-soft); border-color: #b9e3c6; color: #14532d; }
+.alert-warning { background: var(--warning-soft); border-color: #f4d9a8; color: #78350f; }
+.alert-danger { background: var(--danger-soft); border-color: #f5c2c0; color: #7f1d1d; }
+
+/* Empty state */
+.empty { text-align: center; padding: var(--space-7) var(--space-5); border: 1px dashed var(--border); border-radius: var(--radius-lg); background: var(--surface); }
+.empty svg { color: var(--muted); margin-bottom: var(--space-3); }
+.empty p { margin-inline: auto; color: var(--muted); }
+
+/* Sample screen */
+.screen { display: grid; grid-template-columns: 200px minmax(0, 1fr); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; background: var(--bg); }
+.screen aside { background: var(--surface); border-right: 1px solid var(--border); padding: var(--space-4); display: grid; align-content: start; gap: var(--space-1); }
+.screen aside a { padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); color: var(--muted); text-decoration: none; font-size: var(--text-sm); }
+.screen aside a[aria-current="page"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.screen .content { padding: var(--space-5); display: grid; gap: var(--space-4); }
+.screen header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
+.screen header h2 { margin: 0; font-size: var(--text-lg); }
+@media (max-width: 700px) {
+  .screen { grid-template-columns: minmax(0, 1fr); }
+  .screen aside { border-right: 0; border-bottom: 1px solid var(--border); grid-auto-flow: column; overflow-x: auto; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="brand" href="#top"><span class="mark" aria-hidden="true"></span>Project name</a>
+  <ul>
+    <li><a href="#tokens" aria-current="page">Tokens</a></li>
+    <li><a href="#components">Components</a></li>
+    <li><a href="#screen">Sample screen</a></li>
+  </ul>
+</nav>
+<main id="top">
+  <section class="block">
+    <h1>Project name design</h1>
+    <p class="muted">The look of Project name: calm white surfaces, one blue accent, neutral greys. Build every screen from these tokens and components; reuse the class names shown here instead of inventing new ones.</p>
+  </section>
+
+  <section class="block" id="tokens">
+    <h2>Colour tokens</h2>
+    <p class="muted small">CSS custom properties on <code>:root</code>. Use the token, never the hex value.</p>
+    <div class="grid">
+      <div class="swatch"><i style="background:var(--bg)"></i><div>Background<br><code>--bg</code></div></div>
+      <div class="swatch"><i style="background:var(--surface)"></i><div>Surface<br><code>--surface</code></div></div>
+      <div class="swatch"><i style="background:var(--ink)"></i><div>Text<br><code>--ink</code></div></div>
+      <div class="swatch"><i style="background:var(--muted)"></i><div>Muted text<br><code>--muted</code></div></div>
+      <div class="swatch"><i style="background:var(--border)"></i><div>Border<br><code>--border</code></div></div>
+      <div class="swatch"><i style="background:var(--accent)"></i><div>Accent<br><code>--accent</code></div></div>
+      <div class="swatch"><i style="background:var(--success)"></i><div>Success<br><code>--success</code></div></div>
+      <div class="swatch"><i style="background:var(--warning)"></i><div>Warning<br><code>--warning</code></div></div>
+      <div class="swatch"><i style="background:var(--danger)"></i><div>Danger<br><code>--danger</code></div></div>
+    </div>
+
+    <h2 style="margin-top:var(--space-6)">Type scale</h2>
+    <p class="muted small">System UI font (<code>--font</code>), monospace for code (<code>--mono</code>). Body 16px, line height 1.55.</p>
+    <div class="scale">
+      <p style="font-size:var(--text-2xl);font-weight:700">Page title 34</p>
+      <p style="font-size:var(--text-xl);font-weight:650">Section 26</p>
+      <p style="font-size:var(--text-lg);font-weight:600">Card title 20</p>
+      <p style="font-size:var(--text-md)">Body text 16: the default for reading.</p>
+      <p style="font-size:var(--text-sm)">Small 14: tables, labels, buttons.</p>
+      <p style="font-size:var(--text-xs)" class="muted">Caption 12: hints and badges.</p>
+    </div>
+
+    <h2 style="margin-top:var(--space-6)">Spacing</h2>
+    <p class="muted small">A 4px base. Gaps inside a component use 1 to 3; between components 4 to 5; between sections 6 to 7.</p>
+    <div class="space-row"><i style="width:4px"></i><code>--space-1</code> 4</div>
+    <div class="space-row"><i style="width:8px"></i><code>--space-2</code> 8</div>
+    <div class="space-row"><i style="width:12px"></i><code>--space-3</code> 12</div>
+    <div class="space-row"><i style="width:16px"></i><code>--space-4</code> 16</div>
+    <div class="space-row"><i style="width:24px"></i><code>--space-5</code> 24</div>
+    <div class="space-row"><i style="width:32px"></i><code>--space-6</code> 32</div>
+    <div class="space-row"><i style="width:48px"></i><code>--space-7</code> 48</div>
+
+    <h2 style="margin-top:var(--space-6)">Radii</h2>
+    <div class="radius-row">
+      <div style="border-radius:var(--radius-sm)">sm 4</div>
+      <div style="border-radius:var(--radius-md)">md 8</div>
+      <div style="border-radius:var(--radius-lg)">lg 12</div>
+      <div style="border-radius:var(--radius-pill)">pill</div>
+    </div>
+  </section>
+
+  <section class="block" id="components">
+    <h2>Buttons</h2>
+    <p class="muted small">One primary button per view. <code>.btn</code> plus a variant; <code>.btn-sm</code> in tables.</p>
+    <div class="row">
+      <button class="btn btn-primary" type="button">Save changes</button>
+      <button class="btn btn-secondary" type="button">Cancel</button>
+      <button class="btn btn-ghost" type="button">Learn more</button>
+      <button class="btn btn-danger" type="button">Delete</button>
+      <button class="btn btn-primary" type="button" disabled>Disabled</button>
+      <button class="btn btn-secondary btn-sm" type="button">Small</button>
+    </div>
+
+    <h2 style="margin-top:var(--space-6)">Inputs</h2>
+    <form onsubmit="return false">
+      <div class="field"><label for="f-name">Name</label><input class="input" id="f-name" value="Ada Lovelace"><span class="hint">As it appears on invoices.</span></div>
+      <div class="field invalid"><label for="f-mail">Email</label><input class="input" id="f-mail" value="ada@" aria-invalid="true"><span class="hint">Enter a full email address.</span></div>
+      <div class="field"><label for="f-plan">Plan</label><select class="input" id="f-plan"><option>Team</option><option>Business</option></select></div>
+      <div class="field"><label for="f-note">Note</label><textarea class="input" id="f-note" rows="3">Ships on Monday.</textarea></div>
+      <label class="check"><input type="checkbox" checked> Email me when it changes</label>
+    </form>
+
+    <h2 style="margin-top:var(--space-6)">Table</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Order</th><th>Customer</th><th>Status</th><th class="num">Total</th><th></th></tr></thead>
+        <tbody>
+          <tr><td>#1042</td><td>Northwind</td><td><span class="badge badge-ok">Paid</span></td><td class="num">1,240.00</td><td><button class="btn btn-secondary btn-sm" type="button">Open</button></td></tr>
+          <tr><td>#1041</td><td>Contoso</td><td><span class="badge badge-warn">Pending</span></td><td class="num">310.50</td><td><button class="btn btn-secondary btn-sm" type="button">Open</button></td></tr>
+          <tr><td>#1040</td><td>Fabrikam</td><td><span class="badge badge-bad">Failed</span></td><td class="num">89.99</td><td><button class="btn btn-secondary btn-sm" type="button">Open</button></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted small" style="margin-top:var(--space-2)">Sample data.</p>
+
+    <h2 style="margin-top:var(--space-6)">Cards</h2>
+    <div class="grid">
+      <div class="card"><h3>Revenue</h3><div class="stat">48.2k</div><p class="muted small">Up 12% on last month</p></div>
+      <div class="card"><h3>Open orders</h3><div class="stat">126</div><p class="muted small">9 need attention</p></div>
+      <div class="card"><h3>Customers</h3><div class="stat">2,904</div><p class="muted small">31 joined this week</p></div>
+    </div>
+
+    <h2 style="margin-top:var(--space-6)">Alerts</h2>
+    <div class="alert alert-info" role="status"><div><strong>Heads up</strong>The export runs overnight.</div></div>
+    <div class="alert alert-success" role="status"><div><strong>Saved</strong>Your changes are live.</div></div>
+    <div class="alert alert-warning" role="status"><div><strong>Almost full</strong>You have used 90% of your storage.</div></div>
+    <div class="alert alert-danger" role="alert"><div><strong>Payment failed</strong>Update the card to keep the account active.</div></div>
+
+    <h2 style="margin-top:var(--space-6)">Empty state</h2>
+    <div class="empty">
+      <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18"/></svg>
+      <h3>No invoices yet</h3>
+      <p>Invoices appear here once you bill a customer.</p>
+      <button class="btn btn-primary" type="button">Create invoice</button>
+    </div>
+  </section>
+
+  <section class="block" id="screen">
+    <h2>Sample screen</h2>
+    <p class="muted small">How the parts fit: side navigation, a header with one primary action, stats, an alert and a table.</p>
+    <div class="screen">
+      <aside aria-label="Sections">
+        <a href="#screen" aria-current="page">Orders</a>
+        <a href="#screen">Customers</a>
+        <a href="#screen">Products</a>
+        <a href="#screen">Settings</a>
+      </aside>
+      <div class="content">
+        <header><h2>Orders</h2><div class="row"><input class="input" aria-label="Search orders" placeholder="Search orders"><button class="btn btn-primary" type="button">New order</button></div></header>
+        <div class="grid">
+          <div class="card"><h3>Today</h3><div class="stat">18</div></div>
+          <div class="card"><h3>This week</h3><div class="stat">96</div></div>
+        </div>
+        <div class="alert alert-warning" role="status"><div>2 orders are waiting for payment.</div></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Order</th><th>Customer</th><th>Status</th><th class="num">Total</th></tr></thead>
+            <tbody>
+              <tr><td>#1042</td><td>Northwind</td><td><span class="badge badge-ok">Paid</span></td><td class="num">1,240.00</td></tr>
+              <tr><td>#1041</td><td>Contoso</td><td><span class="badge badge-warn">Pending</span></td><td class="num">310.50</td></tr>
+              <tr><td>#1039</td><td>Tailspin</td><td><span class="badge badge-info">Draft</span></td><td class="num">72.00</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+</body>
+</html>

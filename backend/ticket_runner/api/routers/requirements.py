@@ -9,9 +9,14 @@ from ...db import Connection
 from ... import php
 from ..deps import SIGNED_IN, Db, ok, reconcile, require_project_member, require_project_owner, user_of, via_bearer
 from ..forms import read_body, text
+from ..openapi import MEMBER, OWNER, PROPOSE, SIGNED_IN_ERRORS, describe
+from .. import schemas as s
+from ..schemas import json_body
 from .proposals import send_proposal
 
-router = APIRouter(prefix="/api/projects", tags=["requirements"], dependencies=SIGNED_IN)
+PROPOSAL_202 = {202: {"model": s.ProposalSent, "description": "The caller is a member: the change waits for an owner."}}
+
+router = APIRouter(prefix="/api/projects", tags=["requirements"], dependencies=SIGNED_IN, responses=SIGNED_IN_ERRORS)
 
 STATES = {
     "none": "No ticket",
@@ -52,7 +57,11 @@ def draft_out(draft: dict) -> dict:
     }
 
 
-@router.get("/{project_id}/requirements")
+@router.get("/{project_id}/requirements", summary="List the requirements with their coverage", response_model=s.RequirementsPageOut,
+            description=describe(MEMBER, """\
+The catalogue: each requirement with the tickets that deliver it and its state (none, todo, in_progress,
+in_review, done), the open drafts, and the kinds and priorities the form offers. Filters: ?state= (one of the
+states, or unproved) and ?kind=."""))
 def requirements_page(project_id: int, request: Request, state: str = "", kind: str = "", db: Connection = Db):
     from ...services.drafts import list_drafts, open_draft_requirement_ids
     from ...services.projects import project_runner_on
@@ -129,7 +138,14 @@ def _log(db: Connection, request: Request, project_id: int, kind: str, detail: d
     log_event(db, project_id, "", user_of(request), kind, {**detail, "via": "agent" if via_bearer(request) else "web"})
 
 
-@router.post("/{project_id}/requirements")
+@router.post("/{project_id}/requirements", status_code=201, summary="Add a requirement", response_model=s.RequirementSaved,
+             openapi_extra=json_body(s.RequirementIn, form_too=True), responses=PROPOSAL_202,
+             description=describe(PROPOSE, """\
+`{kind, text, priority?, area?, id?, source?}`. An empty id gets the next free one for the kind and area
+(FR-03, or FR-RSK-03 with area RSK). 400 when: the text is empty or over 2000 characters ("A requirement needs a
+text of 1 to 2000 characters."), the kind is not one of the seven ("Choose a requirement type."), the priority is
+not must, should, could or empty, the source is over 200 characters, the area is not up to 10 letters or digits,
+the id does not look like FR-REG-04, or the id is already taken."""))
 async def requirement_add(project_id: int, request: Request, db: Connection = Db):
     """kind, priority, area, id (empty = next free), text, source."""
     from ...services.reqcatalog import add_requirement
@@ -144,7 +160,9 @@ async def requirement_add(project_id: int, request: Request, db: Connection = Db
     return ok({"id": new, "notice": "Added " + new + "."}, 201)
 
 
-@router.put("/{project_id}/requirements/{rid}")
+@router.put("/{project_id}/requirements/{rid}", summary="Change a requirement", response_model=s.RequirementSaved,
+            openapi_extra=json_body(s.RequirementEditIn, form_too=True), responses=PROPOSAL_202,
+            description=describe(PROPOSE, "`{kind, text, priority?, source?}`; the id never changes. Same checks as adding one."))
 async def requirement_update(project_id: int, rid: str, request: Request, db: Connection = Db):
     from ...services.reqcatalog import update_requirement
 
@@ -159,7 +177,10 @@ async def requirement_update(project_id: int, rid: str, request: Request, db: Co
     return ok({"id": rid, "notice": "Saved " + rid + "."})
 
 
-@router.delete("/{project_id}/requirements/{rid}")
+@router.delete("/{project_id}/requirements/{rid}", summary="Delete a requirement", response_model=s.RequirementSaved,
+               responses=PROPOSAL_202,
+               description=describe(PROPOSE, "Refused (400) while a ticket lists it or an open draft works on it. A member "
+                                             "may send ?reason= (or a JSON body with reason)."))
 async def requirement_delete(project_id: int, rid: str, request: Request, db: Connection = Db):
     from ...services.reqcatalog import delete_requirement
 
@@ -175,7 +196,12 @@ async def requirement_delete(project_id: int, rid: str, request: Request, db: Co
 
 # --- drafts ------------------------------------------------------------------------------------------
 
-@router.post("/{project_id}/drafts")
+@router.post("/{project_id}/drafts", status_code=201, summary="Draft tickets from requirements", response_model=s.DraftQueued,
+             openapi_extra=json_body(s.DraftQueueIn), responses=PROPOSAL_202,
+             description=describe(PROPOSE, """\
+Queue a draft: an agent reads the requirements and proposes tickets for them. For a GitHub project the draft is
+a job (`kind: draft`) the next `trun work` of a project member takes. When it is ready, an owner reads its plan
+(GET .../requirements, drafts[].plan) and accepts or discards it."""))
 async def draft_queue(project_id: int, request: Request, db: Connection = Db):
     """ids: the ticked requirement ids; note: optional."""
     from ...services.drafts import queue_draft
@@ -189,7 +215,9 @@ async def draft_queue(project_id: int, request: Request, db: Connection = Db):
     return ok({"id": queued, "notice": "Draft " + str(queued) + " is queued. The runner starts the agent on its next check."}, 201)
 
 
-@router.post("/{project_id}/drafts/{draft_id}/accept")
+@router.post("/{project_id}/drafts/{draft_id}/accept", summary="Accept a ready draft", response_model=s.DraftAccepted,
+             description=describe(OWNER, "Creates the draft's tickets on the board as to do, after checking them again "
+                                         "against the board as it is now."))
 def draft_accept(project_id: int, draft_id: int, request: Request, db: Connection = Db):
     from ...services.drafts import accept_draft
 
@@ -201,7 +229,8 @@ def draft_accept(project_id: int, draft_id: int, request: Request, db: Connectio
     return ok({"id": draft_id, "created": created, "notice": notice})
 
 
-@router.post("/{project_id}/drafts/{draft_id}/discard")
+@router.post("/{project_id}/drafts/{draft_id}/discard", summary="Discard a draft", response_model=s.DraftNotice,
+             description=describe(OWNER))
 def draft_discard(project_id: int, draft_id: int, request: Request, db: Connection = Db):
     from ...services.drafts import discard_draft
 
@@ -210,7 +239,8 @@ def draft_discard(project_id: int, draft_id: int, request: Request, db: Connecti
     return ok({"id": draft_id, "notice": "Draft " + str(draft_id) + " discarded."})
 
 
-@router.post("/{project_id}/drafts/{draft_id}/retry")
+@router.post("/{project_id}/drafts/{draft_id}/retry", summary="Queue a failed draft again", response_model=s.DraftNotice,
+             description=describe(OWNER))
 def draft_retry(project_id: int, draft_id: int, request: Request, db: Connection = Db):
     from ...services.drafts import retry_draft
 

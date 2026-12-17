@@ -456,7 +456,8 @@ TABLES: dict[str, str] = {
         approved_at TEXT NOT NULL DEFAULT '',
         merge_run_id TEXT NOT NULL DEFAULT '',
         merge_lease_expires_at TEXT NOT NULL DEFAULT '',
-        merge_failures INTEGER NOT NULL DEFAULT 0
+        merge_failures INTEGER NOT NULL DEFAULT 0,
+        kind TEXT NOT NULL DEFAULT ''
     )""",
     "ticket_seq": """(
         id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -506,7 +507,9 @@ TABLES: dict[str, str] = {
         config_json TEXT NOT NULL DEFAULT '',
         config_error TEXT NOT NULL DEFAULT '',
         config_warnings TEXT NOT NULL DEFAULT '',
-        config_checked_at TEXT NOT NULL DEFAULT ''
+        config_checked_at TEXT NOT NULL DEFAULT '',
+        design_skipped INTEGER NOT NULL DEFAULT 0,
+        design_request TEXT NOT NULL DEFAULT ''
     )""",
     "project_documents": f"""(
         id {ID},
@@ -598,6 +601,16 @@ TABLES: dict[str, str] = {
         kind TEXT NOT NULL DEFAULT 'always',
         fetched_at TEXT NOT NULL,
         UNIQUE (project_id, path)
+    )""",
+    # The design page ticket-runner.yml names (design:, default docs/design.html), read from the base branch like the
+    # skills. No row: the repository has no such file (or it was never read).
+    "project_design_cache": """(
+        project_id BIGINT PRIMARY KEY,
+        path TEXT NOT NULL,
+        sha TEXT NOT NULL DEFAULT '',
+        size BIGINT NOT NULL DEFAULT 0,
+        content TEXT NOT NULL DEFAULT '',
+        fetched_at TEXT NOT NULL
     )""",
     "github_deliveries": """(
         delivery_id TEXT PRIMARY KEY,

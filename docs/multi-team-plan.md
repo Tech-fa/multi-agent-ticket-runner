@@ -173,6 +173,7 @@ pull_request:
   skill_must_change: .agents/skills/project/SKILL.md
 review:
   merge_method: squash
+design: docs/design.html  # the project's look (docs/design.md); this is the default
 ```
 
 - The skill-declared sections, build commands, cleanup and after-merge commands that are parsed out of the

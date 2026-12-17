@@ -12,6 +12,7 @@ ${blocks}
 
 ${skills}
 
+${design}
 ## How to review
 
 1. In a fresh clone at `<clone>`, check out the pull request: `gh pr checkout ${pr_number}`.

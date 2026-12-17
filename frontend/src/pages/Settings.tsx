@@ -4,11 +4,13 @@ import { useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import { api, messageOf, seg } from '../api'
+import { DesignCard } from '../components/Design'
 import { Avatar, Shell } from '../components/Shell'
 import { useSession, useTitle } from '../hooks'
 import { useFlash } from '../flashContext'
 import type { ExportFile, GitHubView, Member, Project, ProjectDetail, ProjectDocument, SkillContent } from '../types'
 import { useRun } from '../useRun'
+import { useDesign } from '../design'
 
 export function SettingsPage() {
   const projectId = Number(useParams().id ?? 0)
@@ -44,6 +46,7 @@ export function SettingsPage() {
             <ProjectForm key={'p' + detail.data.project.id + detail.data.project.updated_at} project={detail.data.project} checkouts={detail.data.checkouts} readOnly={!canEdit} />
             {canEdit && <MemberList projectId={projectId} isAdmin={isAdmin} />}
             <GitHubPanel projectId={projectId} canEdit={canEdit} />
+            <DesignCard projectId={projectId} />
             {canEdit && <ExportPanel projectId={projectId} />}
             <Documents projectId={projectId} documents={detail.data.documents} readOnly={!canEdit} />
             <StylePage key={'s' + detail.data.style.length} projectId={projectId} style={detail.data.style} url={detail.data.style_page_url} readOnly={!canEdit} />
@@ -377,11 +380,33 @@ function StylePage({ projectId, style, url, readOnly }: { projectId: number; sty
   const [text, setText] = useState(style)
   const [confirm, setConfirm] = useState(false)
   const { run, busy } = useRun()
+  const design = useDesign(projectId).data?.design
+  const repoPage = design?.state === 'ready' && design.html_url ? design.html_url : ''
+
+  if (repoPage !== '' && design) {
+    // The repository's design page is this project's look; the stored style page is only the fallback.
+    return (
+      <section className="editor" id="style">
+        <h2>Style page</h2>
+        <p className="hint">This project's look is the repository's design page, <code>{design.path}</code>, read from the base branch. Agents change it in pull requests.</p>
+        <p><a href={repoPage} target="_blank" rel="noopener noreferrer">Open the design page in a new tab</a></p>
+        {/* The page's own scripts run, with an opaque origin: it cannot reach this app. */}
+        <iframe className="style-preview" title="Design page" src={repoPage} sandbox="allow-scripts"></iframe>
+        {style !== '' && <p className="hint">The style page stored here is no longer used for this project. Remove it, or keep it for reference.</p>}
+        {!readOnly && style !== '' && (
+          <form className="delete" onSubmit={(e) => { e.preventDefault(); void run(() => api.del(`/api/projects/${projectId}/style`)) }}>
+            <label className="check"><input type="checkbox" required checked={confirm} onChange={(e) => setConfirm(e.target.checked)} /> Remove the stored style page</label>
+            <button type="submit" className="danger" disabled={busy}>Remove style page</button>
+          </form>
+        )}
+      </section>
+    )
+  }
 
   return (
     <section className="editor" id="style">
       <h2>Style page <span className="hint">(optional)</span></h2>
-      <p className="hint">One HTML page that shows how this project looks: colours, type, spacing, components and screen layouts. The agent reads it before it builds any UI and makes its work match. Edit it here; every ticket started after you save uses the new version. Leave it empty if the project has no UI.</p>
+      <p className="hint">For a project without a GitHub repository. With one, the design page in the repository (Design above) is the look instead. One HTML page that shows how this project looks: colours, type, spacing, components and screen layouts. The agent reads it before it builds any UI and makes its work match. Edit it here; every ticket started after you save uses the new version. Leave it empty if the project has no UI.</p>
       {style !== '' && url !== '' && (
         <>
           <p><a href={url} target="_blank" rel="noopener noreferrer">Open the style page in a new tab</a></p>

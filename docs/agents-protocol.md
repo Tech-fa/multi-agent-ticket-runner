@@ -66,7 +66,9 @@ POST /api/jobs/next ──► 200 job (or 204: nothing to do; wait and ask again
 3. Implementations follow the board's claim order: tickets assigned to this user first (tickets assigned to
    someone else are skipped), then tickets sent back by review (the original author first), then the board
    position, age and file order. Dependencies must be done, and the project's parallel limit counts every ticket
-   in progress, from everyone.
+   in progress, from everyone. While the project's design ticket is open (and the repository has no design page
+   yet), it is the only implementation handed out for that project; reviews, merges and drafts go on
+   ([design.md](design.md)).
 4. A queued requirement draft only when there is nothing else.
 
 `kinds` narrows it: `{"kinds": ["review", "merge"]}` for a reviews-only machine (`trun work --reviews-only`).

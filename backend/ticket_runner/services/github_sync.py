@@ -74,7 +74,7 @@ class RepoNotInstalled(ValueError):
 
 
 def set_project_repo(db: Connection, project_id: int, github_repo: str, installation_id: int | None) -> None:
-    """Link (or unlink, with '') a project to a repository. A new repository forgets the old config and skills."""
+    """Link (or unlink, with '') a project to a repository. A new repository forgets the old config, skills and design page."""
     row = fetch_one(db, "SELECT github_repo FROM projects WHERE id = :id", {"id": project_id})
     if row is None:
         raise ValueError("That project does not exist.")
@@ -87,6 +87,7 @@ def set_project_repo(db: Connection, project_id: int, github_repo: str, installa
             db.execute("""UPDATE projects SET config_sha = '', config_json = '', config_error = '', config_warnings = '',
                            config_checked_at = '', default_branch = '' WHERE id = :id""", {"id": project_id})
             db.execute("DELETE FROM project_skill_cache WHERE project_id = :id", {"id": project_id})
+            db.execute("DELETE FROM project_design_cache WHERE project_id = :id", {"id": project_id})
 
 
 def set_review_threshold(db: Connection, project_id: int, raw: str) -> None:

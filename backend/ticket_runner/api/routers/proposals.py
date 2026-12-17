@@ -14,8 +14,13 @@ from starlette.datastructures import UploadFile
 from ...db import Connection
 from ..deps import SIGNED_IN, ApiError, Db, Json, confirmed, ok, require_project_member, user_of, via_bearer
 from ..forms import php_files, read_body, text
+from ..openapi import ANY, MEMBER, OWNER, SIGNED_IN_ERRORS, describe
+from .. import schemas as s
+from ..schemas import json_body
 
-router = APIRouter(prefix="/api", tags=["proposals"], dependencies=SIGNED_IN)
+router = APIRouter(prefix="/api", tags=["proposals"], dependencies=SIGNED_IN, responses=SIGNED_IN_ERRORS)
+
+STALE_409 = {409: {"model": s.StaleOut, "description": "The target changed since the proposal was made. Approve with force, or reject."}}
 
 SENT = "Sent to the project owners for approval."
 
@@ -83,7 +88,9 @@ def _decider(db: Connection, request: Request, id: int) -> dict:
     return row
 
 
-@router.get("/projects/{project_id}/proposals")
+@router.get("/projects/{project_id}/proposals", summary="List a project's proposals", response_model=s.ProposalsOut,
+            description=describe(MEMBER, "Owners and the admin see every proposal of the project; a member sees their "
+                                         "own. ?status=pending|approved|rejected|withdrawn."))
 def project_proposals(project_id: int, request: Request, status: str = "", db: Connection = Db):
     """Owners see every proposal of the project; members see their own."""
     from ...services.proposals import list_proposals, pending_count
@@ -100,14 +107,16 @@ def project_proposals(project_id: int, request: Request, status: str = "", db: C
     })
 
 
-@router.get("/me/proposals")
+@router.get("/me/proposals", summary="List your own proposals", response_model=s.MyProposalsOut,
+            description=describe(ANY, "Across all projects. ?status= filters."))
 def my_proposals(request: Request, status: str = "", db: Connection = Db):
     from ...services.proposals import list_proposals
 
     return ok({"proposals": list_proposals(db, None, status or None, int(user_of(request)["id"]))})
 
 
-@router.get("/proposals/{id}")
+@router.get("/proposals/{id}", summary="Get a proposal", response_model=s.ProposalGetOut,
+            description=describe(MEMBER + " A member sees only their own."))
 def proposal_get(id: int, request: Request, db: Connection = Db):
     from ...services.members import project_role
     from ...services.proposals import proposal_out
@@ -117,7 +126,9 @@ def proposal_get(id: int, request: Request, db: Connection = Db):
     return ok({"proposal": proposal_out(db, row), "can_decide": role in ("owner", "admin")})
 
 
-@router.post("/proposals/{id}/approve")
+@router.post("/proposals/{id}/approve", summary="Approve a proposal", response_model=s.ProposalDecided,
+             openapi_extra=json_body(s.ProposalApproveIn, required=False), responses=STALE_409,
+             description=describe(OWNER, "Applies the change (or the owner's edited payload) as if the owner made it."))
 async def proposal_approve(id: int, request: Request, db: Connection = Db):
     """{payload?, note?, force?}. payload: the owner's edited version (same shape as the proposal's)."""
     from ...services.proposals import approve, proposal_out
@@ -160,7 +171,8 @@ def _applied(out: dict) -> str:
     return ""
 
 
-@router.post("/proposals/{id}/reject")
+@router.post("/proposals/{id}/reject", summary="Reject a proposal", response_model=s.ProposalDecided,
+             openapi_extra=json_body(s.NoteIn, required=False), responses=STALE_409, description=describe(OWNER))
 async def proposal_reject(id: int, request: Request, db: Connection = Db):
     from ...services.proposals import proposal_out, reject
 
@@ -170,7 +182,8 @@ async def proposal_reject(id: int, request: Request, db: Connection = Db):
                                "notice": "Rejected."}))
 
 
-@router.post("/proposals/{id}/withdraw")
+@router.post("/proposals/{id}/withdraw", summary="Withdraw your proposal", response_model=s.ProposalDecided,
+             responses=STALE_409, description=describe(ANY + " Only the proposer, while it is pending."))
 def proposal_withdraw(id: int, request: Request, db: Connection = Db):
     from ...services.proposals import proposal_out, withdraw
 
@@ -178,7 +191,8 @@ def proposal_withdraw(id: int, request: Request, db: Connection = Db):
     return _errors(lambda: ok({"proposal": proposal_out(db, withdraw(db, user_of(request), id)), "notice": "Withdrawn."}))
 
 
-@router.get("/tickets/{key}/history")
+@router.get("/tickets/{key}/history", summary="A ticket's history", response_model=s.TicketHistoryOut,
+            description=describe(MEMBER, "The ticket's events, oldest first."))
 def ticket_history(key: str, request: Request, db: Connection = Db):
     """The ticket's events, oldest first (members)."""
     from ...services.events import ticket_history as history

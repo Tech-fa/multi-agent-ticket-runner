@@ -15,8 +15,14 @@ from fastapi.responses import Response
 from ...db import Connection
 from ..deps import SIGNED_IN, ApiError, Db, ok, user_of
 from ..forms import read_body, text
+from ..openapi import ANY, OWNER, SIGNED_IN_ERRORS, describe, errors
+from .. import schemas as s
+from ..schemas import json_body
 
-router = APIRouter(prefix="/api", tags=["jobs"], dependencies=SIGNED_IN)
+router = APIRouter(prefix="/api", tags=["jobs"], dependencies=SIGNED_IN, responses=SIGNED_IN_ERRORS)
+
+ENDED_409 = errors(409)
+RUN = " The run must be yours (404 otherwise); a run that already ended is 409."
 
 
 def _call(fn, *args, **kwargs) -> Any:
@@ -46,7 +52,16 @@ def _usage(body: dict) -> Any:
     return body.get("usage")
 
 
-@router.post("/jobs/next")
+@router.post("/jobs/next", summary="Take the next job", response_model=s.JobOut, openapi_extra=json_body(s.JobsNextIn),
+             responses={204: {"description": "Nothing to do now."},
+                        429: {"model": s.BudgetReachedOut, "description": "Your token budget for this period is reached "
+                                                                          "(Retry-After says when it resets)."}},
+             description=describe(ANY, """\
+What `trun work` calls. One job from the projects you are an approved member of (or only project_id), with a
+lease you keep with heartbeats: a merge first (no agent needed), then reviews and implementations taking turns
+(reviews first when review_threshold of them wait), and a draft when there is neither. Two agents never get the
+same job. 204 when there is nothing to do. When your token budget is reached only merges are handed out (else
+429). See docs/agents-protocol.md."""))
 async def jobs_next(request: Request, db: Connection = Db):
     """{machine, agent, kinds?, project_id?, interactive?} -> 200 job, or 204 when there is nothing to do, or 429
     {error, reason: "budget", budget} (with Retry-After) when the user's token budget is reached and there is
@@ -73,7 +88,9 @@ async def jobs_next(request: Request, db: Connection = Db):
     return ok(job)
 
 
-@router.post("/jobs/{run_id}/heartbeat")
+@router.post("/jobs/{run_id}/heartbeat", summary="Keep a job's lease", response_model=s.LeaseOut,
+             openapi_extra=json_body(s.UsageBody, required=False), responses=ENDED_409,
+             description=describe(ANY + RUN, "Extends the lease. May carry the usage so far."))
 async def jobs_heartbeat(run_id: str, request: Request, db: Connection = Db):
     from ...services.jobs import heartbeat
 
@@ -81,7 +98,8 @@ async def jobs_heartbeat(run_id: str, request: Request, db: Connection = Db):
     return ok(_call(heartbeat, db, user_of(request), run_id, _usage(body)))
 
 
-@router.post("/jobs/{run_id}/log")
+@router.post("/jobs/{run_id}/log", summary="Append to a job's log", response_model=s.LogOut,
+             openapi_extra=json_body(s.LogIn), responses=ENDED_409, description=describe(ANY + RUN))
 async def jobs_log(run_id: str, request: Request, db: Connection = Db):
     from ...services.jobs import append_log
 
@@ -89,7 +107,9 @@ async def jobs_log(run_id: str, request: Request, db: Connection = Db):
     return ok(_call(append_log, db, user_of(request), run_id, body.get("lines")))
 
 
-@router.post("/jobs/{run_id}/usage")
+@router.post("/jobs/{run_id}/usage", summary="Send a job's final token usage", response_model=s.UsageOut,
+             openapi_extra=json_body(s.UsageBody),
+             description=describe(ANY + " The run must be yours.", "Accepted up to an hour after the run ended."))
 async def jobs_usage(run_id: str, request: Request, db: Connection = Db):
     """{usage}: the final totals of a run that may already have ended (within the hour)."""
     from ...services.jobs import final_usage
@@ -98,7 +118,9 @@ async def jobs_usage(run_id: str, request: Request, db: Connection = Db):
     return ok(_call(final_usage, db, user_of(request), run_id, _usage(body)))
 
 
-@router.post("/jobs/{run_id}/release")
+@router.post("/jobs/{run_id}/release", summary="Give a job back", response_model=s.RunNotice,
+             openapi_extra=json_body(s.ReleaseIn, required=False), responses=ENDED_409,
+             description=describe(ANY + RUN, "The ticket goes back to the queue (or the draft is queued again)."))
 async def jobs_release(run_id: str, request: Request, db: Connection = Db):
     from ...services.jobs import release
 
@@ -106,7 +128,18 @@ async def jobs_release(run_id: str, request: Request, db: Connection = Db):
     return ok(_call(release, db, user_of(request), run_id, text(body, "reason"), _usage(body)))
 
 
-@router.post("/jobs/{run_id}/report")
+@router.post("/jobs/{run_id}/report", summary="Report a job's result", response_model=s.ReportOut,
+             openapi_extra=json_body(s.ReportIn), responses=ENDED_409,
+             description=describe(ANY + RUN, """\
+kind:
+- done: `{pr_urls: [url] (or pr: url), test_cmd, test_output?}`. The server checks the pull request through the
+  GitHub App; a problem is a 400 and the ticket stays in progress.
+- need_help: `{note}`
+- review: `{outcome: approved|changes_requested|commented_approve, merged?, note?}`
+- draft: `{answer: object|string}`
+- merge: `{merged: bool, error?}`
+
+Each may carry usage."""))
 async def jobs_report(run_id: str, request: Request, db: Connection = Db):
     """{kind: done|need_help|review|draft, ...}:
     - done: {pr_urls: [url] (or pr: url), test_cmd, test_output?}
@@ -148,14 +181,16 @@ async def jobs_report(run_id: str, request: Request, db: Connection = Db):
     raise ValueError("kind must be done, need_help, review, draft or merge.")
 
 
-@router.get("/jobs/mine")
+@router.get("/jobs/mine", summary="List your open jobs", response_model=s.RunsOut, description=describe(ANY))
 def jobs_mine(request: Request, db: Connection = Db):
     from ...services.jobs import my_runs
 
     return ok({"runs": my_runs(db, user_of(request))})
 
 
-@router.put("/tickets/{key}/assignee")
+@router.put("/tickets/{key}/assignee", summary="Assign a ticket to a member", response_model=s.AssigneeOut,
+            openapi_extra=json_body(s.AssigneeIn),
+            description=describe(OWNER, "An assigned ticket goes to its assignee's `trun work` first, and to no one else. null unassigns."))
 async def ticket_assignee(key: str, request: Request, db: Connection = Db):
     """{user_id: int|null}. Owner+. The assignee must be an approved member of the ticket's project."""
     from ...services.jobs import set_assignee

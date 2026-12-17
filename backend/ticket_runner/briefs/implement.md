@@ -10,6 +10,7 @@ ${blocks}
 
 ${skills}
 
+${design}
 ${rules}
 
 ## Finish

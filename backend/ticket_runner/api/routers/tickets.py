@@ -28,10 +28,11 @@ from ..deps import (
     via_bearer,
 )
 from ..forms import php_files, post_from_ticket_input, read_body, text
+from ..openapi import MEMBER, OWNER, PROPOSE, SIGNED_IN_ERRORS, describe
 from .projects import project_out
 from .proposals import send_proposal
 
-router = APIRouter(prefix="/api", tags=["tickets"], dependencies=SIGNED_IN)
+router = APIRouter(prefix="/api", tags=["tickets"], dependencies=SIGNED_IN, responses=SIGNED_IN_ERRORS)
 
 EPIC_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,19}")
 HOST_RE = re.compile(r"https://(?:github\.com|bitbucket\.org)/")
@@ -228,7 +229,7 @@ def _log(db: Connection, request: Request, project_id: int, key: str, kind: str,
 
 # --- the board ---------------------------------------------------------------------------------------
 
-@router.get("/projects/{project_id}/board")
+@router.get("/projects/{project_id}/board", summary="The board", description=describe(MEMBER, "Every ticket by column. ?epic= filters."))
 def board(project_id: int, request: Request, epic: str = "", db: Connection = Db):
     from ...services.forge import forge_checkout_problem
     from ...services.jobs import board_fields
@@ -343,7 +344,7 @@ def form_options(db: Connection, project_id: int, self_key: str, input: dict) ->
     }
 
 
-@router.get("/projects/{project_id}/ticket-form")
+@router.get("/projects/{project_id}/ticket-form", summary="A blank ticket form", description=describe(MEMBER, "The \"input\" shape POST .../tickets takes. ?bug_of=KEY pre-fills a bug report."))
 def new_ticket_form(project_id: int, request: Request, epic: str = "", bug_of: str = "", db: Connection = Db):
     """The blank form behind the plus button. bug_of pre-fills "Report a bug in this ticket"."""
     from ...services.tickets import list_tickets, ticket_input_from_row
@@ -361,7 +362,7 @@ def new_ticket_form(project_id: int, request: Request, epic: str = "", bug_of: s
     return ok({"input": input, "details_open": True, "options": form_options(db, project_id, "", input)})
 
 
-@router.get("/tickets/{key}")
+@router.get("/tickets/{key}", summary="Get a ticket", description=describe(MEMBER, "The ticket with its edit form (input is null while it is in progress)."))
 def ticket_get(key: str, request: Request, db: Connection = Db):
     """One ticket with its edit form. input is null while it is in progress (it cannot be edited)."""
     from ...services.tickets import list_ticket_attachments, ticket_form_has_details, ticket_input_from_row
@@ -395,7 +396,7 @@ def ticket_get(key: str, request: Request, db: Connection = Db):
     })
 
 
-@router.post("/projects/{project_id}/tickets")
+@router.post("/projects/{project_id}/tickets", status_code=201, summary="Create a ticket", description=describe(PROPOSE, "JSON (the \"input\" shape of GET .../ticket-form), or multipart with a \"data\" JSON field and files."))
 async def ticket_create(project_id: int, request: Request, db: Connection = Db):
     """Create from the full form. JSON (the "input" shape), or multipart with a "data" JSON field and files."""
     from ...services.tickets import create_ticket_from_form, save_uploaded_files, ticket_input_from_post
@@ -420,7 +421,7 @@ async def ticket_create(project_id: int, request: Request, db: Connection = Db):
     return ok({"key": new_key, "notice": "Added " + new_key + "."}, 201)
 
 
-@router.put("/tickets/{key}")
+@router.put("/tickets/{key}", summary="Change a ticket", description=describe(PROPOSE))
 async def ticket_update(key: str, request: Request, db: Connection = Db):
     from ...services.tickets import save_ticket_edit, save_uploaded_files, ticket_input_from_post
 
@@ -444,7 +445,7 @@ async def ticket_update(key: str, request: Request, db: Connection = Db):
     return ok({"key": key, "notice": "Saved " + key + "."})
 
 
-@router.delete("/tickets/{key}")
+@router.delete("/tickets/{key}", summary="Delete a ticket", description=describe(PROPOSE, "Needs ?confirm=1."))
 async def ticket_delete(key: str, request: Request, confirm: str = "", db: Connection = Db):
     from ...services.tickets import delete_ticket
 
@@ -462,7 +463,7 @@ async def ticket_delete(key: str, request: Request, confirm: str = "", db: Conne
     return ok({"notice": note, "affected": affected})
 
 
-@router.post("/tickets/{key}/move")
+@router.post("/tickets/{key}/move", summary="Move a ticket in its column", description=describe(OWNER, "{direction: up|down|place, position?} (1-based)."))
 async def ticket_move(key: str, request: Request, db: Connection = Db):
     """direction: up, down or place (with position, 1-based)."""
     from ...services.tickets import move_ticket
@@ -479,7 +480,7 @@ async def ticket_move(key: str, request: Request, db: Connection = Db):
     return ok({"key": key})
 
 
-@router.post("/tickets/{key}/requeue")
+@router.post("/tickets/{key}/requeue", summary="Answer a blocked ticket and queue it again", description=describe(PROPOSE, "{answer}"))
 async def ticket_requeue(key: str, request: Request, db: Connection = Db):
     from ...services.tickets import requeue_ticket
 
@@ -492,7 +493,7 @@ async def ticket_requeue(key: str, request: Request, db: Connection = Db):
     return ok({"key": key})
 
 
-@router.post("/tickets/{key}/stop")
+@router.post("/tickets/{key}/stop", summary="Stop a running ticket (legacy)", description=describe(OWNER))
 def ticket_stop(key: str, request: Request, db: Connection = Db):
     from ...services.tickets import stop_running_ticket
 
@@ -503,7 +504,7 @@ def ticket_stop(key: str, request: Request, db: Connection = Db):
 
 # --- files -------------------------------------------------------------------------------------------
 
-@router.post("/tickets/{key}/files")
+@router.post("/tickets/{key}/files", summary="Attach files to a ticket", description=describe(OWNER, "multipart/form-data, files in \"files\"."))
 async def files_upload(key: str, request: Request, db: Connection = Db):
     from ...services.tickets import list_ticket_attachments, save_uploaded_files
 
@@ -516,7 +517,7 @@ async def files_upload(key: str, request: Request, db: Connection = Db):
     return ok({"files": [attachment_out(f) for f in list_ticket_attachments(db, key)]}, 201)
 
 
-@router.delete("/files/{file_id}")
+@router.delete("/files/{file_id}", summary="Delete an attachment", description=describe(OWNER))
 def file_remove(file_id: int, request: Request, db: Connection = Db):
     from ...db import fetch_value
     from ...services.tickets import delete_attachment
@@ -530,7 +531,7 @@ def file_remove(file_id: int, request: Request, db: Connection = Db):
 
 # --- chat --------------------------------------------------------------------------------------------
 
-@router.get("/tickets/{key}/chat")
+@router.get("/tickets/{key}/chat", summary="A ticket's agent chat log", description=describe(MEMBER))
 def ticket_chat(key: str, request: Request, db: Connection = Db):
     from ...services.runner import ticket_agent_file, ticket_chat_entries
 

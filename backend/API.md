@@ -1,9 +1,20 @@
 # Ticket runner JSON API
 
-Replaces the PHP pages (`public/*.php`). Served by `ticket_runner.api.app:app`
-(`.venv/bin/uvicorn ticket_runner.api.app:app --port 8000`). When `frontend/dist/index.html` exists, the
-built SPA is served at `/`. A path that is not a file gets `index.html`, so client routes work. Everything
-under `/api/` is JSON. OpenAPI: `/api/docs`.
+**Start here:**
+
+- **`/api/docs`** on your server: every endpoint with its request and response schema, the auth and role it
+  needs, and a *Try it out* that takes a Bearer token (*Authorize*). The raw document is `/api/openapi.json`. Both
+  are public: the app is open source, the document only describes the routes, and every route still checks
+  the caller.
+- **[docs/getting-started.md](../docs/getting-started.md)**: one project from zero (sign in, token, GitHub App,
+  create the project, ticket-runner.yml, design, requirements, drafts, members, `trun work`, budgets, export),
+  each step with the web app, `trun` and curl.
+- **[docs/design.md](../docs/design.md)**: the design theme endpoints (`/api/design-themes`, `/api/projects/{id}/design`).
+- This file: the details behind each route.
+
+Served by `ticket_runner.api.app:app` (`.venv/bin/uvicorn ticket_runner.api.app:app --port 8000`). When
+`frontend/dist/index.html` exists, the built SPA is served at `/`. A path that is not a file gets `index.html`,
+so client routes work. Everything under `/api/` is JSON. It replaces the PHP pages (`public/*.php`).
 
 ## Conventions
 
@@ -110,15 +121,34 @@ The device code is stored hashed.
 
 ## Projects (project.php, side nav, runner controls)
 
-`Project` = `{id, name, directory, base_branch, checkout_skill, key_prefix, cypress_directory, auto_approve: bool,
-parallel: int, github_repo: "owner/name"|"", installed: bool, review_threshold: int, runner: "on"|"stopping"|"off",
-hue: 0-7, initials, created_at, updated_at, role, can_edit, can_propose}`. In `GET /api/projects` each project also
-has `pending_proposals` (a count for owners and the admin, null for a member).
+`Project` = `{id, name, github_repo: "owner/name"|"", installed: bool, base_branch, key_prefix, parallel: int,
+review_threshold: int, auto_approve: bool, runner: "on"|"stopping"|"off", hue: 0-7, initials, created_at, updated_at,
+role, can_edit, can_propose, directory, checkout_skill, cypress_directory}`. In `GET /api/projects` each project
+also has `pending_proposals` (a count for owners and the admin, null for a member).
+
+**Creating a project** (admin only; the creator becomes its first owner):
+
+```
+POST /api/projects
+{name, github_repo?, base_branch? = "main", key_prefix? = "T", parallel? = 1, review_threshold? = 3, auto_approve? = false}
+```
+
+- `name`: 1 to 80 characters. `key_prefix`: a letter, then letters and digits (tickets are `SH-1`, `SH-2`).
+- `github_repo`: `owner/name` (a github.com URL or `.git` suffix is accepted). It is checked through the GitHub App
+  before anything is created: not installed is 400 with `install_url`; the App not configured on this server is
+  400 (leave `github_repo` out to create the project without a repository). See "GitHub repository" below.
+- `parallel`: tickets in progress at once, 1 to 8. `review_threshold`: 1 to 50, agents review first once that
+  many pull requests wait. `auto_approve`: legacy projects only (merge without a person).
+- Every field is checked before the project is created: a 400 leaves nothing behind.
+- **Legacy fields**, for projects the server's own agent runs from a local checkout: `directory` (an existing
+  directory on the server), `checkout_skill` (a path inside it), `cypress_directory` (an existing directory outside
+  it). Optional; GitHub projects leave them out (they are `""`).
+- `trun project create --name Shop --repo acme/shop [--base main] [--prefix SH]` does the same.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api/projects` | | `{projects: Project[], current_id}`: the projects the user can see. current_id is the session's project, else the first, else null |
-| POST | `/api/projects` | `{name, directory, base_branch="main", checkout_skill, key_prefix="T", cypress_directory, auto_approve?, parallel?, github_repo?, review_threshold?}` | 201 `{project, notice}`. Admin; the creator becomes an owner. See "GitHub repository" below |
+| POST | `/api/projects` | `{name, github_repo?, base_branch="main", key_prefix="T", parallel?, review_threshold?, auto_approve?}`; legacy: `directory`, `checkout_skill`, `cypress_directory` | 201 `{project, notice}`. Admin; the creator becomes an owner. See above |
 | GET | `/api/projects/{id}` | | `{project, checkouts: [{field, label, path, problem, host}], documents: [{id, role, title, body, updated_at}], style, style_page_url}` |
 | PUT | `/api/projects/{id}` | any of the create fields. A field you leave out keeps its value. | `{project, notice}`. An unchanged `github_repo` is not checked again |
 | DELETE | `/api/projects/{id}?confirm=yes` | | `{notice}`. Admin. 400 while it has tickets |
@@ -170,7 +200,8 @@ projects the server runs itself.
           error: "",       // e.g. "ticket-runner.yml line 3 (review.merge_method): must be 'merge', 'squash' or 'rebase'"
           warnings: [],    // e.g. "missing.md was not found on main."
           checked_at},
- skills: [{path, kind, size, sha}]}
+ skills: [{path, kind, size, sha}],
+ design}   // the project's design state, as GET /api/projects/{id}/design (docs/design.md)
 ```
 
 **ticket-runner.yml** (all optional; a missing file means the defaults):
@@ -362,7 +393,29 @@ tickets, epics or other backlog fields. The result has `requirements_only: true`
 | POST | `/api/projects/{id}/drafts/{draft}/retry` | | `{id, notice}` |
 
 For a member, requirement add/edit/delete and draft queue return 202 `{proposal, notice}`. Draft
-accept/discard/retry stay owner-only.
+accept/discard/retry stay owner-only. `trun requirement add --project ID --kind K --text "…"` and
+`trun requirement list --project ID` call these routes.
+
+**Requirement fields** (services/reqcatalog.py):
+
+| Field | Values | Error (400) when wrong |
+|---|---|---|
+| `kind` (required) | `functional`, `non-functional`, `business`, `constraint`, `interface`, `data`, `transition`. An edit may keep an older kind the catalogue already has | "Choose a requirement type." |
+| `text` (required) | 1 to 2000 characters; `\r\n` becomes `\n`, trimmed | "A requirement needs a text of 1 to 2000 characters." |
+| `priority` | `must`, `should`, `could`, or `""` | "Priority must be must, should or could." |
+| `source` | up to 200 characters (whitespace runs become one space) | "The source must be 200 characters or fewer." |
+| `area` (add only) | up to 10 letters or digits, uppercased | "The area is up to 10 letters or digits, like RSK." |
+| `id` (add only) | uppercased; empty = the next free one | "Requirement X needs an id like FR-REG-04." / "X is already a requirement." |
+
+- **Id format:** a letter, up to 9 more letters or digits, then 1 to 3 parts of 1 to 10 letters or digits, each
+  after a `-`: `FR-04`, `FR-REG-04`, `NFR-SEC-01` (regex `[A-Z][A-Z0-9]{0,9}(-[A-Z0-9]{1,10}){1,3}`).
+- **Generated ids:** the kind's prefix, the area if given, then the next number, two digits at least:
+  functional `FR`, non-functional `NFR`, business `BR`, constraint `CON`, interface `IFR`, data `DR`,
+  transition `TR`. `FR-03` after `FR-02`; `FR-RSK-01` with area `RSK`.
+- The id never changes on edit. Delete is refused while a ticket lists the requirement ("X is delivered by …")
+  or an open draft works on it. Edit and delete of an unknown id: "That requirement does not exist."
+- Requirements added here carry `origin: "board"`: a later full import keeps them. A draft takes 1 to 20
+  requirement ids and a note of up to 4000 characters.
 
 The GET response:
 

@@ -20,7 +20,9 @@ from ..config import boot
 from ..db import Connection, close_pools
 from ..version import app_version
 from .deps import ApiError, Db, frontend_dist, ok
+from .routers import design as design_router
 from .routers import auth, budgets, files, github, imports, jobs, map as map_router, members, projects, proposals, requirements, session, style, tickets, tokens, usage
+from . import openapi
 from .session import SessionMiddleware, secret_key
 
 # web_start()'s CSP, plus data: images, GitHub avatars and no plugins. The SPA has no inline script or style.
@@ -65,7 +67,8 @@ def create_app() -> FastAPI:
         yield
         close_pools()  # the request connections go back to Postgres on shutdown
 
-    app = FastAPI(title="Ticket runner", docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json",
+    app = FastAPI(title="Ticket runner API", version=app_version(), description=openapi.DESCRIPTION,
+                  openapi_tags=openapi.TAGS, docs_url=None, redoc_url=None, openapi_url="/api/openapi.json",
                   lifespan=lifespan)
 
     @app.exception_handler(StarletteHTTPException)
@@ -105,6 +108,7 @@ def create_app() -> FastAPI:
     for module in (session, auth, members, tokens, github, projects, style, jobs, tickets, files, imports, requirements, proposals, map_router, usage, budgets):
         app.include_router(module.router)
     app.include_router(tokens.device_router)
+    app.include_router(design_router.router)  # design themes (docs/design.md)
 
     @app.get("/api/health", include_in_schema=False)
     def health(db: Connection = Db):
@@ -113,6 +117,9 @@ def create_app() -> FastAPI:
         database error is a 500 (the psycopg.Error handler)."""
         db.execute("SELECT 1").fetchone()
         return ok({"ok": True, "version": app_version()})
+
+    openapi.install_openapi(app)
+    openapi.add_docs_route(app)  # public, like /api/openapi.json (see openapi.py)
 
     @app.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
     async def api_not_found(rest: str):

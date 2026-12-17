@@ -14,6 +14,7 @@ from fastapi.responses import RedirectResponse
 
 from ...db import Connection
 from ..deps import ApiError, Db
+from ..openapi import PUBLIC, PUBLIC_OP, describe
 from .session import start_user_session
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -43,7 +44,7 @@ def _to_login(error: str) -> RedirectResponse:
     return RedirectResponse("/login?" + urlencode({"error": error}), status_code=303)
 
 
-@router.get("/github/start")
+@router.get("/github/start", summary="Sign in with GitHub (browser)", openapi_extra=PUBLIC_OP, description=describe(PUBLIC, "Redirects to GitHub. ?next= is where to land afterwards."))
 def github_start(request: Request, next: str = "/"):
     from ...services.users import github_authorize_url, github_enabled
 
@@ -55,7 +56,7 @@ def github_start(request: Request, next: str = "/"):
     return RedirectResponse(github_authorize_url(state, callback_url(request)), status_code=303)
 
 
-@router.get("/github/callback")
+@router.get("/github/callback", summary="GitHub sign-in callback", openapi_extra=PUBLIC_OP, description=describe(PUBLIC))
 def github_callback(request: Request, code: str = "", state: str = "", error: str = "", db: Connection = Db):
     from ...services import users
 

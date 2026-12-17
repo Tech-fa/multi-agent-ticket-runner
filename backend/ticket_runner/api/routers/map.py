@@ -8,11 +8,12 @@ from fastapi import APIRouter, Request
 from ...db import Connection
 from ... import php
 from ..deps import SIGNED_IN, Db, ok, require_project_member
+from ..openapi import MEMBER, SIGNED_IN_ERRORS, describe
 
-router = APIRouter(prefix="/api/projects", tags=["map"], dependencies=SIGNED_IN)
+router = APIRouter(prefix="/api/projects", tags=["map"], dependencies=SIGNED_IN, responses=SIGNED_IN_ERRORS)
 
 
-@router.get("/{project_id}/map")
+@router.get("/{project_id}/map", summary="The project map", description=describe(MEMBER))
 def map_data(project_id: int, request: Request, db: Connection = Db):
     """map_view_data() plus the figures map.php computed on the page."""
     from ...services.map import days_label, map_view_data

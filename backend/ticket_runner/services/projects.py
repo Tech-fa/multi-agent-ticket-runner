@@ -197,6 +197,7 @@ def delete_project(db: Connection, id: int) -> None:
         raise ValueError("Delete the tickets on this project first.")
     db.execute("DELETE FROM project_documents WHERE project_id = :id", {"id": id})
     db.execute("DELETE FROM project_skill_cache WHERE project_id = :id", {"id": id})
+    db.execute("DELETE FROM project_design_cache WHERE project_id = :id", {"id": id})
     db.execute("DELETE FROM project_styles WHERE project_id = :id", {"id": id})
     db.execute("DELETE FROM epics WHERE project_id = :id", {"id": id})
     db.execute("DELETE FROM work_item_meta WHERE project_id = :id", {"id": id})

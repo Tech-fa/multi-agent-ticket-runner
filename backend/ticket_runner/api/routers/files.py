@@ -9,11 +9,12 @@ from fastapi.responses import FileResponse
 
 from ...db import Connection
 from ..deps import SIGNED_IN, ApiError, Db, attachments_dir, project_role, user_of
+from ..openapi import MEMBER, SIGNED_IN_ERRORS, describe
 
-router = APIRouter(prefix="/api/files", tags=["files"], dependencies=SIGNED_IN)
+router = APIRouter(prefix="/api/files", tags=["files"], dependencies=SIGNED_IN, responses=SIGNED_IN_ERRORS)
 
 
-@router.get("/{file_id}")
+@router.get("/{file_id}", summary="Download an attachment", description=describe(MEMBER + " (of the ticket's project)"))
 def file_download(file_id: int, request: Request, db: Connection = Db):
     from ...db import fetch_value
     from ...services.tickets import attachment_is_image, find_attachment

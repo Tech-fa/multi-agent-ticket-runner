@@ -9,6 +9,8 @@ from ...db import Connection
 from ..deps import ApiError, Db, csrf_token, ok, require_csrf, same, session_user
 from ..forms import read_body, text
 from ...version import app_version
+from ..openapi import PUBLIC, PUBLIC_OP, describe
+from ..schemas import PasswordLoginIn, json_body
 
 router = APIRouter(prefix="/api/session", tags=["session"])
 
@@ -43,12 +45,12 @@ def start_user_session(request: Request, user_id: int) -> None:
         del request.state.user  # session_user() looks the new user up again
 
 
-@router.get("")
+@router.get("", summary="Who is signed in, and the CSRF token", openapi_extra=PUBLIC_OP, description=describe(PUBLIC, "csrf is the X-CSRF-Token a cookie request that changes something sends."))
 def session_get(request: Request, db: Connection = Db):
     return ok(session_state(db, request))
 
 
-@router.post("/login", dependencies=[Depends(require_csrf)])
+@router.post("/login", dependencies=[Depends(require_csrf)], summary="Password login (break-glass)", openapi_extra={**json_body(PasswordLoginIn), **PUBLIC_OP}, description=describe(PUBLIC + " Needs X-CSRF-Token.", "{username, password}: APP_USERNAME / APP_PASSWORD, only when both are set. Signs in as a local admin."))
 async def login(request: Request, db: Connection = Db):
     """The break-glass login: APP_USERNAME / APP_PASSWORD, only when both are set. Signs in as a local admin."""
     from ...services.users import local_admin_user, password_login
@@ -68,7 +70,7 @@ async def login(request: Request, db: Connection = Db):
     return ok(session_state(db, request))
 
 
-@router.post("/logout", dependencies=[Depends(require_csrf)])
+@router.post("/logout", dependencies=[Depends(require_csrf)], summary="Sign out", openapi_extra=PUBLIC_OP, description=describe(PUBLIC + " Needs X-CSRF-Token."))
 def logout(request: Request, db: Connection = Db):
     request.session.clear()
     request.state.user = None

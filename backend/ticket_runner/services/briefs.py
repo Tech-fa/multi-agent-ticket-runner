@@ -123,6 +123,8 @@ def rules_block(key: str, base: str, config: dict, ticket: dict | None = None) -
 
 
 def implement_brief(db: Connection, project: dict, ticket: dict, config: dict) -> str:
+    from .design import implement_design_line
+
     key = to_str(ticket.get("ticket_key"))
     base = to_str(project.get("base_branch") or "main")
     description, blocks = _blocks(db, ticket)
@@ -130,11 +132,12 @@ def implement_brief(db: Connection, project: dict, ticket: dict, config: dict) -
         "key": key, "summary": to_str(ticket.get("summary")), "project": to_str(project.get("name")),
         "repo": to_str(project.get("github_repo")), "base": base, "description": description, "blocks": blocks,
         "skills": skills_block(config), "rules": rules_block(key, base, config, ticket),
-        "test_cmd": _test_cmd(config) or "<the test command>",
+        "test_cmd": _test_cmd(config) or "<the test command>", "design": implement_design_line(db, project, ticket),
     })
 
 
 def review_brief(db: Connection, project: dict, ticket: dict, config: dict, solo: bool) -> str:
+    from .design import review_design_line
     from .review import ticket_pr_list
 
     key = to_str(ticket.get("ticket_key"))
@@ -169,6 +172,7 @@ def review_brief(db: Connection, project: dict, ticket: dict, config: dict, solo
         "description": description, "blocks": blocks, "skills": skills_block(config),
         "test_cmd": _test_cmd(config) or "the project's test suite",
         "merge_method": merge_method, "review_commands": review_commands, "report_commands": report_commands,
+        "design": review_design_line(db, project, ticket),
     })
 
 
