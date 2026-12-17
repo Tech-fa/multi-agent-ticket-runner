@@ -165,8 +165,11 @@ class Api:
 
     # --- jobs -----------------------------------------------------------------------------------------------
 
-    def next_job(self, machine: str, agent: str, kinds: list[str] | None = None, project_id: int | None = None) -> dict | None:
+    def next_job(self, machine: str, agent: str, kinds: list[str] | None = None, project_id: int | None = None,
+                 interactive: bool = False) -> dict | None:
         body: dict[str, Any] = {"machine": machine, "agent": agent}
+        if interactive:
+            body["interactive"] = True  # no supervising loop beats for it: the server gives it a longer lease
         if kinds is not None:
             body["kinds"] = [str(k) for k in kinds]
         if project_id is not None:

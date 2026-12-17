@@ -232,10 +232,10 @@ def test_heartbeat_extends_the_lease_and_records_usage(team):
     db = team["db"]
     ticket(db, team["pid"], "S-1")
     job = nxt(db, team["alice"])
-    assert job["lease_expires_at"] == "2026-12-16T10:30:00+00:00"
+    assert job["lease_expires_at"] == "2026-12-16T10:05:00+00:00" and job["lease_seconds"] == 300
     out = jobs.heartbeat(db, team["alice"], job["run_id"], {"input_tokens": 100, "output_tokens": 20,
-                                                             "cache_read_tokens": 5, "model": "opus"}, now=at(20))
-    assert out["lease_expires_at"] == "2026-12-16T10:50:00+00:00" == row(db, "S-1")["lease_expires_at"]
+                                                             "cache_read_tokens": 5, "model": "opus"}, now=at(4))
+    assert out["lease_expires_at"] == "2026-12-16T10:09:00+00:00" == row(db, "S-1")["lease_expires_at"]
     jobs.heartbeat(db, team["alice"], job["run_id"], {"input_tokens": 300, "output_tokens": 40}, now=at(21))
     r = run(db, job["run_id"])
     assert (r["input_tokens"], r["output_tokens"], r["usage_source"], r["model"]) == (300, 40, "measured", "opus")
@@ -243,8 +243,29 @@ def test_heartbeat_extends_the_lease_and_records_usage(team):
         jobs.heartbeat(db, team["bob"], job["run_id"], now=at(22))
     with pytest.raises(ValueError):
         jobs.heartbeat(db, team["alice"], job["run_id"], {"input_tokens": -1}, now=at(22))
-    jobs.expire_leases(db, at(45))
-    assert row(db, "S-1")["status"] == "in_progress"  # still leased until 10:51
+    jobs.expire_leases(db, at(25))
+    assert row(db, "S-1")["status"] == "in_progress"  # still leased until 10:26
+    jobs.expire_leases(db, at(27))
+    assert row(db, "S-1")["status"] == "todo"  # a stopped agent's ticket is free again within five minutes
+
+
+def test_interactive_jobs_get_the_longer_lease_and_keep_it_on_heartbeat(team, monkeypatch):
+    db = team["db"]
+    ticket(db, team["pid"], "S-1")
+    ticket(db, team["pid"], "S-2")
+    job = nxt(db, team["alice"], interactive=True)
+    assert job["lease_seconds"] == 1800 and job["lease_expires_at"] == "2026-12-16T10:30:00+00:00"
+    assert run(db, job["run_id"])["lease_seconds"] == 1800
+    out = jobs.heartbeat(db, team["alice"], job["run_id"], now=at(20))
+    assert out["lease_expires_at"] == "2026-12-16T10:50:00+00:00"
+    supervised = nxt(db, team["bob"])  # the next handout is back to the short lease
+    assert supervised["lease_seconds"] == 300 and jobs.lease_seconds() == 300
+    jobs.expire_leases(db, at(40))
+    assert row(db, "S-1")["status"] == "in_progress" and row(db, supervised["ticket"]["key"])["status"] == "todo"
+    monkeypatch.setenv("INTERACTIVE_LEASE_SECONDS", "3600")
+    assert jobs.interactive_lease_seconds() == 3600
+    monkeypatch.setenv("JOB_LEASE_SECONDS", "30")  # below two minutes: one late beat would lose it
+    assert jobs.lease_seconds() == 300
 
 
 def test_expired_implement_goes_back_then_blocks_after_the_retries(team, monkeypatch):
@@ -601,7 +622,7 @@ def test_merge_job_comes_first_and_carries_the_pull_request(team):
     assert nxt(db, team["olga"], now=at(12))["kind"] == "implement"
     # The heartbeat holds it.
     jobs.heartbeat(db, team["alice"], job["run_id"], now=at(13))
-    assert row(db, "S-1")["merge_lease_expires_at"] == "2026-12-16T10:43:00+00:00"
+    assert row(db, "S-1")["merge_lease_expires_at"] == "2026-12-16T10:18:00+00:00"
 
 
 @pytest.mark.parametrize("case", ["ci_pending", "ci_failed_check", "not_mergeable", "kinds"])

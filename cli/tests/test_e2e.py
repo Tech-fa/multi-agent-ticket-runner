@@ -251,6 +251,7 @@ def test_login_next_heartbeat_report_and_propose(world, monkeypatch, tmp_path):
     result = CliRunner().invoke(trun_app, ["next"], catch_exceptions=False)
     assert result.exit_code == 0, result.output
     assert "# Ticket S-1: Empty cart message" in result.output and "trun heartbeat S-1" in result.output
+    assert "at least every 30 minutes" in result.output  # interactive: the longer lease (trun work gets 5)
     (run_id, entry), = config.runs().items()
     assert entry["mode"] == "interactive" and entry["key"] == "S-1"
     repo = Path(entry["workspace"]) / "repo"

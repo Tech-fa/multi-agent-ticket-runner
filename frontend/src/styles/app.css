@@ -129,6 +129,8 @@ dialog.modal .modal-body > p { margin: 0; }
 /* Jobs: who holds a card, CI state, usage, assignee. */
 .job-line { display: flex; align-items: center; gap: 0.35rem; margin: 0.25rem 0; font-size: 0.8rem; color: var(--muted); }
 .job-line .avatar { width: 1.1rem; height: 1.1rem; }
+.job-line.stale { color: var(--danger, #b42318); }
+.job-line .stale-flag { font-weight: 600; }
 .chip-ci-pending { background: #fff7d6; color: #7f5f01; }
 .chip-ci-passed { background: #e3fcef; color: #006644; }
 .chip-ci-failed, .chip-ci-none { background: #ffeceb; color: var(--danger); }

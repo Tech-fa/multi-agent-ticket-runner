@@ -57,7 +57,9 @@ trun next            # takes one job, prepares the clone, prints the brief and t
 ```
 
 Open that folder in your agent, give it the brief, and let it finish with `trun report …` (the brief says
-which). Run `trun heartbeat KEY` every 30 minutes or so, or the job goes back to the queue.
+which). Such a job has a 30-minute lease (`INTERACTIVE_LEASE_SECONDS`), extended by every `trun` command for it: run
+`trun heartbeat KEY` at least that often, or the job goes back to the queue. Jobs run by `trun work` have a
+5-minute lease (`JOB_LEASE_SECONDS`) instead, because trun sends a heartbeat every minute while the agent runs.
 
 ## Changing tickets
 

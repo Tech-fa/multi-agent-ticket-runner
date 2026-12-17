@@ -48,7 +48,7 @@ def _usage(body: dict) -> Any:
 
 @router.post("/jobs/next")
 async def jobs_next(request: Request, db: Connection = Db):
-    """{machine, agent, kinds?, project_id?} -> 200 job, or 204 when there is nothing to do, or 429
+    """{machine, agent, kinds?, project_id?, interactive?} -> 200 job, or 204 when there is nothing to do, or 429
     {error, reason: "budget", budget} (with Retry-After) when the user's token budget is reached and there is
     no merge job (merges use no tokens)."""
     from ...services.jobs import KINDS, BudgetExceeded, next_job
@@ -60,9 +60,12 @@ async def jobs_next(request: Request, db: Connection = Db):
     project_id = body.get("project_id")
     if project_id is not None and (isinstance(project_id, bool) or not isinstance(project_id, int)):
         raise ValueError("project_id must be a number.")
+    interactive = body.get("interactive", False)
+    if not isinstance(interactive, bool):
+        raise ValueError("interactive must be true or false.")
     try:
         job = _call(next_job, db, user_of(request), text(body, "machine"), text(body, "agent"),
-                    kinds if kinds is not None else KINDS, project_id)
+                    kinds if kinds is not None else KINDS, project_id, None, interactive)
     except BudgetExceeded as e:
         return _budget_reached(e)
     if job is None:

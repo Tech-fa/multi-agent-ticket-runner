@@ -38,8 +38,10 @@ POST /api/jobs/next ──► 200 job (or 204: nothing to do; wait and ask again
    └── agent exited: POST /api/jobs/{run}/usage {usage}   (the final totals, after the report)
 ```
 
-- **Lease.** A job comes with `lease_expires_at` (`lease_seconds`, 30 minutes by default). Each heartbeat extends
-  it. A run whose lease passes is expired by the server: an implementation goes back to to-do with a "continue the
+- **Lease.** A job comes with `lease_expires_at` and `lease_seconds`: 5 minutes by default (`JOB_LEASE_SECONDS`),
+  for a client that heartbeats every minute while its agent runs, as `trun work` does. Send `"interactive": true`
+  with `POST /api/jobs/next` when nothing beats for the job but the agent's own calls (`trun next`): it gets 30
+  minutes instead (`INTERACTIVE_LEASE_SECONDS`). Each heartbeat extends the lease by the run's own length. A run whose lease passes is expired by the server: an implementation goes back to to-do with a "continue the
   existing branch and pull request" note (after a few expiries the ticket is blocked for a person), a review frees
   the ticket for another reviewer, a draft is queued again.
 - **Usage.** Send the run's running totals (not deltas) with every heartbeat, report and release:
@@ -77,7 +79,7 @@ POST /api/jobs/next ──► 200 job (or 204: nothing to do; wait and ask again
   "kind": "implement",
   "project": {"id": 3, "name": "Shop", "github_repo": "acme/shop", "base_branch": "main"},
   "lease_expires_at": "2026-12-16T10:30:00+00:00",
-  "lease_seconds": 1800,
+  "lease_seconds": 300,
   "config": {"test": "npm test", "skills": {"always": ["AGENTS.md"], "when_relevant": []}, "pull_request": {…}, …},
   "ticket": {"key": "S-12", "summary": "Empty cart message", "branch": "S-12", "pr_urls": [], "depends_on": [],
              "acceptance_criteria": ["AC-1"], "requirements": ["FR-3"], "review_rounds": 0,

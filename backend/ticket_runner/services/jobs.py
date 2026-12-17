@@ -21,7 +21,7 @@ The ticket statuses stay the five of the board. The sub-states are columns:
 - in_review + approved_head_sha set: approved, waiting for a merge job (merge_run_id set while one runs). A new
   commit on the pull request voids the approval: the ticket is ready for review again.
 
-Every claim has a lease (JOB_LEASE_SECONDS, default 1800). `trun` heartbeats while its agent runs; an expired
+Every claim has a lease (JOB_LEASE_SECONDS, default 300; trun beats every 60 s, so a few missed beats are tolerated). `trun` heartbeats while its agent runs; an expired
 lease puts the work back (expire_leases, from the worker tick). Each job is one job_runs row, which also
 holds the token usage `trun` measured.
 """
@@ -33,6 +33,7 @@ import os
 import re
 import secrets
 import time
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -91,9 +92,34 @@ class BudgetExceeded(Exception):
 
 # --- settings and time -------------------------------------------------------------------------------------
 
+# trun heartbeats every 60 s. Five minutes rides out a few missed beats (a Wi-Fi blip) and frees the ticket of
+# an agent whose machine died or slept within about five minutes. Below two minutes one late beat would lose it.
+DEFAULT_LEASE_SECONDS = 300
+# A job taken with `trun next` (interactive: the user's agent drives trun itself) is only kept alive by the
+# agent's own trun calls, so it gets a longer lease than one supervised by `trun work`, which beats every 60 s.
+DEFAULT_INTERACTIVE_LEASE_SECONDS = 1800
+
+# The lease length of the handout in progress (next_job sets it for its claims).
+_HANDOUT_LEASE: ContextVar[int | None] = ContextVar("handout_lease", default=None)
+
+
+def interactive_lease_seconds() -> int:
+    value = to_int(env_value("INTERACTIVE_LEASE_SECONDS", str(DEFAULT_INTERACTIVE_LEASE_SECONDS)))
+    return DEFAULT_INTERACTIVE_LEASE_SECONDS if value < 300 else value
+
+
+def run_lease_seconds(run: dict) -> int:
+    """A run's own lease length (stored at claim time); runs from before the column existed use the default."""
+    value = to_int(run.get("lease_seconds") or 0)
+    return value if value > 0 else lease_seconds()
+
+
 def lease_seconds() -> int:
-    value = to_int(env_value("JOB_LEASE_SECONDS", "1800"))
-    return 1800 if value < 60 else value
+    handout = _HANDOUT_LEASE.get()
+    if handout is not None:
+        return handout
+    value = to_int(env_value("JOB_LEASE_SECONDS", str(DEFAULT_LEASE_SECONDS)))
+    return DEFAULT_LEASE_SECONDS if value < 120 else value
 
 
 def ci_none_minutes() -> int:
@@ -345,7 +371,7 @@ def last_finished_kind(db: Connection, user_id: int, project_id: int) -> str:
 
 
 def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = KINDS,
-             project_id: int | None = None, now: datetime | None = None) -> dict | None:
+             project_id: int | None = None, now: datetime | None = None, interactive: bool = False) -> dict | None:
     """Claim the next job for this user, or None when there is nothing to do. One transaction, so two agents
     never get the same job.
 
@@ -370,7 +396,11 @@ def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = 
     blocked = budget["exceeded"] and any(k in BLOCKED_KINDS for k in wanted)
     if budget["exceeded"]:
         wanted = [k for k in wanted if k not in BLOCKED_KINDS]
-    job = _next_job(db, user, machine, agent, wanted, project_id, now)
+    token = _HANDOUT_LEASE.set(interactive_lease_seconds() if interactive else None)
+    try:
+        job = _next_job(db, user, machine, agent, wanted, project_id, now)
+    finally:
+        _HANDOUT_LEASE.reset(token)
     if job is None and blocked:
         raise BudgetExceeded(budget)
     return job
@@ -418,10 +448,10 @@ def _insert_run(db: Connection, run_id: str, kind: str, project_id: int, user: d
                 now: datetime, lease: str, ticket_key: str = "", draft_id: int | None = None) -> None:
     db.execute(
         """INSERT INTO job_runs (id, kind, project_id, ticket_key, draft_id, user_id, machine, agent, started_at,
-              last_heartbeat, lease_expires_at)
-           VALUES (:id, :kind, :p, :key, :draft, :u, :machine, :agent, :now, :now, :lease)""",
+              last_heartbeat, lease_expires_at, lease_seconds)
+           VALUES (:id, :kind, :p, :key, :draft, :u, :machine, :agent, :now, :now, :lease, :len)""",
         {"id": run_id, "kind": kind, "p": project_id, "key": ticket_key, "draft": draft_id, "u": int(user["id"]),
-         "machine": machine, "agent": agent, "now": _stamp(now), "lease": lease},
+         "machine": machine, "agent": agent, "now": _stamp(now), "lease": lease, "len": lease_seconds()},
     )
 
 
@@ -630,9 +660,9 @@ def heartbeat(db: Connection, user: dict, run_id: str, usage: Any = None, now: d
     """Extend the lease and store the usage totals so far. Refused when the run ended or is not the caller's."""
     now = _utc(now)
     cleaned = clean_usage(usage)
-    lease = _stamp(now + timedelta(seconds=lease_seconds()))
     with transaction(db):
         run = _own_run(db, user, run_id, lock=False)  # conditional updates of its own rows only
+        lease = _stamp(now + timedelta(seconds=run_lease_seconds(run)))
         db.execute("UPDATE job_runs SET last_heartbeat = :now, lease_expires_at = :lease WHERE id = :id",
                    {"now": _stamp(now), "lease": lease, "id": run_id})
         _store_usage(db, run_id, cleaned)
@@ -779,7 +809,7 @@ def expire_leases(db: Connection, now: datetime | None = None) -> str:
             runs = fetch_all(db, expired, {"now": stamp})
         for run in runs:
             kind = to_str(run["kind"])
-            minutes = max(1, lease_seconds() // 60)
+            minutes = max(1, run_lease_seconds(run) // 60)
             login = _login(db, run["user_id"])
             if kind == "implement":
                 ticket = fetch_one(db, """SELECT * FROM tickets WHERE ticket_key = :k AND status = 'in_progress'

@@ -427,7 +427,7 @@ def next_job(project: Optional[int] = typer.Option(None, "--project", help="Only
     if budget and budget.get("exceeded"):
         fail(budget_message(budget), EXIT_BUDGET)
     try:
-        job = api.next_job(settings.machine, settings.agent, _kinds(tickets_only, reviews_only), project)
+        job = api.next_job(settings.machine, settings.agent, _kinds(tickets_only, reviews_only), project, interactive=True)
     except BudgetReached as e:
         fail(budget_message(e.budget), EXIT_BUDGET)
     except ApiError as e:
@@ -467,7 +467,7 @@ def next_job(project: Optional[int] = typer.Option(None, "--project", help="Only
     say(f"Job {key} ({job['kind']}). Workspace: {ws.repo}")
     say(f"Brief: {ws.brief}")
     say(f"The lease runs to {job.get('lease_expires_at')}. There is no background heartbeat in this mode: run "
-        f"`trun heartbeat {key}` (or any trun command for it) at least every {int(job.get('lease_seconds') or 1800) // 60} "
+        f"`trun heartbeat {key}` (or any trun command for it) at least every {int(job.get('lease_seconds') or 300) // 60} "
         "minutes to keep the lease.")
     say(f"Finish with `trun report …` from inside {ws.repo}, or give it back with `trun release {key} --reason …`.")
 

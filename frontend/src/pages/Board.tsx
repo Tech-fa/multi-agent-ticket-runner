@@ -16,6 +16,11 @@ import { TicketDialog } from './TicketDialog'
 
 const RUN_TITLE = 'This project only. Other projects start and stop on their own. Up to the number set beside this can run at once. A ticket still waits until its dependencies are done.'
 
+/** Any card held by an agent (implementing, reviewing or merging). */
+function agentsAtWork(board: Board): boolean {
+  return board.columns.some((c) => c.tickets.some((t) => Boolean(t.claim || t.reviewer || t.merging)))
+}
+
 export function BoardPage() {
   const projectId = Number(useParams().id)
   const [params] = useSearchParams()
@@ -32,7 +37,8 @@ export function BoardPage() {
     queryKey: ['board', projectId, epic],
     queryFn: () => api.get<Board>(`/api/projects/${projectId}/board`, { epic }),
     enabled: projectId > 0,
-    refetchInterval: (q) => (q.state.data && q.state.data.project.runner !== 'off' ? 10_000 : false),
+    // Refresh while the server runner is on or any agent holds a job, so heartbeat ages and stale flags stay current.
+    refetchInterval: (q) => (q.state.data && (q.state.data.project.runner !== 'off' || agentsAtWork(q.state.data)) ? 10_000 : false),
     placeholderData: (prev) => prev,
   })
   const data = board.data
