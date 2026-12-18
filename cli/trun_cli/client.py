@@ -166,8 +166,10 @@ class Api:
     # --- jobs -----------------------------------------------------------------------------------------------
 
     def next_job(self, machine: str, agent: str, kinds: list[str] | None = None, project_id: int | None = None,
-                 interactive: bool = False) -> dict | None:
+                 interactive: bool = False, can: list[str] | None = None) -> dict | None:
         body: dict[str, Any] = {"machine": machine, "agent": agent}
+        if can:
+            body["can"] = [str(c) for c in can]  # reviews whose ticket needs these are offered too
         if interactive:
             body["interactive"] = True  # no supervising loop beats for it: the server gives it a longer lease
         if kinds is not None:

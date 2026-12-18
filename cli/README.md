@@ -24,6 +24,7 @@ Dependencies: httpx, typer, tomli-w, PyYAML and keyring. trun does not import th
 trun login https://tickets.example.com   # shows a code; approve it in the browser
 trun github                              # checks gh; offers `gh auth setup-git`
 trun agent claude                        # or cursor, or codex
+trun can browser                         # optional: what your agent can test by hand (browser, desktop, mobile)
 trun work                                # take jobs until Ctrl-C
 ```
 
@@ -34,6 +35,7 @@ trun work                                # take jobs until Ctrl-C
 | `trun login <server> [--machine NAME] [--no-browser]` | Device flow: `POST /api/device/start`, prints the code and the URL, opens the browser, polls `/api/device/token`, stores the API token. |
 | `trun logout` | Revokes this machine's token on the server when it can, and forgets it locally. |
 | `trun github [--yes]` | Checks that `gh` is installed and `gh auth status` is OK, shows the GitHub login, and offers `gh auth setup-git` so plain git over https uses gh's login. |
+| `trun can [browser] [desktop] [mobile] \| --none` | What the agent on this machine can do for a hands-on review test. A ticket can need a browser, a desktop app or a mobile simulator to be tested; its review is offered only to a machine that can. No arguments: show the setting. Default: none, so this machine reviews only tickets that need nothing extra. |
 | `trun agent claude\|cursor\|codex [--bin PATH] [--show] [--yes]` | Sets the default agent and checks its binary. `--show` prints the command line trun uses. The first time on a machine it shows the unattended-permissions warning (below) and asks you to confirm. |
 | `trun work [--project ID] [--tickets-only\|--reviews-only] [--at-a-time N] [--once] [--keep] [--yes]` | The loop (below). `--tickets-only` takes implementations, drafts and merges; `--reviews-only` reviews and merges. `--keep` keeps each workspace for debugging. `--yes` accepts the unattended-permissions warning without asking (for a service). |
 | `trun next [--project ID]` | Interactive: claims one job, prepares the workspace exactly like `work`, prints the brief and the workspace path, and exits. Your own agent session does the work. Exit code 3 when your token budget is reached (below). |
@@ -154,6 +156,7 @@ at_a_time = 1
 quiet_seconds = 300
 max_minutes = 60
 accepted_unattended = true  # you confirmed the unattended-permissions warning (or ran with --yes)
+can = ["browser"]           # `trun can`: hands-on review tests this agent can do (browser, desktop, mobile)
 
 [agents.claude]
 bin = "/opt/homebrew/bin/claude"   # default: found on PATH

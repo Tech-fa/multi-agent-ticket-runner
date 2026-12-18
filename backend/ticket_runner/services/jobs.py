@@ -353,15 +353,28 @@ def _clean_label(value: Any, name: str, limit: int = 80) -> str:
     return text
 
 
-def eligible_reviews(db: Connection, project_id: int, user_id: int, solo: bool) -> list[dict]:
+def eligible_reviews(db: Connection, project_id: int, user_id: int, solo: bool, can: Any = None) -> list[dict]:
     """In-review tickets ready for this user to review, oldest green CI first: CI passed, nobody reviewing, not
-    approved yet, and not authored by this user (unless the project has a single member)."""
+    approved yet, not authored by this user (unless the project has a single member), and needing nothing for
+    its hands-on test that this agent cannot do (`can`: TEST_NEEDS names; None, from an older trun, is none)."""
+    from .tickets import ticket_test_needs
     sql = """SELECT * FROM tickets WHERE project_id = :p AND status = 'in_review' AND ci_state = 'passed'
              AND reviewer_user_id IS NULL AND approved_head_sha = ''"""
     if not solo:
         sql += " AND (author_user_id IS NULL OR author_user_id <> :u)"
     sql += " ORDER BY ci_since ASC, id ASC"
-    return fetch_all(db, sql, {"p": project_id, "u": int(user_id)})
+    able = set(clean_can(can))
+    return [t for t in fetch_all(db, sql, {"p": project_id, "u": int(user_id)}) if set(ticket_test_needs(t)) <= able]
+
+
+def clean_can(can: Any) -> list[str]:
+    """What the agent asking for jobs can do (TEST_NEEDS names). Names this server does not know are ignored, so
+    a newer trun still works."""
+    from .tickets import TEST_NEEDS
+
+    if not isinstance(can, (list, tuple)):
+        return []
+    return [n for n in TEST_NEEDS if n in {to_str(c).strip().lower() for c in can}]
 
 
 def last_finished_kind(db: Connection, user_id: int, project_id: int) -> str:
@@ -371,7 +384,8 @@ def last_finished_kind(db: Connection, user_id: int, project_id: int) -> str:
 
 
 def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = KINDS,
-             project_id: int | None = None, now: datetime | None = None, interactive: bool = False) -> dict | None:
+             project_id: int | None = None, now: datetime | None = None, interactive: bool = False,
+             can: Any = None) -> dict | None:
     """Claim the next job for this user, or None when there is nothing to do. One transaction, so two agents
     never get the same job.
 
@@ -398,7 +412,7 @@ def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = 
         wanted = [k for k in wanted if k not in BLOCKED_KINDS]
     token = _HANDOUT_LEASE.set(interactive_lease_seconds() if interactive else None)
     try:
-        job = _next_job(db, user, machine, agent, wanted, project_id, now)
+        job = _next_job(db, user, machine, agent, wanted, project_id, now, clean_can(can))
     finally:
         _HANDOUT_LEASE.reset(token)
     if job is None and blocked:
@@ -407,7 +421,7 @@ def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = 
 
 
 def _next_job(db: Connection, user: dict, machine: str, agent: str, wanted: list[str],
-              project_id: int | None, now: datetime) -> dict | None:
+              project_id: int | None, now: datetime, can: list[str] | None = None) -> dict | None:
     uid = int(user["id"])
     expire_leases(db, now)  # its own transaction, before the handout takes any project lock
     with transaction(db):
@@ -424,7 +438,7 @@ def _next_job(db: Connection, user: dict, machine: str, agent: str, wanted: list
                 if job is not None:
                     return job
             solo = single_member(db, pid)
-            reviews = eligible_reviews(db, pid, uid, solo) if "review" in wanted else []
+            reviews = eligible_reviews(db, pid, uid, solo, can) if "review" in wanted else []
             if reviews and len(reviews) >= max(1, to_int(project.get("review_threshold") or 3)):
                 order = ["review", "implement"]
             elif last_finished_kind(db, uid, pid) == "implement":

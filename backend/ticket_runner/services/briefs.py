@@ -168,17 +168,33 @@ def review_brief(db: Connection, project: dict, ticket: dict, config: dict, solo
         "description": description, "blocks": blocks, "skills": skills_block(config),
         "test_cmd": _test_cmd(config) or "the project's test suite",
         "merge_method": merge_method, "review_commands": review_commands, "report_commands": report_commands,
-        "design": review_design_line(db, project, ticket), "user_test": _user_test(config),
+        "design": review_design_line(db, project, ticket), "user_test": _user_test(config, ticket),
     })
 
 
-def _user_test(config: dict) -> str:
-    """Step 4's first line: the project's own instructions for using what it builds, or how to find them."""
+def _indented(text: str) -> str:
+    return "\n".join("     " + line.rstrip() for line in text.splitlines() if line.strip())
+
+
+def _user_test(config: dict, ticket: dict) -> str:
+    """Step 4's first lines: what the ticket needs and says about its test, then the project's own instructions for
+    using what it builds, or how to find them."""
+    from .tickets import TEST_NEEDS, ticket_test_needs
+
+    out: list[str] = []
+    needs = ticket_test_needs(ticket)
+    if needs:
+        out.append("   - This ticket's test needs: " + "; ".join(n + " (" + TEST_NEEDS[n].lower() + ")" for n in needs)
+                   + ". You were given it because your agent can do that: do it, do not skip it.")
+    own = trim(to_str(ticket.get("test_instructions") or ""))
+    if own:
+        out.append("   - This ticket says how to test it:\n" + _indented(own))
     text = trim(to_str((config.get("review") or {}).get("user_test") or ""))
     if text:
-        lines = [line.rstrip() for line in text.splitlines() if line.strip()]
-        return "   - This project says how (`review.user_test` in ticket-runner.yml):\n" + "\n".join(
-            "     " + line for line in lines)
+        out.append("   - This project says how to start and use it (`review.user_test` in ticket-runner.yml):\n"
+                   + _indented(text))
+    if out:
+        return "\n".join(out)
     return ("   - Find out how from the README, AGENTS.md and the project skills. A web app: start it and open it in a\n"
             "     browser (use a browser tool if you have one), then click through the pages the ticket changed. A\n"
             "     command-line program: build it and run the commands. A library or API: write a small script that\n"

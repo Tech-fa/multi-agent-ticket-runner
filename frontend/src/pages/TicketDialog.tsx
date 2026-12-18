@@ -365,6 +365,32 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
             ? <>Use ids from the <Link to={`/projects/${projectId}/requirements`} target="_blank" rel="noopener">requirements list</Link>. Each acceptance criterion below says which of them it proves, and the pull request must name them all.</>
             : 'This project has no requirements list yet; it comes with the work items file. You can still type ids like FR-REG-04.'}
         </p>
+        <fieldset className="span-2">
+          <legend>Testing the review does by hand (optional)</legend>
+          <p className="hint">The reviewer tests the change as a user. Tick what that test needs: only an agent that can do it gets the review.</p>
+          {(options.test_needs ?? []).map((need) => (
+            <label key={need.id} className="check">
+              <input
+                type="checkbox"
+                checked={(input.test_needs ?? []).includes(need.id)}
+                onChange={(e) => set('test_needs', e.target.checked
+                  ? [...(input.test_needs ?? []), need.id]
+                  : (input.test_needs ?? []).filter((id) => id !== need.id))}
+              />{' '}
+              {need.id}: {need.label}
+            </label>
+          ))}
+          <label htmlFor="edit-test-instructions">How to test it
+            <textarea
+              id="edit-test-instructions"
+              rows={3}
+              maxLength={4000}
+              placeholder="Open /cart, add two items, remove one; the total updates."
+              value={input.test_instructions ?? ''}
+              onChange={(e) => set('test_instructions', e.target.value)}
+            />
+          </label>
+        </fieldset>
         <details className="editor-more" open={detailsOpen}>
           <summary>Scope, acceptance criteria, decisions, and definition of done</summary>
           <div className="editor-grid">

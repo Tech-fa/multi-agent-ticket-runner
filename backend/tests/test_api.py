@@ -122,7 +122,20 @@ def test_project_and_ticket_lifecycle(client):
     assert client.put(f"/api/tickets/{first}", json=edited, headers=h).status_code == 200
     assert client.get(f"/api/tickets/{first}").json()["ticket"]["summary"] == "First, edited"
 
+    # Testing needs and instructions: optional, kept when a form leaves them out, refused when unknown.
+    tested = dict(client.get(f"/api/tickets/{first}").json()["input"], test_needs=["browser"],
+                  test_instructions="Open the board and drag A-1.")
+    assert client.put(f"/api/tickets/{first}", json=tested, headers=h).status_code == 200
+    got = client.get(f"/api/tickets/{first}").json()
+    assert got["ticket"]["test_needs"] == ["browser"] and got["input"]["test_instructions"] == "Open the board and drag A-1."
+    without = {k: v for k, v in got["input"].items() if k not in ("test_needs", "test_instructions")}
+    assert client.put(f"/api/tickets/{first}", json=without, headers=h).status_code == 200
+    assert client.get(f"/api/tickets/{first}").json()["input"]["test_needs"] == ["browser"]
+    bad_need = client.put(f"/api/tickets/{first}", json=dict(got["input"], test_needs=["teleport"]), headers=h)
+    assert bad_need.status_code == 400 and "teleport" in bad_need.json()["error"]
+
     form_new = client.get(f"/api/projects/{pid}/ticket-form?bug_of={first}").json()
+    assert [n["id"] for n in form_new["options"]["test_needs"]] == ["browser", "desktop", "mobile"]
     assert form_new["input"]["bug_of"] == first and form_new["input"]["summary"] == "Bug in A-1: "
 
     board = client.get(f"/api/projects/{pid}/board").json()

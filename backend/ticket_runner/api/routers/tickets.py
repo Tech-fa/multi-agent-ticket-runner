@@ -31,6 +31,7 @@ from ..forms import php_files, post_from_ticket_input, read_body, text
 from ..openapi import MEMBER, OWNER, PROPOSE, SIGNED_IN_ERRORS, describe
 from .projects import project_out
 from .proposals import send_proposal
+from ...services.tickets import TEST_NEEDS, ticket_test_needs
 
 router = APIRouter(prefix="/api", tags=["tickets"], dependencies=SIGNED_IN, responses=SIGNED_IN_ERRORS)
 
@@ -157,6 +158,8 @@ def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict]
         "estimate_label": estimate_input(ticket.get("estimate_days")),
         "max_minutes": php.to_int(ticket["max_minutes"]) if php.to_int(ticket.get("max_minutes") or 0) > 0 else None,
         "bug_of": str(ticket.get("bug_of") or ""),
+        "test_needs": ticket_test_needs(ticket),
+        "test_instructions": str(ticket.get("test_instructions") or ""),
         "help_note": str(ticket.get("help_note") or ""),
         "evidence": str(ticket.get("evidence") or ""),
         "pr_urls": [u.strip() for u in re.split(r"\r\n|\n|\r", str(ticket.get("pr_urls") or "")) if u.strip() != ""],
@@ -341,6 +344,7 @@ def form_options(db: Connection, project_id: int, self_key: str, input: dict) ->
         "priorities": priorities,
         "requirements": requirement_text(db, project_id),
         "max_minutes_default": default_minutes,
+        "test_needs": [{"id": k, "label": v} for k, v in TEST_NEEDS.items()],
     }
 
 

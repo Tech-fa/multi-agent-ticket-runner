@@ -219,6 +219,11 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
           <span key={k}>{i > 0 && ', '}<Link to={`${board}#card-${encodeURIComponent(k)}`}>{k}</Link></span>
         ))}</p>
       )}
+      {(card.test_needs ?? []).length > 0 && (
+        <p className="deps" title="Only an agent that can do this is given the review (trun can)">
+          Review test needs {card.test_needs.join(', ')}
+        </p>
+      )}
       {card.bug_of !== '' && <p className="deps">Bug in <Link to={`${board}#card-${encodeURIComponent(card.bug_of)}`}>{card.bug_of}</Link></p>}
       {inProgress && card.claim && <JobLine who={card.claim} verb="is implementing" />}
       {card.status === 'in_review' && card.reviewer && <JobLine who={card.reviewer} verb="is reviewing" />}

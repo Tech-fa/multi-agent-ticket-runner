@@ -63,7 +63,7 @@ lease you keep with heartbeats: a merge first (no agent needed), then reviews an
 same job. 204 when there is nothing to do. When your token budget is reached only merges are handed out (else
 429). See docs/agents-protocol.md."""))
 async def jobs_next(request: Request, db: Connection = Db):
-    """{machine, agent, kinds?, project_id?, interactive?} -> 200 job, or 204 when there is nothing to do, or 429
+    """{machine, agent, kinds?, project_id?, interactive?, can?} -> 200 job, or 204 when there is nothing to do, or 429
     {error, reason: "budget", budget} (with Retry-After) when the user's token budget is reached and there is
     no merge job (merges use no tokens)."""
     from ...services.jobs import KINDS, BudgetExceeded, next_job
@@ -78,9 +78,12 @@ async def jobs_next(request: Request, db: Connection = Db):
     interactive = body.get("interactive", False)
     if not isinstance(interactive, bool):
         raise ValueError("interactive must be true or false.")
+    can = body.get("can")
+    if can is not None and (not isinstance(can, list) or not all(isinstance(c, str) for c in can)):
+        raise ValueError("can must be a list such as [\"browser\"].")
     try:
         job = _call(next_job, db, user_of(request), text(body, "machine"), text(body, "agent"),
-                    kinds if kinds is not None else KINDS, project_id, None, interactive)
+                    kinds if kinds is not None else KINDS, project_id, None, interactive, can)
     except BudgetExceeded as e:
         return _budget_reached(e)
     if job is None:

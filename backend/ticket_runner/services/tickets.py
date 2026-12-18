@@ -17,7 +17,7 @@ from typing import Any
 from .. import php
 from ..config import env_value, now_iso
 from ..db import Connection, fetch_all, fetch_one, fetch_value, lock_project, sql_int_in, transaction
-from ..php import get, has_key, is_array, is_empty, to_int, to_str, trim, values
+from ..php import get, has_key, is_array, is_empty, lower, to_int, to_str, trim, values
 from .evidence import evidence_problems, text_length
 from .projects import project_parallel
 from .workitems import (
@@ -567,6 +567,35 @@ def store_spec(db: Connection, key: str, spec: dict) -> None:
                {"spec": php.json_encode(spec, unescaped_slashes=True, unescaped_unicode=True), "key": key})
 
 
+# What a ticket's hands-on review test can need beyond a terminal. Each trun says which of these its agent can
+# do (`trun can`); a review is offered only to an agent that can do everything its ticket needs.
+TEST_NEEDS: dict[str, str] = {
+    "browser": "Drive a web browser: open pages, click, type, take screenshots",
+    "desktop": "Open and click through a desktop app (screen control)",
+    "mobile": "Run the app in an iOS or Android simulator or emulator",
+}
+
+
+def clean_test_needs(value: Any) -> list[str]:
+    """A list (or comma-separated text) of TEST_NEEDS names, in TEST_NEEDS order. Unknown names are refused."""
+    if isinstance(value, str):
+        items = re.split(r"[\s,]+", value)
+    elif is_array(value):
+        items = [to_str(v) for v in values(value)]
+    else:
+        items = []
+    wanted = {trim(lower(i)) for i in items if trim(to_str(i)) != ""}
+    unknown = sorted(wanted - set(TEST_NEEDS))
+    if unknown:
+        raise ValueError("Testing needs must be " + ", ".join(TEST_NEEDS) + " (not " + ", ".join(unknown) + ").")
+    return [name for name in TEST_NEEDS if name in wanted]
+
+
+def ticket_test_needs(ticket: dict) -> list[str]:
+    """The stored needs of a ticket row; a name this server no longer knows is dropped."""
+    return [n for n in to_str(get(ticket, "test_needs", "")).split(",") if n in TEST_NEEDS]
+
+
 def ticket_input_from_post(post: dict) -> dict:
     """The shape the edit form posts and redisplays."""
     deps = get(post, "depends_on", [])
@@ -602,6 +631,9 @@ def ticket_input_from_post(post: dict) -> dict:
         "criteria": posted_rows(post, {"ac_id": "id", "ac_criterion": "criterion", "ac_verification": "verification",
                                        "ac_threshold": "threshold", "ac_covers": "covers"}),
         "metrics": posted_rows(post, {"metric_name": "name", "metric_target": "target", "metric_how": "how"}),
+        # Only when posted: a form without them (a draft, an old client) keeps the ticket's values.
+        **({"test_needs": get(post, "test_needs")} if "test_needs" in post else {}),
+        **({"test_instructions": to_str(get(post, "test_instructions", ""))} if "test_instructions" in post else {}),
     }
 
 
@@ -656,6 +688,8 @@ def ticket_input_from_row(ticket: dict) -> dict:
         "max_minutes": str(to_int(ticket["max_minutes"])) if to_int(get(ticket, "max_minutes", 0)) > 0 else "",
         "bug_of": to_str(get(ticket, "bug_of", "")),
         "depends_on": ticket_dependencies(ticket),
+        "test_needs": ticket_test_needs(ticket),
+        "test_instructions": to_str(get(ticket, "test_instructions", "")),
         "goal": to_str(get(spec, "goal", "")),
         "short_name": to_str(get(context, "short_name", "")),
         "why": to_str(get(context, "why", "")),
@@ -747,7 +781,8 @@ def apply_ticket_edit(db: Connection, key: str, row: dict, parsed: dict) -> None
     old_summary = to_str(row["summary"])
     db.execute(
         """UPDATE tickets SET summary = :summary, description = :description, epic = :epic, phase = :phase,
-            priority = :priority, estimate_days = :estimate, max_minutes = :max_minutes, bug_of = :bug_of, depends_on = :depends, updated_at = :now
+            priority = :priority, estimate_days = :estimate, max_minutes = :max_minutes, bug_of = :bug_of, depends_on = :depends,
+            test_needs = :test_needs, test_instructions = :test_instructions, updated_at = :now
          WHERE ticket_key = :key AND status != 'in_progress'""",
         {
             "summary": parsed["summary"],
@@ -759,6 +794,8 @@ def apply_ticket_edit(db: Connection, key: str, row: dict, parsed: dict) -> None
             "max_minutes": parsed.get("max_minutes"),
             "bug_of": to_str(parsed.get("bug_of", "")),
             "depends": ",".join(parsed["depends_on"]),
+            "test_needs": ",".join(parsed.get("test_needs") or []),
+            "test_instructions": to_str(parsed.get("test_instructions", "")),
             "now": now_iso(),
             "key": key,
         },
@@ -794,6 +831,12 @@ def parse_ticket_form(db: Connection, row: dict, input: dict) -> dict:
     else:
         max_minutes = to_int(row["max_minutes"]) if php.isset(row, "max_minutes") and to_int(row["max_minutes"]) > 0 else None
     depends = clean_dependencies(db, to_str(row["ticket_key"]), get(input, "depends_on", []), ticket_dependencies(row), project_id)
+    # Optional: what the reviewer's hands-on test needs, and how to do it. Missing from the form: kept.
+    test_needs = clean_test_needs(input["test_needs"]) if "test_needs" in input else ticket_test_needs(row)
+    if "test_instructions" in input:
+        test_instructions = bounded_text(trim(to_str(input["test_instructions"])), 4000, "How to test it")
+    else:
+        test_instructions = to_str(get(row, "test_instructions", ""))
     original = ticket_spec(row) or {}
     requirements = clean_requirement_ids(db, to_str(get(input, "requirements", "")), item_requirement_ids(original), project_id)
     criteria = clean_criteria(get(input, "criteria", []), requirements)
@@ -808,6 +851,8 @@ def parse_ticket_form(db: Connection, row: dict, input: dict) -> dict:
         "max_minutes": max_minutes,
         "bug_of": bug_of,
         "depends_on": depends,
+        "test_needs": test_needs,
+        "test_instructions": test_instructions,
         "goal": bounded_text(to_str(get(input, "goal", "")), 8000, "The goal"),
         "short_name": bounded_text(to_str(get(input, "short_name", "")), 120, "The short name"),
         "why": bounded_text(to_str(get(input, "why", "")), 8000, "Why it exists"),

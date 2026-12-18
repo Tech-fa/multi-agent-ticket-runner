@@ -9,6 +9,8 @@ config.toml:
     max_minutes = 60            # a job running longer: stop it and report need-help
     token_id = 12               # the server's id of this machine's API token (for logout)
     accepted_unattended = true  # you confirmed the warning: agents run with permission prompts off (`--yes` sets it too)
+    can = ["browser"]           # what the agent here can do for a hands-on review test (`trun can`): browser,
+                                # desktop, mobile. A review whose ticket needs more goes to another machine.
 
     [agents.claude]
     bin = "/usr/local/bin/claude"   # default: found on PATH
@@ -38,6 +40,19 @@ else:  # pragma: no cover
 import tomli_w
 
 AGENTS = ("claude", "cursor", "codex")
+# What an agent can do for a ticket's hands-on review test, beyond a terminal (the server's TEST_NEEDS).
+ABILITIES = {
+    "browser": "drive a web browser: open pages, click, type, take screenshots",
+    "desktop": "open and click through a desktop app (screen control)",
+    "mobile": "run the app in an iOS or Android simulator or emulator",
+}
+
+
+def abilities(cfg: dict[str, Any]) -> list[str]:
+    """The `can` list of config.toml, known names only, in ABILITIES order."""
+    raw = cfg.get("can")
+    chosen = {str(c).strip().lower() for c in raw} if isinstance(raw, list) else set()
+    return [name for name in ABILITIES if name in chosen]
 DEFAULTS: dict[str, Any] = {"server": "", "agent": "claude", "at_a_time": 1, "quiet_seconds": 300, "max_minutes": 60}
 KEYRING_SERVICE = "trun"
 

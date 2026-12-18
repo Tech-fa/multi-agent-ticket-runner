@@ -142,3 +142,30 @@ def test_ticket_body_keeps_only_form_fields():
                                 "token": "nope"}, "why", "S-3")
     assert body == {"summary": "S", "phase": "", "depends_on": ["A-1", "A-2"], "criteria": [{"id": "AC-1", "x": "1"}],
                     "reason": "why", "from_ticket": "S-3"}
+
+
+def test_trun_can_sets_shows_and_clears_the_abilities(trun_home):
+    from typer.testing import CliRunner
+
+    from trun_cli.main import app as trun_app
+
+    def run(*args):
+        return CliRunner().invoke(trun_app, ["can", *args])
+
+    assert "none of browser, desktop, mobile" in run().output
+    assert run("mobile,browser").exit_code == 0
+    assert config.load()["can"] == ["browser", "mobile"] and config.abilities(config.load()) == ["browser", "mobile"]
+    assert "This agent can: browser, mobile." in run().output
+    bad = run("teleport")
+    assert bad.exit_code != 0 and "Unknown: teleport" in bad.output
+    assert config.load()["can"] == ["browser", "mobile"]
+    assert run("--none").exit_code == 0 and config.load()["can"] == []
+
+
+def test_next_job_sends_can_only_when_set(trun_home, monkeypatch):
+    api = client.Api("https://t.example", "tok")
+    bodies = []
+    monkeypatch.setattr(client.Api, "_request", lambda self, method, path, body=None: bodies.append(body) or None)
+    api.next_job("laptop", "claude")
+    api.next_job("laptop", "claude", can=["browser"])
+    assert "can" not in bodies[0] and bodies[1]["can"] == ["browser"]

@@ -238,6 +238,9 @@ export interface Card {
   estimate_label: string
   max_minutes: number | null
   bug_of: string
+  /** What the reviewer's hands-on test needs: browser, desktop, mobile. */
+  test_needs: string[]
+  test_instructions: string
   help_note: string
   evidence: string
   pr_urls: string[]
@@ -352,6 +355,9 @@ export interface TicketInput {
   max_minutes: string
   bug_of: string
   depends_on: string[]
+  /** Optional; left out, the saved values stay. */
+  test_needs?: string[]
+  test_instructions?: string
   goal: string
   short_name: string
   why: string
@@ -378,6 +384,7 @@ export interface FormOptions {
   priorities: string[]
   requirements: Record<string, string>
   max_minutes_default: number
+  test_needs?: { id: string; label: string }[]
 }
 
 export interface NewTicketForm {

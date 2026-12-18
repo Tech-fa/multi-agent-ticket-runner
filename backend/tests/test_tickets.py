@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 import json
 import os
 from pathlib import Path
@@ -466,3 +468,14 @@ def test_a_bug_can_reference_the_ticket_it_is_in():
         accepted = raises_value_error(save_ticket_edit, db, bug["ticket_key"],
                                       {"summary": "Bug in hazards", "description": "Saving fails.", "bug_of": bad}) is None
         assert not accepted, "accepted bug_of " + bad
+
+
+
+def test_test_needs_are_checked_and_ordered():
+    from ticket_runner.services.tickets import clean_test_needs
+
+    assert clean_test_needs(["mobile", "Browser", "browser"]) == ["browser", "mobile"]
+    assert clean_test_needs("desktop, browser") == ["browser", "desktop"]
+    assert clean_test_needs("") == [] and clean_test_needs(None) == []
+    with pytest.raises(ValueError, match="not teleport"):
+        clean_test_needs(["browser", "teleport"])

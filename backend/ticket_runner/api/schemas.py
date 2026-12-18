@@ -542,6 +542,9 @@ class JobsNextIn(BaseModel):
     kinds: Optional[list[JobKind]] = Field(None, description="Default: all four.")
     project_id: Optional[int] = Field(None, description="Only this project.")
     interactive: Optional[bool] = Field(False, description="A person drives the agent: a longer lease.")
+    can: Optional[list[str]] = Field(None, examples=[["browser"]], description=(
+        "What this agent can do for a hands-on review test: browser, desktop, mobile. A review whose ticket needs "
+        "more is not offered. Default: none."))
 
 
 class JobOut(_Doc):

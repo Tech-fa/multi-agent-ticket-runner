@@ -457,7 +457,9 @@ TABLES: dict[str, str] = {
         merge_run_id TEXT NOT NULL DEFAULT '',
         merge_lease_expires_at TEXT NOT NULL DEFAULT '',
         merge_failures INTEGER NOT NULL DEFAULT 0,
-        kind TEXT NOT NULL DEFAULT ''
+        kind TEXT NOT NULL DEFAULT '',
+        test_needs TEXT NOT NULL DEFAULT '',
+        test_instructions TEXT NOT NULL DEFAULT ''
     )""",
     "ticket_seq": """(
         id INTEGER PRIMARY KEY CHECK (id = 1),

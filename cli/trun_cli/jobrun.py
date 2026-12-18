@@ -57,6 +57,7 @@ class Settings:
     keep: bool = False
     heartbeat_seconds: float = HEARTBEAT_SECONDS
     log_seconds: float = LOG_SECONDS
+    can: list[str] = field(default_factory=list)  # hands-on review tests this agent can do (config `can`)
 
 
 def job_key(job: dict) -> str:

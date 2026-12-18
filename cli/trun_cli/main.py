@@ -276,6 +276,34 @@ def agent(name: str = typer.Argument(..., help="claude, cursor or codex"),
         say("Flags checked against: " + a.verified)
 
 
+@app.command()
+def can(abilities: Optional[List[str]] = typer.Argument(None, help="browser, desktop and/or mobile."),
+        none: bool = typer.Option(False, "--none", help="This agent can do none of them.")) -> None:
+    """Say what the agent on this machine can do for a hands-on review test. A ticket can need a browser, a
+    desktop app or a mobile simulator to be tested; its review goes only to a machine that can. Without
+    arguments, show the current setting."""
+    cfg = config.load()
+    if none and abilities:
+        fail("Pass abilities or --none, not both.")
+    if not none and not abilities:
+        current = config.abilities(cfg)
+        say("This agent can: " + (", ".join(current) if current else "none of " + ", ".join(config.ABILITIES)) + ".")
+        for name, what in config.ABILITIES.items():
+            say(f"  {name}: {what}")
+        return
+    chosen = [a.strip().lower() for item in (abilities or []) for a in item.split(",") if a.strip()]
+    unknown = sorted(set(chosen) - set(config.ABILITIES))
+    if unknown:
+        fail("Unknown: " + ", ".join(unknown) + ". Choose from " + ", ".join(config.ABILITIES) + ".")
+    cfg["can"] = [name for name in config.ABILITIES if name in chosen]
+    config.save(cfg)
+    if cfg["can"]:
+        say("This agent can: " + ", ".join(cfg["can"]) + ". Make sure it really can: a review that needs one of these "
+            "is given to it, and the brief tells it not to skip the test.")
+    else:
+        say("This agent can do none of them: reviews whose ticket needs a browser, desktop or mobile test go elsewhere.")
+
+
 # --- work and next -------------------------------------------------------------------------------------------
 
 def merges_only(kinds: list[str] | None) -> list[str]:
@@ -307,6 +335,7 @@ def _settings(cfg: dict, keep: bool) -> jobrun.Settings:
         quiet_seconds=float(cfg.get("quiet_seconds") or 300), max_minutes=float(cfg.get("max_minutes") or 60), keep=keep,
         heartbeat_seconds=float(cfg.get("heartbeat_seconds") or jobrun.HEARTBEAT_SECONDS),
         log_seconds=float(cfg.get("log_seconds") or jobrun.LOG_SECONDS),
+        can=config.abilities(cfg),
     )
 
 
@@ -382,7 +411,8 @@ def work(project: Optional[int] = typer.Option(None, "--project", help="Only thi
                 budget_said = False
             ask = merges_only(kinds) if over else kinds
             try:
-                job = api.next_job(settings.machine, settings.agent, ask, project) if ask != [] else None
+                job = api.next_job(settings.machine, settings.agent, ask, project, can=settings.can) \
+                    if ask != [] else None
             except BudgetReached as e:  # the server's own check (another machine spent the rest meanwhile)
                 if not budget_said:
                     say(budget_message(e.budget) + ". Only merges until then.")
@@ -448,7 +478,8 @@ def next_job(project: Optional[int] = typer.Option(None, "--project", help="Only
     if budget and budget.get("exceeded"):
         fail(budget_message(budget), EXIT_BUDGET)
     try:
-        job = api.next_job(settings.machine, settings.agent, _kinds(tickets_only, reviews_only), project, interactive=True)
+        job = api.next_job(settings.machine, settings.agent, _kinds(tickets_only, reviews_only), project, interactive=True,
+                           can=settings.can)
     except BudgetReached as e:
         fail(budget_message(e.budget), EXIT_BUDGET)
     except ApiError as e:

@@ -58,6 +58,7 @@ pip install ./cli               # from a checkout of ticket-runner
   trun login https://tickets.example.com
   trun github                    # checks gh and lets git use it
   trun agent claude              # or cursor, or codex
+  trun can browser               # optional: your agent can drive a browser (also desktop, mobile)
   ```
 - **curl:** the first token comes from the web app or `trun login`. With one you can make more, list and revoke
   them:

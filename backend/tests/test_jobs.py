@@ -986,3 +986,33 @@ def test_worker_jobs_tick_expires_and_checks_ci(team):
     nxt(db, team["alice"], now=at(0))
     assert "S-1 to-do (lease)" in jobs.tick(db, at(31))
     assert tick_jobs_step(db) == ""
+
+
+# --- testing needs ---------------------------------------------------------------------------------------------
+
+def test_a_review_that_needs_a_browser_goes_only_to_an_agent_that_can(team):
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"], test_needs="browser")
+    assert nxt(db, team["bob"], kinds=["review"]) is None  # an older trun says nothing: it can do nothing extra
+    assert nxt(db, team["bob"], kinds=["review"], can=["mobile", "teleport"]) is None
+    job = nxt(db, team["bob"], kinds=["review"], can=["Browser", "teleport"])
+    assert job["ticket"]["key"] == "S-1"
+    assert "This ticket's test needs: browser" in job["brief"]
+
+
+def test_a_review_without_needs_goes_to_anyone_and_needs_skip_to_the_next(team):
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"], test_needs="browser,mobile", ci_since="2026-12-16T08:00:00+00:00")
+    in_review(db, team["pid"], "S-2", team["alice"], number=6)
+    assert nxt(db, team["bob"], kinds=["review"], can=["browser"])["ticket"]["key"] == "S-2"
+
+
+def test_review_brief_puts_the_tickets_test_instructions_before_the_projects(team):
+    db = team["db"]
+    cfg = json.loads(fetch_one(db, "SELECT config_json FROM projects")["config_json"])
+    cfg["review"]["user_test"] = "npm run dev"
+    db.execute("UPDATE projects SET config_json = :c", {"c": json.dumps(cfg)})
+    in_review(db, team["pid"], "S-1", team["alice"], test_instructions="Open /cart, add two items, empty it.")
+    brief = nxt(db, team["bob"], kinds=["review"])["brief"]
+    assert brief.index("This ticket says how to test it:\n     Open /cart") < brief.index("     npm run dev")
+    assert "test needs" not in brief
