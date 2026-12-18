@@ -115,8 +115,33 @@ def command_names_path(command: str, directory: str) -> bool:
 _PS_LINE = re.compile(r"^\s*(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+\d+:\d+:\d+\s+\d{4})\s+(.*)$", re.ASCII)
 
 
+def _linux_boot_time() -> float | None:
+    """When this machine booted, on the wall clock, to the millisecond. Linux's own btime (/proc/stat, what ps
+    adds a process's age to) is a whole second and drifts from the wall clock, notably on VMs: a process started
+    after a ticket's run could look a second or more older than it is."""
+    if not sys.platform.startswith("linux") or not hasattr(time, "CLOCK_BOOTTIME"):
+        return None
+    try:
+        return time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+    except OSError:
+        return None
+
+
+def _linux_started(pid: int, boot: float, hz: int) -> int | None:
+    """A process's start (unix time, whole seconds) from /proc/<pid>/stat: starttime is in clock ticks since boot."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as fh:
+            stat = fh.read()
+        # The command name (field 2) is in parentheses and may contain spaces: fields after it start at 3.
+        ticks = int(stat[stat.rindex(")") + 2:].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+    return int(boot + ticks / hz)
+
+
 def process_table() -> dict[int, dict]:
-    """Every process: pid -> {ppid, started (unix time), command}."""
+    """Every process: pid -> {ppid, started (unix time), command}. On Linux the start comes from /proc against a
+    precise boot time (see _linux_boot_time); elsewhere from ps, which reads the wall clock."""
     env = dict(os.environ, LC_ALL="C", TZ="UTC")
     try:
         done = subprocess.run(
@@ -141,6 +166,17 @@ def process_table() -> dict[int, dict]:
         except ValueError:
             started = 0
         rows[int(m.group(1))] = {"ppid": int(m.group(2)), "started": started, "command": m.group(4)}
+    boot = _linux_boot_time()
+    if boot is not None:
+        try:
+            hz = int(os.sysconf("SC_CLK_TCK"))
+        except (ValueError, OSError):
+            hz = 0
+        if hz > 0:
+            for pid, row in rows.items():
+                precise = _linux_started(pid, boot, hz)
+                if precise is not None:
+                    row["started"] = precise
     return rows
 
 
@@ -201,8 +237,9 @@ def ticket_resource_processes(db: Connection, key: str, table: dict[int, dict] |
         db, "SELECT pid, started, label FROM ticket_resources WHERE ticket_key = :key AND cleaned_at = ''", {"key": key}
     ):
         pid = to_int(res["pid"])
-        # Same pid and same start time: still the process the agent registered, not a reused pid.
-        if pid in table and pid not in owned and pid not in found and table[pid]["started"] == to_int(res["started"]):
+        # Same pid and same start time: still the process the agent registered, not a reused pid. Within a second:
+        # the web server and the worker each measure the boot time (_linux_boot_time) and can round apart.
+        if pid in table and pid not in owned and pid not in found and abs(table[pid]["started"] - to_int(res["started"])) <= 1:
             label = trim(to_str(res["label"]))
             found[pid] = "registered by the agent" + ("" if label == "" else ": " + label)
     return [{"pid": pid, "reason": reason, "command": table[pid]["command"]} for pid, reason in found.items()]

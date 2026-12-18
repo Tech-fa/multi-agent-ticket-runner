@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shlex
 import subprocess
+import sys
 import time
 
 import pytest
@@ -16,6 +17,7 @@ from ticket_runner.services.projects import create_project, save_project_documen
 from ticket_runner.services.resources import (
     cleanup_ticket_resources,
     ensure_ticket_tmp_dir,
+    process_table,
     register_ticket_resource,
     run_ticket_cleanup_commands,
     sweep_ticket_resources,
@@ -118,3 +120,20 @@ def test_ticket_cleanup_runs_the_declared_cleanup_command_once_per_run(tmp_path)
     run_ticket_cleanup_commands(db, t["ticket_key"])
     run_ticket_cleanup_commands(db, t["ticket_key"])
     assert (repo / "dropped.txt").read_text().strip() == t["ticket_key"], "cleanup did not run exactly once with the key"
+
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc start times are Linux only")
+def test_linux_start_times_follow_the_wall_clock_not_the_rounded_boot_time():
+    """ps on Linux adds a process's age to a whole-second, drifting boot time: a process started just after a
+    ticket's run could look older than the run. process_table reads /proc against a precise boot time instead."""
+    import subprocess as sp
+
+    before = time.time()
+    child = sp.Popen(["sleep", "30"])
+    try:
+        started = process_table()[child.pid]["started"]
+        assert int(before) <= started <= int(time.time()), (before, started)
+    finally:
+        child.kill()
+        child.wait()
