@@ -119,6 +119,18 @@ class PullRequest(_Strict):
 
 class Review(_Strict):
     merge_method: Literal["merge", "squash", "rebase"] = "merge"
+    # How a reviewer uses what the project builds, by hand: start the app and where to open it, or the commands
+    # to run. Goes into the review brief. Empty: the reviewer works it out from the README and AGENTS.md.
+    user_test: str | None = None
+
+    @field_validator("user_test", mode="after")
+    @classmethod
+    def _user_test(cls, v: str | None) -> str | None:
+        if v is None or v.strip() == "":
+            return None
+        if len(v) > 4000:
+            raise ValueError("keep it under 4000 characters")
+        return v.strip()
 
 
 class ProjectConfig(_Strict):

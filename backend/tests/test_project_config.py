@@ -56,7 +56,7 @@ def test_valid_file_normalises():
     assert c["cleanup"] == ['pkill -f "vite --port"']
     assert c["pull_request"] == {"required_sections": ["Testing", "Acceptance criteria", "Requirements"],
                                  "skill_must_change": ".agents/skills/project/SKILL.md", "required_checks": []}
-    assert c["review"] == {"merge_method": "squash"} and c["version"] == 1 and c["base_branch"] == "main"
+    assert c["review"] == {"merge_method": "squash", "user_test": None} and c["version"] == 1 and c["base_branch"] == "main"
     # A single command may be a string.
     assert parse_config("setup: npm ci\n").setup == ["npm ci"]
 
@@ -193,3 +193,11 @@ def test_refresh_when_app_not_installed():
     fake = FakeGitHub(repo_routes("acme/shop", installed=False))
     result = refresh_project_config(db, project, make_client(fake))
     assert result["ok"] is False and "not installed" in result["error"]
+
+
+def test_review_user_test_is_kept_trimmed_and_optional():
+    from ticket_runner.services.project_config import config_json, parse_config
+
+    c = config_json(parse_config("review:\n  user_test: |\n    npm run dev\n    Open http://localhost:5173\n"))
+    assert c["review"]["user_test"] == "npm run dev\nOpen http://localhost:5173"
+    assert config_json(parse_config("review:\n  user_test: '  '\n"))["review"].get("user_test") is None

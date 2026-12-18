@@ -223,7 +223,10 @@ cleanup: [...]
 after_merge: [...]               # was "After merge command:" in a skill
 pull_request: {required_sections: [Screenshots], skill_must_change: .agents/skills/project/SKILL.md,
                required_checks: [test]}   # the CI checks that must pass; default: every check on the pull request
-review: {merge_method: merge|squash|rebase}   # default merge
+review: {merge_method: merge|squash|rebase,     # default merge
+         user_test: |                       # how the reviewer uses the app by hand: start it, where to open it,
+           npm run dev                      # what to sign in with. Goes into the review brief. Default: the
+           Open http://localhost:5173}      # reviewer works it out from the README and AGENTS.md
 ```
 
 - Unknown fields are refused.

@@ -760,6 +760,35 @@ def _note_with(existing: Any, line: str) -> str:
     return line if existing == "" else existing + "\n\n" + line
 
 
+CI_FAILED_AFTER_REVIEW_NOTE = ("CI failed on the pull request during a review that did not finish. Fix the failures "
+                               "on the same branch and pull request (see its checks), then report done again.")
+
+
+def _ci_failed_at(db: Connection, ticket: dict, head_sha: str) -> bool:
+    """CI is known to have failed on this commit (stored by the CI gate while a reviewer held the ticket)."""
+    current = fetch_one(db, "SELECT ci_state, head_sha FROM tickets WHERE id = :id", {"id": int(ticket["id"])}) or {}
+    return to_str(current.get("ci_state")) == "failed" and head_sha in to_str(current.get("head_sha") or "").split(",")
+
+
+def _free_review(db: Connection, run: dict, now: datetime) -> str:
+    """Clear a review that ended without a result. With CI green another reviewer takes it; with CI red (a review
+    fix that failed and was never fixed) nobody would, so it goes back to to-do like any CI failure."""
+    ticket = fetch_one(db, "SELECT * FROM tickets WHERE ticket_key = :k AND review_run_id = :r",
+                       {"k": run["ticket_key"], "r": run["id"]})
+    if ticket is None:
+        return "review freed"
+    if to_str(ticket.get("status")) == "in_review" and to_str(ticket.get("ci_state")) == "failed":
+        boost = to_int(ticket.get("claim_boost") or 0) or int(time.time())
+        db.execute(f"""UPDATE tickets SET status = 'todo', help_note = :note, claim_boost = :boost, queue_order = NULL,
+                       {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, updated_at = :now WHERE id = :id""",
+                   {"note": _note_with(ticket.get("help_note"), CI_FAILED_AFTER_REVIEW_NOTE), "boost": boost,
+                    "now": _stamp(now), "id": int(ticket["id"])})
+        log_event(db, int(ticket["project_id"]), str(ticket["ticket_key"]), None, "ci_failed", {"after": "review"})
+        return "to-do (CI failed)"
+    db.execute(f"UPDATE tickets SET {CLEAR_REVIEWER} WHERE id = :id", {"id": int(ticket["id"])})
+    return "review freed"
+
+
 def _put_back(db: Connection, run: dict, now: datetime, note: str, user: dict | None) -> str:
     """Return a run's work to the queue (release). Returns what happened."""
     kind = to_str(run["kind"])
@@ -773,9 +802,7 @@ def _put_back(db: Connection, run: dict, now: datetime, note: str, user: dict | 
                    {"note": _note_with(ticket.get("help_note"), note), "now": _stamp(now), "id": int(ticket["id"])})
         return "todo"
     if kind == "review":
-        db.execute(f"UPDATE tickets SET {CLEAR_REVIEWER} WHERE ticket_key = :k AND review_run_id = :r",
-                   {"k": run["ticket_key"], "r": run["id"]})
-        return "review freed"
+        return _free_review(db, run, now)
     if kind == "merge":
         db.execute("UPDATE tickets SET merge_run_id = '', merge_lease_expires_at = '' WHERE ticket_key = :k AND merge_run_id = :r",
                    {"k": run["ticket_key"], "r": run["id"]})
@@ -832,9 +859,7 @@ def expire_leases(db: Connection, now: datetime | None = None) -> str:
                                    {"note": _note_with(ticket.get("help_note"), note), "now": stamp, "id": int(ticket["id"])})
                         notes.append(str(ticket["ticket_key"]) + " to-do (lease)")
             elif kind == "review":
-                db.execute(f"UPDATE tickets SET {CLEAR_REVIEWER} WHERE ticket_key = :k AND review_run_id = :r",
-                           {"k": run["ticket_key"], "r": run["id"]})
-                notes.append(str(run["ticket_key"]) + " review freed (lease)")
+                notes.append(str(run["ticket_key"]) + " " + _free_review(db, run, now) + " (lease)")
             elif kind == "merge":
                 db.execute("UPDATE tickets SET merge_run_id = '', merge_lease_expires_at = '' WHERE ticket_key = :k AND merge_run_id = :r",
                            {"k": run["ticket_key"], "r": run["id"]})
@@ -1232,6 +1257,9 @@ def report_review(db: Connection, user: dict, run_id: str, outcome: str, merged:
                         problems.append(url + " has no review or comment by " + login + " since this job started.")
                 elif mine is None or mine["state"] != "CHANGES_REQUESTED":
                     problems.append(url + " has no changes-requested review by " + login + ".")
+            if not merged and outcome != "changes_requested" and head_sha and _ci_failed_at(db, ticket, head_sha):
+                problems.append(url + " has failing CI on its latest commit. Fix it and push, wait for CI "
+                                "(`gh pr checks --watch`), or report need-help.")
     if problems:
         if cleaned:
             _store_usage(db, run_id, cleaned)
@@ -1612,6 +1640,15 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
             for r, names in failed:
                 urls = ((r.get("checks") or {}).get("urls") or {})
                 parts += [n + (" (" + urls[n] + ")" if urls.get(n) else "") for n in names]
+            if to_str(ticket.get("reviewer_user_id") or "") != "":
+                # A reviewer holds it: usually its own fix is what failed, and fixing it is the reviewer's job.
+                # Sending the ticket back would hand it to the author again. Freeing the review sends it back.
+                if to_str(ticket.get("ci_state")) == "failed" and to_str(ticket.get("head_sha")) == sha:
+                    return ""
+                db.execute("UPDATE tickets SET ci_state = 'failed', head_sha = :sha, updated_at = :now WHERE id = :id",
+                           {"sha": sha, "now": stamp, "id": int(ticket["id"])})
+                log_event(db, pid, key, None, "ci_failed_in_review", {"checks": parts})
+                return "ci_failed_in_review"
             note = ("CI failed on the pull request: " + ", ".join(parts)
                     + ". Fix the failures on the same branch and pull request, then report done again.")
             boost = to_int(ticket.get("claim_boost") or 0) or int(time.time())

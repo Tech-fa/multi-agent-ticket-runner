@@ -137,7 +137,9 @@ Accepted: the ticket is in review and waits for CI (`ci_state: pending`). The te
 the proof:
 
 - all checks pass (or the config's `pull_request.required_checks`): ready for review;
-- a check fails: back to to-do, ahead of the queue, with the failed checks and their links;
+- a check fails: back to to-do, ahead of the queue, with the failed checks and their links. While a reviewer
+  holds the ticket the failure stays with the reviewer instead (`ci_state: failed`): the reviewer fixes it. If
+  the review ends without a result while CI is red, the ticket goes back to to-do;
 - no checks for 30 minutes: blocked ("This repository has no CI checks on the pull request.");
 - conflicts with the base branch: back to to-do with a "rebase" note.
 
@@ -157,8 +159,15 @@ POST /api/jobs/run_Q9…/report
 {"kind": "review", "outcome": "approved", "merged": true}
 ```
 
-`outcome` is `approved`, `changes_requested`, or `commented_approve` (single-member projects). The server checks
-GitHub first and changes nothing when it does not match:
+The reviewer judges the pull request against the ticket, runs the tests, and tests the change by hand as a user
+(the config's `review.user_test` says how). Whatever is wrong it fixes itself: it commits to the pull request's
+branch, pushes, waits for CI, then approves and merges. It does not send the ticket back to the author; when it
+cannot finish (the ticket is wrong, the fix would rewrite the change) it reports need_help.
+
+`outcome` is `approved`, `changes_requested`, or `commented_approve` (single-member projects). The review brief no
+longer offers `changes_requested`; the server still accepts it from older `trun` versions. An approval is refused
+while CI is known to fail on the pull request's latest commit. The server checks GitHub first and changes nothing
+when it does not match:
 
 - `merged: true`: the pull request is merged. The ticket is done.
 - `approved`: the reviewer's GitHub account (the user's login) approved the latest commit. The ticket stays in

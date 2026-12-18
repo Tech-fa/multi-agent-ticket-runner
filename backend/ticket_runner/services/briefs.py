@@ -145,26 +145,22 @@ def review_brief(db: Connection, project: dict, ticket: dict, config: dict, solo
     number = urls[0].rstrip("/").rsplit("/", 1)[-1] if urls else "<number>"
     description, blocks = _blocks(db, ticket, review=True)
     merge_method = to_str((config.get("review") or {}).get("merge_method") or "merge")
+    # The reviewer fixes what it finds and pushes to the pull request, so there is no "request changes" here:
+    # sending the ticket back to the author is what made tickets bounce between agents.
     if solo:
         review_commands = (
             "   - This project has one member, so you review your own account's pull request. GitHub does not let you approve it:\n"
-            f"     post a comment review instead: `gh pr review {number} --comment --body \"Approved: <what you checked>\"`,\n"
-            f"     or, with changes: `gh pr review {number} --comment --body \"Changes requested: <the list>\"`."
+            f"     post a comment review instead: `gh pr review {number} --comment --body \"Approved: <what you checked>\"`."
         )
         report_commands = (
             "   - approved and merged: `trun report review --commented-approve --merged`\n"
-            "   - approved, not merged yet (CI still running, or the branch is behind): `trun report review --commented-approve`\n"
-            "   - changes needed: `trun report review --changes-requested`"
+            "   - approved, not merged yet (the branch is behind, or CI still running): `trun report review --commented-approve`"
         )
     else:
-        review_commands = (
-            f"   - approve: `gh pr review {number} --approve --body \"<what you checked>\"`\n"
-            f"   - or request changes: `gh pr review {number} --request-changes --body \"<the specific changes>\"`"
-        )
+        review_commands = f"   - `gh pr review {number} --approve --body \"<what you checked, the user test, your fixes>\"`"
         report_commands = (
             "   - approved and merged: `trun report review --approved --merged`\n"
-            "   - approved, not merged yet (CI still running, or the branch is behind): `trun report review --approved`\n"
-            "   - changes requested: `trun report review --changes-requested`"
+            "   - approved, not merged yet (the branch is behind, or CI still running): `trun report review --approved`"
         )
     return _render("review", {
         "key": key, "summary": to_str(ticket.get("summary")), "project": to_str(project.get("name")),
@@ -172,8 +168,21 @@ def review_brief(db: Connection, project: dict, ticket: dict, config: dict, solo
         "description": description, "blocks": blocks, "skills": skills_block(config),
         "test_cmd": _test_cmd(config) or "the project's test suite",
         "merge_method": merge_method, "review_commands": review_commands, "report_commands": report_commands,
-        "design": review_design_line(db, project, ticket),
+        "design": review_design_line(db, project, ticket), "user_test": _user_test(config),
     })
+
+
+def _user_test(config: dict) -> str:
+    """Step 4's first line: the project's own instructions for using what it builds, or how to find them."""
+    text = trim(to_str((config.get("review") or {}).get("user_test") or ""))
+    if text:
+        lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+        return "   - This project says how (`review.user_test` in ticket-runner.yml):\n" + "\n".join(
+            "     " + line for line in lines)
+    return ("   - Find out how from the README, AGENTS.md and the project skills. A web app: start it and open it in a\n"
+            "     browser (use a browser tool if you have one), then click through the pages the ticket changed. A\n"
+            "     command-line program: build it and run the commands. A library or API: write a small script that\n"
+            "     calls it the way a user would. Use the services the setup started.")
 
 
 def draft_brief(db: Connection, project: dict, draft: dict, config: dict) -> str:

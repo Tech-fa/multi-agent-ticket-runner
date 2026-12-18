@@ -908,11 +908,74 @@ def test_review_brief_names_the_pull_request_and_earlier_comments(team):
                             "url": "", "kind": "comment", "state": ""}])
     in_review(db, team["pid"], "S-1", team["alice"], pr_comments=comments)
     brief = nxt(db, team["bob"], kinds=["review"])["brief"]
-    for needle in ("gh pr checkout 5", "gh pr review 5 --approve", "--request-changes", "gh pr merge 5 --squash",
-                   "trun report review --approved --merged", "--changes-requested", "Handle the empty cart.",
+    for needle in ("gh pr checkout 5", "gh pr review 5 --approve", "gh pr merge 5 --squash",
+                   "trun report review --approved --merged", "Handle the empty cart.",
                    "Check that the pull request addresses each one"):
         assert needle in brief, needle
     assert "Update it. Do not open another" not in brief and "Address every one" not in brief
+
+
+def test_review_brief_has_the_reviewer_test_by_hand_fix_and_merge(team):
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"])
+    brief = nxt(db, team["bob"], kinds=["review"])["brief"]
+    for needle in ("Test it as a user", "README, AGENTS.md", "fix it yourself", "git push",
+                   "gh pr checks 5 --watch", "S-1: review fix:", "gh pr merge 5", "trun report need-help"):
+        assert needle in brief, needle
+    # No way back to the author: that is the loop this brief avoids.
+    for gone in ("--request-changes", "--changes-requested", "Do not push commits"):
+        assert gone not in brief, gone
+
+
+def test_review_brief_uses_the_projects_user_test(team):
+    db = team["db"]
+    cfg = json.loads(fetch_one(db, "SELECT config_json FROM projects")["config_json"])
+    cfg["review"]["user_test"] = "npm run dev\nOpen http://localhost:5173 and sign in as demo/demo."
+    db.execute("UPDATE projects SET config_json = :c", {"c": json.dumps(cfg)})
+    in_review(db, team["pid"], "S-1", team["alice"])
+    brief = nxt(db, team["bob"], kinds=["review"])["brief"]
+    assert "review.user_test" in brief
+    assert "     npm run dev\n     Open http://localhost:5173 and sign in as demo/demo." in brief
+    assert "README, AGENTS.md" not in brief
+
+
+def test_ci_failure_during_a_review_stays_with_the_reviewer(team):
+    db = team["db"]
+    job = reviewing(team)
+    gate(db, checks={"test": "failure"})
+    t = row(db, "S-1")
+    assert t["status"] == "in_review" and t["ci_state"] == "failed" and t["reviewer_user_id"] == team["bob"]["id"]
+    assert run(db, job["run_id"])["ended_at"] == ""
+    events = len(fetch_all(db, "SELECT * FROM events"))
+    gate(db, checks={"test": "failure"})
+    assert len(fetch_all(db, "SELECT * FROM events")) == events  # idempotent
+    # The reviewer cannot approve the red commit...
+    client, _ = app(pr_routes(pr_obj(), reviews=[review("bob", "APPROVED")]))
+    with pytest.raises(ValueError, match="failing CI"):
+        jobs.report_review(db, team["bob"], job["run_id"], "approved", False, lookup=client, now=at(10))
+    # ...until a fix turns it green.
+    gate(db, checks={"test": "success"})
+    assert row(db, "S-1")["ci_state"] == "passed"
+    jobs.report_review(db, team["bob"], job["run_id"], "approved", False, lookup=client, now=at(11))
+    assert row(db, "S-1")["approved_head_sha"] == SHA
+
+
+def test_a_review_left_with_red_ci_goes_back_to_todo(team):
+    db = team["db"]
+    job = reviewing(team)
+    gate(db, checks={"test": "failure"})
+    jobs.release(db, team["bob"], job["run_id"], "gave up", now=at(6))
+    t = row(db, "S-1")
+    assert t["status"] == "todo" and t["reviewer_user_id"] is None and t["claim_boost"] > 0
+    assert "CI failed on the pull request during a review" in t["help_note"]
+
+
+def test_an_expired_review_with_red_ci_goes_back_to_todo(team):
+    db = team["db"]
+    reviewing(team)
+    gate(db, checks={"test": "failure"})
+    assert "S-1 to-do (CI failed) (lease)" in jobs.expire_leases(db, at(31))
+    assert row(db, "S-1")["status"] == "todo"
 
 
 def test_worker_jobs_tick_expires_and_checks_ci(team):

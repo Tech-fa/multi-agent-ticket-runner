@@ -123,6 +123,8 @@ setup: [npm ci]                 # run in each fresh clone before the agent start
 test: npm test                  # the command agents run and report
 review:
   merge_method: squash          # merge, squash or rebase
+  user_test: |                  # how the reviewer tries the change by hand (optional)
+    npm run dev, then open http://localhost:5173 and sign in as demo / demo.
 design: docs/design.html        # the project's design page (the default; see docs/design.md)
 ```
 
