@@ -12,7 +12,6 @@ import { JoinPage } from './pages/Join'
 import { LoginPage } from './pages/Login'
 import { ProfilePage } from './pages/Profile'
 import { MyProposalsPage, ProposalsPage } from './pages/Proposals'
-import { MapPage } from './pages/Map'
 import { RequirementsPage } from './pages/Requirements'
 import { SettingsPage } from './pages/Settings'
 import { UsagePage } from './pages/Usage'
@@ -64,7 +63,6 @@ export default function App() {
             <Route path="/projects/:id/board" element={<BoardPage />} />
             <Route path="/projects/:id/settings" element={<SettingsPage />} />
             <Route path="/projects/:id/requirements" element={<RequirementsPage />} />
-            <Route path="/projects/:id/map" element={<MapPage />} />
             <Route path="/projects/:id/proposals" element={<ProposalsPage />} />
             <Route path="/tickets/:key/chat" element={<ChatPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />

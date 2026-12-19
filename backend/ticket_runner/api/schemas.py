@@ -282,7 +282,8 @@ class RequirementsPageOut(BaseModel):
     drafts: list[DraftOut]
     runner_on: bool
     stopped_with_open_drafts: bool
-    has_directory: bool
+    has_directory: bool = Field(description="There is something to draft tickets from: the GitHub repository, or a "
+                                            "checkout on the server (legacy).")
     role: Literal["admin", "owner", "member"]
     can_edit: bool
     can_propose: bool

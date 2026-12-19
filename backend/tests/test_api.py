@@ -171,6 +171,20 @@ def test_project_and_ticket_lifecycle(client):
     assert client.get("/api/projects").json()["projects"] == []
 
 
+def test_a_github_project_needs_no_directory(client, env):
+    h = sign_in(client)
+    pid = make_project(client, h)
+    assert client.get(f"/api/projects/{pid}/board").json()["directory_missing"] is True
+    assert client.get(f"/api/projects/{pid}/requirements").json()["has_directory"] is False
+    db = open_database()
+    db.execute("UPDATE projects SET github_repo = 'acme/shop', directory = '/gone' WHERE id = :id", {"id": pid})
+    db.close()
+    board = client.get(f"/api/projects/{pid}/board").json()
+    # No "set the directory" banner, and a stale legacy directory is not checked either.
+    assert board["directory_missing"] is False and board["checkout_problems"] == []
+    assert client.get(f"/api/projects/{pid}/requirements").json()["has_directory"] is True
+
+
 def test_need_help_ticket_is_requeued_with_the_answer(client, env):
     h = sign_in(client)
     pid = make_project(client, h)

@@ -78,7 +78,9 @@ def requirements_page(project_id: int, request: Request, state: str = "", kind: 
     from ...services.runner import runner_alive
 
     runner_on = project_runner_on(project) and runner_alive()
-    has_directory = str(project.get("directory") or "").strip() != ""
+    # Something to draft from: the GitHub repository, or (legacy) a checkout on the server.
+    has_directory = (str(project.get("directory") or "").strip() != ""
+                     or str(project.get("github_repo") or "").strip() != "")
 
     counts = {k: 0 for k in STATES}
     unproved = 0

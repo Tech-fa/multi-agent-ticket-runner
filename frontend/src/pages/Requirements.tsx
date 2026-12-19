@@ -139,7 +139,7 @@ export function RequirementsPage() {
                     <textarea rows={2} maxLength={4000} value={note} onChange={(e) => setNote(e.target.value)} />
                   </label>
                   {proposing && <WhyField id="draft-why" value={draftWhy} onChange={setDraftWhy} />}
-                  <button type="submit" disabled={busy || !data.has_directory || picked.size === 0} title={data.has_directory ? undefined : 'Set the project directory first'}>
+                  <button type="submit" disabled={busy || !data.has_directory || picked.size === 0} title={data.has_directory ? undefined : 'Link the project to a GitHub repository first'}>
                     {proposing ? 'Propose a draft' : 'Draft tickets'} for the ticked requirements{picked.size > 0 ? ' (' + picked.size + ')' : ''}
                   </button>
                   <span className="hint">{proposing

@@ -9,7 +9,7 @@ import { FlashMessages } from '../flash'
 import { useFlash } from '../flashContext'
 import type { Project, User } from '../types'
 
-type Section = 'board' | 'map' | 'requirements' | 'proposals' | 'project' | 'new' | 'join' | 'profile' | 'my-proposals' | 'admin' | 'device' | 'usage' | ''
+type Section = 'board' | 'requirements' | 'proposals' | 'project' | 'new' | 'join' | 'profile' | 'my-proposals' | 'admin' | 'device' | 'usage' | ''
 
 interface ShellProps {
   projectId?: number
@@ -50,7 +50,6 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
   const tabs: [Section, string, string][] = projectId > 0
     ? [
         ['board', 'Board', `/projects/${projectId}/board`],
-        ['map', 'Map', `/projects/${projectId}/map`],
         ['requirements', 'Requirements', `/projects/${projectId}/requirements`],
         ...(project?.can_edit ? [['proposals', 'Proposals', `/projects/${projectId}/proposals`] as [Section, string, string]] : []),
         ['project', 'Project', `/projects/${projectId}/settings`],

@@ -282,9 +282,11 @@ def board(project_id: int, request: Request, epic: str = "", db: Connection = Db
             card["can_move_down"] = not (nxt is None or (status == "todo" and boosted and php.to_int(nxt.get("claim_boost") or 0) == 0))
             out_cards.append(card)
         out_columns.append({"status": status, "label": label, "count": len(out_cards), "tickets": out_cards})
+    # The directory fields are for a checkout on the server (legacy): a GitHub project never uses them.
+    on_github = str(project.get("github_repo") or "") != ""
     problems = []
     for field, label in (("directory", "project directory"), ("cypress_directory", "Cypress tests directory")):
-        value = str(project.get(field) or "")
+        value = "" if on_github else str(project.get(field) or "")
         problem = forge_checkout_problem(value) if value != "" else ""
         if problem != "":
             problems.append({"field": field, "label": label, "problem": problem,
@@ -296,7 +298,7 @@ def board(project_id: int, request: Request, epic: str = "", db: Connection = Db
         "can_propose": role == "member",
         "pending_proposals": _pending(db, project_id) if role in ("owner", "admin") else None,
         "runner_error": runner_error,
-        "directory_missing": str(project.get("directory") or "") == "",
+        "directory_missing": not on_github and str(project.get("directory") or "") == "",
         "checkout_problems": problems,
         "epic_filter": epic_filter,
         "epics": [

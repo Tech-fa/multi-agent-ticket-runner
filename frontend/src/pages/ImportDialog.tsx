@@ -138,7 +138,7 @@ export function ImportDialog({ projectId, onClose, propose = false }: { projectI
               />
             </label>
             <p className="hint">
-              A requirements file (an exported catalogue, with no work items) only adds and updates requirements: requirements already here that it does not name stay. Re-importing is safe. New items become to do. To do and blocked items take the new text. In progress, in review, and done items stay as they are. A position you set on the board is kept. The full picture is on the <Link to={`/projects/${projectId}/map`} onClick={onClose}>map</Link>.
+              A requirements file (an exported catalogue, with no work items) only adds and updates requirements: requirements already here that it does not name stay. Re-importing is safe. New items become to do. To do and blocked items take the new text. In progress, in review, and done items stay as they are. A position you set on the board is kept. The full picture is on the <Link to={`/projects/${projectId}/requirements`} onClick={onClose}>requirements</Link> page.
             </p>
             {propose && <WhyField id="import-why" value={why} onChange={setWhy} />}
             <div className="modal-actions">

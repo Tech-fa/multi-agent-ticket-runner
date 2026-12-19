@@ -36,7 +36,7 @@ export function SettingsPage() {
       <main className="page">
         <h1>{isNew ? 'New project' : 'Project settings'}</h1>
         <PageFlash />
-        <p className="lede">A project is one directory and one board. Skills are instructions the agent follows. The knowledge hub is what the agent reads so it understands the project. Both are saved with the project and handed to the agent as files.</p>
+        <p className="lede">A project is one GitHub repository and one board. Skills are instructions the agent follows. The knowledge hub is what the agent reads so it understands the project. Both are saved with the project and handed to the agent as files.</p>
         {detail.data && !canEdit && <p className="hint">You are a member of this project. Its owners change these settings.</p>}
         {!isNew && detail.isPending && <p className="hint">Loading…</p>}
         {!isNew && detail.isError && <p className="error" role="alert">{messageOf(detail.error)}</p>}
@@ -119,6 +119,9 @@ function ProjectForm({ project, checkouts = [], readOnly = false }: { project?: 
   const navigate = useNavigate()
   const flash = useFlash()
   const set = (name: keyof typeof fields) => (e: { target: { value: string } }) => setFields((f) => ({ ...f, [name]: e.target.value }))
+  // Directory, checkout skill and Cypress directory are for a checkout on the server, from before agents worked
+  // on their own computers. A GitHub project never uses them, so they stay folded away unless already in use.
+  const legacyInUse = fields.directory !== '' || fields.checkout_skill !== '' || fields.cypress_directory !== ''
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -136,7 +139,7 @@ function ProjectForm({ project, checkouts = [], readOnly = false }: { project?: 
 
   return (
     <section className="editor" id="settings">
-      <h2>{project === undefined ? 'Create' : 'Directory and board'}</h2>
+      <h2>{project === undefined ? 'Create' : 'Repository and board'}</h2>
       <form className="edit" onSubmit={(e) => void submit(e)}>
         <fieldset className="plain" disabled={readOnly}>
         <div className="editor-grid">
@@ -149,17 +152,8 @@ function ProjectForm({ project, checkouts = [], readOnly = false }: { project?: 
           <label className="span-2" htmlFor="github-repo">GitHub repository
             <input id="github-repo" placeholder="owner/name" value={fields.github_repo} onChange={set('github_repo')} />
           </label>
-          <label className="span-2" htmlFor="directory">Directory
-            <input id="directory" placeholder="/path/to/checkout" value={fields.directory} onChange={set('directory')} />
-          </label>
           <label htmlFor="base">Base branch
             <input id="base" value={fields.base_branch} onChange={set('base_branch')} />
-          </label>
-          <label htmlFor="checkout-skill">Checkout skill
-            <input id="checkout-skill" placeholder=".cursor/skills/project/SKILL.md" value={fields.checkout_skill} onChange={set('checkout_skill')} />
-          </label>
-          <label className="span-2" htmlFor="cypress-directory">Cypress tests directory
-            <input id="cypress-directory" placeholder="/path/to/project-cypress (optional)" value={fields.cypress_directory} onChange={set('cypress_directory')} />
           </label>
           <label htmlFor="parallel-limit">Tickets at a time
             <input id="parallel-limit" type="number" min={1} max={8} required value={fields.parallel} onChange={set('parallel')} />
@@ -176,19 +170,34 @@ function ProjectForm({ project, checkouts = [], readOnly = false }: { project?: 
             This project has a UI and starts with a design theme
           </label>
         </div>
+        <details className="spec" open={legacyInUse && fields.github_repo === ''}>
+          <summary>Legacy: a checkout on the server{fields.github_repo === '' ? '' : ' (not used: this project has a GitHub repository)'}</summary>
+          <p className="hint">Only for a project with no GitHub repository, run by an agent on the server itself. Projects linked to GitHub leave these empty: each person&apos;s agent works in its own checkout.</p>
+          <div className="editor-grid">
+            <label className="span-2" htmlFor="directory">Directory
+              <input id="directory" placeholder="/path/to/checkout" value={fields.directory} onChange={set('directory')} />
+            </label>
+            <label className="span-2" htmlFor="checkout-skill">Checkout skill
+              <input id="checkout-skill" placeholder=".cursor/skills/project/SKILL.md" value={fields.checkout_skill} onChange={set('checkout_skill')} />
+            </label>
+            <label className="span-2" htmlFor="cypress-directory">Cypress tests directory
+              <input id="cypress-directory" placeholder="/path/to/project-cypress (optional)" value={fields.cypress_directory} onChange={set('cypress_directory')} />
+            </label>
+          </div>
+          <p className="hint">The directory is the checkout the agent edits. The checkout skill is a path inside that directory. Leave it empty to skip the check that the branch changes it.</p>
+          {checkouts.map((c) => (
+            <p key={c.field} className={c.problem === '' ? 'hint' : 'banner'}>
+              {c.label}: {c.problem === '' ? 'pull requests go to ' + c.host + ', with the token in its origin URL.' : 'it ' + c.problem + '.'}
+            </p>
+          ))}
+          <p className="hint">Pull requests go to the host of each checkout&apos;s origin remote, GitHub or Bitbucket, with the token that origin URL carries. Set it with <code>git remote set-url origin https://x-token-auth:TOKEN@bitbucket.org/WORKSPACE/REPO.git</code> or <code>https://x-access-token:TOKEN@github.com/OWNER/REPO.git</code>.</p>
+          <p className="hint">The Cypress tests directory is a separate checkout, outside the project directory. When it is set, every ticket that can be fully tested in a browser gets Cypress specs written from its requirements, and the report runs them before the ticket can go to review.</p>
+        </details>
         </fieldset>
         <p className="hint">The GitHub repository is <code>owner/name</code>. The server reads it through its GitHub App, which must be installed on it, and never writes to it. The review threshold is how many pull requests may wait for review before agents review first.</p>
-        <p className="hint">The directory is the checkout the agent edits. The checkout skill is a path inside that directory. Leave it empty to skip the check that the branch changes it. The agent still reads the skills and knowledge below.</p>
         <p className="hint">With a design theme, the first ticket is the design (a starter theme or one written from your description, under Design below), and other tickets wait until it is merged. Untick it for projects with no UI, such as an API or a library.</p>
         <p className="hint">Auto-approve merges a ticket's pull request as soon as its checks pass, and marks the ticket done. Leave it off and the ticket waits in review until the pull request is approved.</p>
-        <p className="hint">Tickets at a time is how many of this project's tickets can run together. Each one works in its own worktree. When the ticket is done, that branch is merged into the project directory and the worktree is removed. A ticket still waits until every dependency is done.</p>
-        {checkouts.map((c) => (
-          <p key={c.field} className={c.problem === '' ? 'hint' : 'banner'}>
-            {c.label}: {c.problem === '' ? 'pull requests go to ' + c.host + ', with the token in its origin URL.' : 'it ' + c.problem + '.'}
-          </p>
-        ))}
-        <p className="hint">Pull requests go to the host of each checkout's origin remote, GitHub or Bitbucket, with the token that origin URL carries. Set it with <code>git remote set-url origin https://x-token-auth:TOKEN@bitbucket.org/WORKSPACE/REPO.git</code> or <code>https://x-access-token:TOKEN@github.com/OWNER/REPO.git</code>.</p>
-        <p className="hint">The Cypress tests directory is a separate checkout, outside the project directory. When it is set, every ticket that can be fully tested in a browser gets Cypress specs written from its requirements, and the report runs them before the ticket can go to review. Leave it empty to skip Cypress for this project.</p>
+        <p className="hint">Tickets at a time is how many of this project&apos;s tickets can be worked on together. A ticket still waits until every dependency is done.</p>
         {!readOnly && <button type="submit" disabled={busy}>{project === undefined ? 'Create project' : 'Save'}</button>}
       </form>
     </section>
