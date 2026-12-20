@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from ..php import trim
+from ..coerce import trim
 from .evidence import test_command_problems, text_length
 from .forge import forge_kind, forge_label
 from .prverify import github_pr_url_problems

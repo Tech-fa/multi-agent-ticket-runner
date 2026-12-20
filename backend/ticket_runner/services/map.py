@@ -5,9 +5,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from .. import php
+from .. import coerce
 from ..db import Connection, fetch_all
-from ..php import get, is_array, to_float, to_int, to_str, values
+from ..coerce import get, is_array, to_float, to_int, to_str, values
 from .workitems import list_epics, ticket_dependencies, ticket_spec, work_item_meta
 
 
@@ -72,9 +72,9 @@ def map_view_data(db: Connection, project_id: int = 0) -> dict[str, Any]:
             if dep in items:
                 items[dep]["nb"].append(id)
     epics = {id: to_str(epic["name"]) for id, epic in list_epics(db, project_id).items()}
-    glossary = php.json_decode(meta.get("glossary", "[]"))
-    overview = php.json_decode(meta.get("overview", "{}"))
-    stack = php.json_decode(meta.get("tech_stack", "{}"))
+    glossary = coerce.json_decode(meta.get("glossary", "[]"))
+    overview = coerce.json_decode(meta.get("overview", "{}"))
+    stack = coerce.json_decode(meta.get("tech_stack", "{}"))
     critical = critical_path(items)
     return {
         "project": meta.get("project", ""),
@@ -93,4 +93,4 @@ def map_view_data(db: Connection, project_id: int = 0) -> dict[str, Any]:
 
 def days_label(days: float) -> str:
     """Format a day count without trailing zeros: 4.0 -> "4", 1.5 -> "1.5"."""
-    return php.number_format(days, 1).rstrip("0").rstrip(".")
+    return coerce.number_format(days, 1).rstrip("0").rstrip(".")

@@ -46,16 +46,16 @@ def _real_backlog() -> dict:
 
 def _wire(doc: dict) -> dict:
     """The document as it travels: encoded, then read back the way the import endpoint reads it."""
-    from ticket_runner import php
+    from ticket_runner import coerce
 
-    return parse_work_items_json(php.json_encode(doc, unescaped_slashes=True, unescaped_unicode=True, pretty=True))
+    return parse_work_items_json(coerce.json_encode(doc, unescaped_slashes=True, unescaped_unicode=True, pretty=True))
 
 
 def _plain(value: object) -> object:
     """As JSON reads it back (the empty-object marker becomes {}; 2 and 2.0 are the same number)."""
-    from ticket_runner import php
+    from ticket_runner import coerce
 
-    return json.loads(php.json_encode(value))
+    return json.loads(coerce.json_encode(value))
 
 
 def _without_export_meta(doc: dict) -> dict:

@@ -14,7 +14,7 @@ from typing import Any
 
 from ..config import app_root, data_dir, cli_command, now_iso
 from ..db import Connection, fetch_all, fetch_one, fetch_value, sql_int_in
-from ..php import get, to_int, to_str, trim
+from ..coerce import get, to_int, to_str, trim
 from .evidence import text_length
 
 

@@ -14,7 +14,7 @@ from string import Template
 from typing import Any
 
 from ..db import Connection
-from ..php import to_int, to_str, trim
+from ..coerce import to_int, to_str, trim
 
 BRIEFS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "briefs")
 

@@ -21,9 +21,7 @@ read-only GitHub App; it never holds anyone's GitHub credentials.
 | `docs/`, `templates/` | read by the server at runtime: ticket rules, plans, project templates |
 | `deploy/` | Dockerfile, docker-compose, Caddy and systemd examples |
 | `scripts/git-hooks/` | the version-bump pre-push hook |
-| `data/` | runtime data in development (attachments, logs, the PHP app's SQLite); `DATA_DIR` overrides. The Python server's database is Postgres (`DATABASE_URL`) |
-
-`src/`, `public/`, `bin/` and `tests/` at the root are the original PHP app, kept for reference.
+| `data/` | runtime data in development (attachments, logs); `DATA_DIR` overrides. The database is Postgres (`DATABASE_URL`) |
 
 ## Development
 

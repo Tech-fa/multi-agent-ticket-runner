@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 import zlib
 
-from ..php import trim, upper
+from ..coerce import trim, upper
 
 
 def chrome_hue(seed: str) -> int:

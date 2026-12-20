@@ -6,7 +6,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 
 from ...db import Connection
-from ... import php
+from ... import coerce
 from ..deps import SIGNED_IN, Db, ok, require_project_member
 from ..openapi import MEMBER, SIGNED_IN_ERRORS, describe
 
@@ -27,9 +27,9 @@ def map_data(project_id: int, request: Request, db: Connection = Db):
         days += float(item["d"])
     overview = data.get("overview")
     phase_titles: dict[str, str] = {}
-    for phase in php.values(php.get(overview, "phases", []) if isinstance(overview, dict) else []):
+    for phase in coerce.values(coerce.get(overview, "phases", []) if isinstance(overview, dict) else []):
         if isinstance(phase, dict) and "phase" in phase:
-            phase_titles[str(php.to_int(phase["phase"]))] = str(phase.get("title") or "")
+            phase_titles[str(coerce.to_int(phase["phase"]))] = str(phase.get("title") or "")
     return ok({
         **data,
         "counts": counts,

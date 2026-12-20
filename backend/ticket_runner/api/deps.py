@@ -14,7 +14,7 @@ from typing import Any, Iterator
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from .. import php
+from .. import coerce
 from ..config import app_root, data_dir
 from ..db import Connection, pooled_database
 
@@ -29,7 +29,7 @@ class ApiError(HTTPException):
 
 
 def _json_default(value: Any) -> Any:
-    if value is php.EMPTY_OBJECT:
+    if value is coerce.EMPTY_OBJECT:
         return {}
     if isinstance(value, (set, tuple)):
         return list(value)
@@ -223,7 +223,7 @@ def current_project(db: Connection, session: dict, requested: int = 0, user: dic
     if not projects:
         return None
     if requested < 1:
-        requested = php.to_int(session.get("project_id", 0))
+        requested = coerce.to_int(session.get("project_id", 0))
     for project in projects:
         if int(project["id"]) == requested:
             session["project_id"] = int(project["id"])

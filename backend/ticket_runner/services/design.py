@@ -28,7 +28,7 @@ from typing import Any
 
 from ..config import now_iso
 from ..db import Connection, fetch_all, fetch_one, fetch_value, lock_project, transaction
-from ..php import to_int, to_str, trim
+from ..coerce import to_int, to_str, trim
 from .evidence import text_length
 from .events import log_event
 from .project_config import DESIGN_DEFAULT_PATH

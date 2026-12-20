@@ -9,7 +9,7 @@ import time
 from typing import Callable
 
 from ..config import now_iso
-from ..php import trim
+from ..coerce import trim
 
 
 def text_length(value: str) -> int:
@@ -69,7 +69,7 @@ def evidence_problems(evidence: str) -> list[str]:
 
 def finish_evidence(command: str, captured: dict) -> str:
     """captured: {code, stdout, stderr}."""
-    from ..php import to_int, to_str
+    from ..coerce import to_int, to_str
 
     text = evidence_text(command, to_int(captured["code"]), to_str(captured["stdout"]), to_str(captured["stderr"]))
     if to_int(captured["code"]) != 0:

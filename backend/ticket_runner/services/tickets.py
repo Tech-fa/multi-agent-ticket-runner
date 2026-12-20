@@ -14,10 +14,10 @@ import secrets
 import shutil
 from typing import Any
 
-from .. import php
+from .. import coerce
 from ..config import env_value, now_iso
 from ..db import Connection, fetch_all, fetch_one, fetch_value, lock_project, sql_int_in, transaction
-from ..php import get, has_key, is_array, is_empty, lower, to_int, to_str, trim, values
+from ..coerce import get, has_key, is_array, is_empty, lower, to_int, to_str, trim, values
 from .evidence import evidence_problems, text_length
 from .projects import project_parallel
 from .workitems import (
@@ -313,7 +313,7 @@ def requeue_ticket(db: Connection, key: str, answer: str) -> None:
     answer = trim(answer)
     note = to_str(row["help_note"])
     if answer != "":
-        note = php.rtrim(note) + "\n\nAnswer: " + answer
+        note = coerce.rtrim(note) + "\n\nAnswer: " + answer
     cur = db.execute(
         """UPDATE tickets SET status = 'todo', help_note = :note, queue_order = NULL, updated_at = :now
          WHERE ticket_key = :key AND status = 'need_help'""",
@@ -534,13 +534,13 @@ def detach_ticket(db: Connection, key: str, project_id: int | None = None) -> li
         new_deps = [d for d in deps if d != key]
         spec_changed = False
         if spec is not None:
-            if php.isset(spec, "depends_on") and is_array(spec["depends_on"]):
+            if coerce.isset(spec, "depends_on") and is_array(spec["depends_on"]):
                 old = values(spec["depends_on"])
                 filtered = [d for d in old if to_str(d) != key]
                 if filtered != old:
                     spec["depends_on"] = filtered
                     spec_changed = True
-            context = copy.deepcopy(php.as_map(spec["context"])) if is_array(get(spec, "context")) else {}
+            context = copy.deepcopy(coerce.as_map(spec["context"])) if is_array(get(spec, "context")) else {}
             for field in ("builds_on", "needed_by"):
                 if not is_array(get(context, field)):
                     continue
@@ -564,7 +564,7 @@ def detach_ticket(db: Connection, key: str, project_id: int | None = None) -> li
 
 def store_spec(db: Connection, key: str, spec: dict) -> None:
     db.execute("UPDATE tickets SET spec = :spec WHERE ticket_key = :key",
-               {"spec": php.json_encode(spec, unescaped_slashes=True, unescaped_unicode=True), "key": key})
+               {"spec": coerce.json_encode(spec, unescaped_slashes=True, unescaped_unicode=True), "key": key})
 
 
 # What a ticket's hands-on review test can need beyond a terminal. Each trun says which of these its agent can
@@ -713,7 +713,7 @@ def ticket_input_from_row(ticket: dict) -> dict:
 def estimate_input(value: Any) -> str:
     if value is None or value == "":
         return ""
-    return php.number_format(php.to_float(value), 2).rstrip("0").rstrip(".")
+    return coerce.number_format(coerce.to_float(value), 2).rstrip("0").rstrip(".")
 
 
 def lines_text(value: Any) -> str:
@@ -829,7 +829,7 @@ def parse_ticket_form(db: Connection, row: dict, input: dict) -> dict:
     if "max_minutes" in input:
         max_minutes = clean_max_minutes(to_str(input["max_minutes"]))
     else:
-        max_minutes = to_int(row["max_minutes"]) if php.isset(row, "max_minutes") and to_int(row["max_minutes"]) > 0 else None
+        max_minutes = to_int(row["max_minutes"]) if coerce.isset(row, "max_minutes") and to_int(row["max_minutes"]) > 0 else None
     depends = clean_dependencies(db, to_str(row["ticket_key"]), get(input, "depends_on", []), ticket_dependencies(row), project_id)
     # Optional: what the reviewer's hands-on test needs, and how to do it. Missing from the form: kept.
     test_needs = clean_test_needs(input["test_needs"]) if "test_needs" in input else ticket_test_needs(row)
@@ -883,7 +883,7 @@ def clean_requirement_ids(db: Connection, text: str, current: list[str], project
     a new id must be in it; ids already on the ticket stay."""
     ids: list[str] = []
     for id in _split_ids(trim(text)):
-        id = php.upper(trim(id))
+        id = coerce.upper(trim(id))
         if id == "" or id in ids:
             continue
         if not requirement_id_ok(id):
@@ -891,10 +891,10 @@ def clean_requirement_ids(db: Connection, text: str, current: list[str], project
         ids.append(id)
     if len(ids) > 60:
         raise ValueError("A ticket can list 60 requirements.")
-    catalogue = php.json_decode(work_item_meta(db, project_id).get("requirements", "{}"))
+    catalogue = coerce.json_decode(work_item_meta(db, project_id).get("requirements", "{}"))
     if is_array(catalogue) and not is_empty(catalogue):
         for id in ids:
-            if not php.isset(catalogue, id) and id not in current:
+            if not coerce.isset(catalogue, id) and id not in current:
                 raise ValueError(id + " is not in this project's requirements.")
     return ids
 
@@ -921,10 +921,10 @@ def clean_phase(phase: str) -> int | None:
 
 
 def clean_priority(priority: str, current: str) -> str:
-    priority = php.lower(trim(priority))
+    priority = coerce.lower(trim(priority))
     if priority == "":
         return ""
-    if priority not in ("must", "should", "could") and priority != php.lower(current):
+    if priority not in ("must", "should", "could") and priority != coerce.lower(current):
         raise ValueError("Priority must be must, should, or could.")
     return priority
 
@@ -1032,7 +1032,7 @@ def clean_criteria(rows: Any, requirements: list[str] | None = None) -> list[dic
                 raise ValueError(id + " " + label + " must be 8000 characters or fewer.")
         covers: list[str] = []
         for rid in _split_ids(covers_text):
-            rid = php.upper(trim(rid))
+            rid = coerce.upper(trim(rid))
             if rid == "" or rid in covers:
                 continue
             if rid not in requirements:
@@ -1125,8 +1125,8 @@ def compose_ticket_spec(key: str, original: dict | None, parsed: dict, known: di
         spec.pop("depends_on", None)
     assign_scalar(spec, "goal", parsed["goal"], orig)
 
-    context = php.as_map(spec["context"]) if is_array(get(spec, "context")) else {}
-    original_context = php.as_map(orig["context"]) if is_array(get(orig, "context")) else {}
+    context = coerce.as_map(spec["context"]) if is_array(get(spec, "context")) else {}
+    original_context = coerce.as_map(orig["context"]) if is_array(get(orig, "context")) else {}
     assign_scalar(context, "short_name", parsed["short_name"], original_context)
     assign_scalar(context, "why", parsed["why"], original_context)
     assign_scalar(context, "provides", parsed["provides"], original_context)
@@ -1193,12 +1193,12 @@ def builds_on_list(deps: list[str], previous: list, known: dict[str, dict]) -> l
     """Keep the note already stored for a dependency. A new dependency uses that ticket's Provides text."""
     prior: dict[str, Any] = {}
     for entry in previous:
-        if is_array(entry) and php.isset(entry, "id"):
+        if is_array(entry) and coerce.isset(entry, "id"):
             prior[to_str(entry["id"])] = entry
     out = []
     for dep in deps:
         if dep in prior:
-            entry = copy.deepcopy(php.as_map(prior[dep]))
+            entry = copy.deepcopy(coerce.as_map(prior[dep]))
             entry["id"] = dep
             if dep in known:
                 entry["title"] = to_str(known[dep]["summary"])
@@ -1233,7 +1233,7 @@ def change_needed_by(db: Connection, dep: str, key: str, summary: str | None) ->
     spec = ticket_spec(row)
     if spec is None:
         return
-    context = php.as_map(spec["context"]) if is_array(get(spec, "context")) else {}
+    context = coerce.as_map(spec["context"]) if is_array(get(spec, "context")) else {}
     needed = []
     current = get(context, "needed_by")
     for entry in (values(current) if is_array(current) else []):
@@ -1255,15 +1255,15 @@ def refresh_link_titles(db: Connection, key: str, summary: str) -> None:
         spec = ticket_spec(row)
         if spec is None or not is_array(get(spec, "context")):
             continue
-        context = php.as_map(spec["context"])
+        context = coerce.as_map(spec["context"])
         changed = False
         for field in ("builds_on", "needed_by"):
             entries = get(context, field)
             if not is_array(entries):
                 continue
-            for i, entry in php.items(entries):
+            for i, entry in coerce.items(entries):
                 if is_array(entry) and to_str(get(entry, "id", "")) == key and to_str(get(entry, "title", "")) != summary:
-                    entry = php.as_map(entry)
+                    entry = coerce.as_map(entry)
                     entry["title"] = summary
                     entries[i] = entry
                     changed = True
@@ -1273,13 +1273,13 @@ def refresh_link_titles(db: Connection, key: str, summary: str) -> None:
 
 
 def spec_equal(left: dict, right: dict) -> bool:
-    return php.json_encode(spec_canon(left)) == php.json_encode(spec_canon(right))
+    return coerce.json_encode(spec_canon(left)) == coerce.json_encode(spec_canon(right))
 
 
 def spec_canon(value: Any) -> Any:
     if not is_array(value):
         return value
-    if php.is_list(value):
+    if coerce.is_list(value):
         return [spec_canon(v) for v in values(value)]
     return {k: spec_canon(value[k]) for k in sorted(value.keys(), key=_ksort_key)}
 
@@ -1415,7 +1415,7 @@ def find_attachment(db: Connection, id: int, directory: str) -> dict | None:
 def save_uploaded_files(db: Connection, key: str, files: dict, directory: str) -> None:
     """files: the multipart entry for a multiple file input, shaped like PHP's $_FILES entry
     ({name: [...], tmp_name: [...], error: [...]})."""
-    if not php.isset(files, "name"):
+    if not coerce.isset(files, "name"):
         return
     names = files["name"]
     tmp = get(files, "tmp_name", [])
@@ -1424,7 +1424,7 @@ def save_uploaded_files(db: Connection, key: str, files: dict, directory: str) -
         names = [names]
         tmp = [tmp]
         errors = [errors]
-    for i, name in php.items(names):
+    for i, name in coerce.items(names):
         error = to_int(get(errors, i, UPLOAD_ERR_NO_FILE))
         if error == UPLOAD_ERR_NO_FILE:
             continue

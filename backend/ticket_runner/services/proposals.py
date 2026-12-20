@@ -17,10 +17,10 @@ import shutil
 import tempfile
 from typing import Any, Callable
 
-from .. import php
+from .. import coerce
 from ..config import data_dir, now_iso
 from ..db import Connection, fetch_all, fetch_one, fetch_value, lock_project, transaction
-from ..php import get, is_array, to_str, trim, values
+from ..coerce import get, is_array, to_str, trim, values
 from .evidence import text_length
 from .events import log_event
 
@@ -370,7 +370,7 @@ def _event_ticket(kind: str, target: str, from_ticket: str = "") -> str:
 
 
 def _json(value: Any) -> str:
-    return php.json_encode(value, unescaped_slashes=True, unescaped_unicode=True)
+    return coerce.json_encode(value, unescaped_slashes=True, unescaped_unicode=True)
 
 
 # --- reading ---------------------------------------------------------------------------------------
@@ -416,7 +416,7 @@ def _user_brief(db: Connection, user_id: Any) -> dict | None:
 
 
 def _decode(text: Any, default: Any) -> Any:
-    value = php.json_decode(str(text or ""))
+    value = coerce.json_decode(str(text or ""))
     return default if value is None else value
 
 

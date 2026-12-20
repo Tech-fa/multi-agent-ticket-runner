@@ -39,7 +39,7 @@ from typing import Any
 
 from ..config import env_value
 from ..db import Connection, fetch_all, fetch_one, fetch_value, lock_project, transaction
-from ..php import to_int, to_str, trim
+from ..coerce import to_int, to_str, trim
 from .events import log_event
 
 KINDS = ("implement", "review", "draft", "merge")

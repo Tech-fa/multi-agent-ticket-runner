@@ -22,7 +22,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 from ..db import Connection, fetch_one
-from ..php import to_int
+from ..coerce import to_int
 
 PERIODS = ("day", "week", "month")
 MAX_TOKENS_LIMIT = 10**12

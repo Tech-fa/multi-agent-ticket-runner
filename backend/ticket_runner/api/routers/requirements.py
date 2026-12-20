@@ -6,7 +6,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 
 from ...db import Connection
-from ... import php
+from ... import coerce
 from ..deps import SIGNED_IN, Db, ok, reconcile, require_project_member, require_project_owner, user_of, via_bearer
 from ..forms import read_body, text
 from ..openapi import MEMBER, OWNER, PROPOSE, SIGNED_IN_ERRORS, describe
@@ -39,7 +39,7 @@ def draft_out(draft: dict) -> dict:
     from ...services.drafts import draft_requirement_ids
 
     status = str(draft["status"])
-    result = php.json_decode(str(draft.get("result") or ""))
+    result = coerce.json_decode(str(draft.get("result") or ""))
     plan = result.get("plan") if isinstance(result, dict) and isinstance(result.get("plan"), dict) else None
     return {
         "id": int(draft["id"]),
@@ -169,7 +169,7 @@ async def requirement_update(project_id: int, rid: str, request: Request, db: Co
     from ...services.reqcatalog import update_requirement
 
     project, role = require_project_member(db, request, project_id)
-    rid = php.upper(php.trim(rid))
+    rid = coerce.upper(coerce.trim(rid))
     body, _ = await read_body(request)
     fields = {k: text(body, k) for k in ("kind", "priority", "text", "source")}
     if role == "member":
@@ -187,7 +187,7 @@ async def requirement_delete(project_id: int, rid: str, request: Request, db: Co
     from ...services.reqcatalog import delete_requirement
 
     project, role = require_project_member(db, request, project_id)
-    rid = php.upper(php.trim(rid))
+    rid = coerce.upper(coerce.trim(rid))
     if role == "member":
         body, _ = await read_body(request)
         return send_proposal(db, request, project, "requirement_delete", rid, {}, body)

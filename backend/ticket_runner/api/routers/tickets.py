@@ -9,7 +9,7 @@ import psycopg
 from fastapi import APIRouter, Request
 
 from ...db import Connection
-from ... import php
+from ... import coerce
 from ...config import env_value
 from ..deps import (
     SIGNED_IN,
@@ -101,8 +101,8 @@ def requirement_text(db: Connection, project_id: int) -> dict[str, str]:
     from ...services.workitems import work_item_meta
 
     out: dict[str, str] = {}
-    decoded = php.json_decode(work_item_meta(db, project_id).get("requirements", "{}") or "{}")
-    for rid, req in php.items(decoded or {}):
+    decoded = coerce.json_decode(work_item_meta(db, project_id).get("requirements", "{}") or "{}")
+    for rid, req in coerce.items(decoded or {}):
         if isinstance(req, dict):
             out[str(rid)] = str(req.get("text") or "")
     return out
@@ -112,7 +112,7 @@ def glossary(db: Connection, project_id: int) -> dict[str, str]:
     from ...services.workitems import work_item_meta
 
     out: dict[str, str] = {}
-    for entry in php.values(php.json_decode(work_item_meta(db, project_id).get("glossary", "[]") or "[]") or []):
+    for entry in coerce.values(coerce.json_decode(work_item_meta(db, project_id).get("glossary", "[]") or "[]") or []):
         if isinstance(entry, dict) and "term" in entry and "definition" in entry:
             out[str(entry["term"])] = str(entry["definition"])
     return out
@@ -133,18 +133,18 @@ def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict]
     reqs = []
     if isinstance(spec, dict):
         for rid in item_requirement_ids(spec):
-            proved_by = [str(ac.get("id", "")) for ac in php.values(spec.get("acceptance_criteria", []))
+            proved_by = [str(ac.get("id", "")) for ac in coerce.values(spec.get("acceptance_criteria", []))
                          if isinstance(ac, dict) and rid in criterion_covers(ac)]
             reqs.append({"id": rid, "text": req_text.get(rid, ""), "proved_by": proved_by})
     criteria = []
     if isinstance(spec, dict):
-        for ac in php.values(spec.get("acceptance_criteria", [])):
+        for ac in coerce.values(spec.get("acceptance_criteria", [])):
             if isinstance(ac, dict):
                 criteria.append({**ac, "covers": criterion_covers(ac)})
     return {
         "key": key,
         "id": int(ticket["id"]),
-        "project_id": php.to_int(ticket.get("project_id") or 0),
+        "project_id": coerce.to_int(ticket.get("project_id") or 0),
         "status": status,
         "summary": str(ticket["summary"]),
         "description": str(ticket["description"]),
@@ -152,11 +152,11 @@ def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict]
         "epic_name": str(epic_row["name"]) if epic_row else epic,
         "epic_description": str(epic_row.get("description") or "") if epic_row else "",
         "epic_hue": chrome_hue(epic) if epic != "" else None,
-        "phase": None if ticket.get("phase") is None else php.to_int(ticket["phase"]),
+        "phase": None if ticket.get("phase") is None else coerce.to_int(ticket["phase"]),
         "priority": str(ticket.get("priority") or ""),
-        "estimate_days": None if ticket.get("estimate_days") is None else php.to_float(ticket["estimate_days"]),
+        "estimate_days": None if ticket.get("estimate_days") is None else coerce.to_float(ticket["estimate_days"]),
         "estimate_label": estimate_input(ticket.get("estimate_days")),
-        "max_minutes": php.to_int(ticket["max_minutes"]) if php.to_int(ticket.get("max_minutes") or 0) > 0 else None,
+        "max_minutes": coerce.to_int(ticket["max_minutes"]) if coerce.to_int(ticket.get("max_minutes") or 0) > 0 else None,
         "bug_of": str(ticket.get("bug_of") or ""),
         "test_needs": ticket_test_needs(ticket),
         "test_instructions": str(ticket.get("test_instructions") or ""),
@@ -165,7 +165,7 @@ def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict]
         "pr_urls": [u.strip() for u in re.split(r"\r\n|\n|\r", str(ticket.get("pr_urls") or "")) if u.strip() != ""],
         "prs": pr_links(str(ticket.get("pr_urls") or "")),
         "pr_comments": pr_comments(str(ticket.get("pr_comments") or "")),
-        "review_first": status == "todo" and php.to_int(ticket.get("claim_boost") or 0) > 0,
+        "review_first": status == "todo" and coerce.to_int(ticket.get("claim_boost") or 0) > 0,
         "depends_on": ticket_dependencies(ticket),
         "blockers": [{"key": k, "status": v} for k, v in blockers.items()],
         "spec": spec,
@@ -182,7 +182,7 @@ def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict]
 def _project_of(db: Connection, ticket: dict) -> dict:
     from ...services.projects import project_by_id
 
-    project = project_by_id(db, php.to_int(ticket.get("project_id") or 0))
+    project = project_by_id(db, coerce.to_int(ticket.get("project_id") or 0))
     if project is None:
         raise ApiError(404, "That project does not exist.")
     return project
@@ -202,7 +202,7 @@ def _ticket_for(db: Connection, request: Request, key: str, write: bool = False,
     write=True, a member gets 403: only an owner (or the admin) does it. With propose=True a member gets
     through, and the caller turns the change into a proposal."""
     ticket = _ticket_or_404(db, key)
-    project_id = php.to_int(ticket.get("project_id") or 0)
+    project_id = coerce.to_int(ticket.get("project_id") or 0)
     if project_id == 0 and project_role(db, user_of(request), 0) == "admin":
         return ticket, "admin"  # a legacy ticket with no project: only the admin reaches it
     try:
@@ -273,13 +273,13 @@ def board(project_id: int, request: Request, epic: str = "", db: Connection = Db
             card = ticket_out(t, status_by_key=status_by_key, files=files.get(str(t["ticket_key"]), []), epics=epics,
                               req_text=req_text)
             card.update(job_fields.get(str(t["ticket_key"]), {}))
-            boosted = php.to_int(t.get("claim_boost") or 0) > 0
+            boosted = coerce.to_int(t.get("claim_boost") or 0) > 0
             prev = cards[i - 1] if i > 0 else None
             nxt = cards[i + 1] if i + 1 < len(cards) else None
             card["position"] = i + 1
             card["movable"] = status != "in_progress" and epic_filter == ""
-            card["can_move_up"] = not (prev is None or (status == "todo" and not boosted and php.to_int(prev.get("claim_boost") or 0) > 0))
-            card["can_move_down"] = not (nxt is None or (status == "todo" and boosted and php.to_int(nxt.get("claim_boost") or 0) == 0))
+            card["can_move_up"] = not (prev is None or (status == "todo" and not boosted and coerce.to_int(prev.get("claim_boost") or 0) > 0))
+            card["can_move_down"] = not (nxt is None or (status == "todo" and boosted and coerce.to_int(nxt.get("claim_boost") or 0) == 0))
             out_cards.append(card)
         out_columns.append({"status": status, "label": label, "count": len(out_cards), "tickets": out_cards})
     # The directory fields are for a checkout on the server (legacy): a GitHub project never uses them.
@@ -333,7 +333,7 @@ def form_options(db: Connection, project_id: int, self_key: str, input: dict) ->
     if priority_now != "" and priority_now not in priorities:
         priorities.append(priority_now)
     try:
-        default_minutes = php.to_int(env_value("WATCHDOG_MAX_MINUTES", "45")) or 45
+        default_minutes = coerce.to_int(env_value("WATCHDOG_MAX_MINUTES", "45")) or 45
     except RuntimeError:
         default_minutes = 45
     return {
@@ -375,7 +375,7 @@ def ticket_get(key: str, request: Request, db: Connection = Db):
     from ...services.workitems import list_epics, ticket_spec, ticket_status_map
 
     ticket, role = _ticket_for(db, request, key)
-    project_id = php.to_int(ticket.get("project_id") or 0)
+    project_id = coerce.to_int(ticket.get("project_id") or 0)
     from ...services.jobs import board_fields
 
     card = ticket_out(ticket, status_by_key=ticket_status_map(db), files=list_ticket_attachments(db, key),
@@ -386,7 +386,7 @@ def ticket_get(key: str, request: Request, db: Connection = Db):
     spec = ticket_spec(ticket)
     context = spec.get("context") if isinstance(spec, dict) and isinstance(spec.get("context"), dict) else {}
     needed_by = []
-    for entry in php.values(context.get("needed_by") or []):
+    for entry in coerce.values(context.get("needed_by") or []):
         if isinstance(entry, dict) and "id" in entry:
             needed_by.append({"id": str(entry["id"]), "title": str(entry.get("title") or "")})
     return ok({
@@ -440,7 +440,7 @@ async def ticket_update(key: str, request: Request, db: Connection = Db):
         save_ticket_edit(db, key, input)
     except psycopg.Error:
         raise ApiError(500, "Could not save the ticket.") from None
-    _log(db, request, php.to_int(ticket.get("project_id") or 0), key, "ticket_edited")
+    _log(db, request, coerce.to_int(ticket.get("project_id") or 0), key, "ticket_edited")
     if uploads:
         with php_files(uploads) as files:
             try:
@@ -462,7 +462,7 @@ async def ticket_delete(key: str, request: Request, confirm: str = "", db: Conne
         body, _ = await read_body(request)
         return send_proposal(db, request, _project_of(db, ticket), "ticket_delete", key, {}, body)
     affected = delete_ticket(db, key, attachments_dir())
-    _log(db, request, php.to_int(ticket.get("project_id") or 0), key, "ticket_deleted", {"affected": affected})
+    _log(db, request, coerce.to_int(ticket.get("project_id") or 0), key, "ticket_deleted", {"affected": affected})
     note = "Deleted " + key + "."
     if affected:
         note += " Removed it from the dependencies of " + ", ".join(affected) + "."
@@ -495,7 +495,7 @@ async def ticket_requeue(key: str, request: Request, db: Connection = Db):
     if role == "member":
         return send_proposal(db, request, _project_of(db, ticket), "ticket_requeue", key, {"answer": text(body, "answer")}, body)
     requeue_ticket(db, key, text(body, "answer"))
-    _log(db, request, php.to_int(ticket.get("project_id") or 0), key, "ticket_requeued", {"answer": text(body, "answer").strip()})
+    _log(db, request, coerce.to_int(ticket.get("project_id") or 0), key, "ticket_requeued", {"answer": text(body, "answer").strip()})
     return ok({"key": key})
 
 
@@ -549,6 +549,6 @@ def ticket_chat(key: str, request: Request, db: Connection = Db):
             raw = fh.read()
     return ok({
         "ticket": {"key": key, "summary": str(ticket["summary"]), "status": str(ticket["status"]),
-                   "project_id": php.to_int(ticket.get("project_id") or 0)},
+                   "project_id": coerce.to_int(ticket.get("project_id") or 0)},
         "entries": ticket_chat_entries(raw),
     })

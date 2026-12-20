@@ -14,7 +14,7 @@ import sys
 
 from .config import boot, env_value
 from .db import open_database
-from .php import to_int, to_str, trim
+from .coerce import to_int, to_str, trim
 from .services.agent import apply_finished_ticket, record_apply_failure, ticket_checkout
 from .services.cypress import cypress_report_problems, cypress_run_evidence, cypress_skip_evidence
 from .services.evidence import capture_command, evidence_text, finish_evidence, test_command_problems

@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 
 from ..config import env_value, now_iso
 from ..db import Connection, fetch_all, fetch_one, fetch_value
-from ..php import rtrim, to_int, to_str, trim
+from ..coerce import rtrim, to_int, to_str, trim
 from .agent import ticket_worktree_path
 from .evidence import capture_command
 from .projects import list_project_documents, project_by_id

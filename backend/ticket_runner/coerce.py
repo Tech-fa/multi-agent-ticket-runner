@@ -1,8 +1,9 @@
-"""Small helpers that reproduce PHP semantics the ported services rely on.
+"""Forgiving conversions the services use on stored and submitted values.
 
-Decoded JSON follows `json_decode($s, true)`: objects are dicts, arrays are lists. PHP makes no
-difference between an empty object and an empty list, and encodes an array whose keys are 0..n-1
-as a JSON list. `php_json_encode` does the same, so stored JSON text matches the PHP app.
+to_int, to_str, trim, get and friends never raise on odd input: a missing key, None, a number given as text
+or text given as a number all come out as a usable value. JSON follows one fixed convention so stored text
+stays stable: objects decode to dicts and arrays to lists; on encode, a dict whose keys are 0..n-1 becomes a
+list, and EMPTY_OBJECT marks an empty object where an empty list would otherwise be written.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import re
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-PHP_TRIM_CHARS = " \t\n\r\0\x0B"
+TRIM_CHARS = " \t\n\r\0\x0B"
 
 
 class _EmptyObject:
@@ -26,15 +27,15 @@ class _EmptyObject:
 EMPTY_OBJECT = _EmptyObject()
 
 
-def trim(value: str, chars: str = PHP_TRIM_CHARS) -> str:
+def trim(value: str, chars: str = TRIM_CHARS) -> str:
     return value.strip(chars)
 
 
-def rtrim(value: str, chars: str = PHP_TRIM_CHARS) -> str:
+def rtrim(value: str, chars: str = TRIM_CHARS) -> str:
     return value.rstrip(chars)
 
 
-def ltrim(value: str, chars: str = PHP_TRIM_CHARS) -> str:
+def ltrim(value: str, chars: str = TRIM_CHARS) -> str:
     return value.lstrip(chars)
 
 

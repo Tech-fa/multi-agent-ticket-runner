@@ -17,7 +17,7 @@ from _core_fixtures import (  # noqa: F401 - project_storage is an autouse fixtu
     sample_work_items,
 )
 
-from ticket_runner import php
+from ticket_runner import coerce
 from ticket_runner.config import app_root
 from ticket_runner.db import memory_db, open_database
 from ticket_runner.services.workitems import (
@@ -256,7 +256,7 @@ def test_requirements_coverage_rolls_tickets_up_per_requirement():
 
     def coverage():
         tickets = db.execute("SELECT ticket_key, status, spec FROM tickets").fetchall()
-        return requirement_coverage(php.json_decode(work_item_meta(db)["requirements"]), tickets)
+        return requirement_coverage(coerce.json_decode(work_item_meta(db)["requirements"]), tickets)
 
     cov = coverage()
     assert cov["TR-01"]["state"] == "none" and cov["TR-01"]["tickets"] == [], "uncovered requirement wrong"

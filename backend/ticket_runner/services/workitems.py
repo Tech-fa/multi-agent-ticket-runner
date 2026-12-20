@@ -13,17 +13,17 @@ import subprocess
 import sys
 from typing import Any
 
-from .. import php
+from .. import coerce
 from ..config import env_value, now_iso
 from ..db import Connection, fetch_all, fetch_one, lock_project, transaction
-from ..php import EMPTY_OBJECT, get, is_array, is_empty, is_list, isset, to_str, trim, values
+from ..coerce import EMPTY_OBJECT, get, is_array, is_empty, is_list, isset, to_str, trim, values
 from .evidence import text_length
 
 _JSON_FLAGS = {"unescaped_slashes": True, "unescaped_unicode": True}
 
 
 def _json(value: Any) -> str:
-    return php.json_encode(value, **_JSON_FLAGS)
+    return coerce.json_encode(value, **_JSON_FLAGS)
 
 
 def work_item_id_ok(id: str) -> bool:
@@ -96,7 +96,7 @@ def work_items_problems(doc: dict) -> list[str]:
         if not is_array(reqs) or (is_list(reqs) and not is_empty(reqs)):
             problems.append("requirements must be an object of requirement id to requirement.")
         else:
-            for rid, req in php.items(reqs):
+            for rid, req in coerce.items(reqs):
                 rid = to_str(rid)
                 if not requirement_id_ok(rid):
                     problems.append("Requirement " + rid + " needs an id like FR-REG-04.")
@@ -284,13 +284,13 @@ def work_item_cycle(items: list[dict]) -> list[str] | None:
 
 def parse_work_items_json(json_text: str) -> dict:
     try:
-        doc = php.json_decode_or_raise(json_text, 64)
+        doc = coerce.json_decode_or_raise(json_text, 64)
     except ValueError as e:
         raise ValueError("The work items file is not valid JSON: " + str(e)) from None
     if not is_array(doc):
         raise ValueError("The work items file must be a JSON object.")
     if isinstance(doc, list):
-        doc = php.as_map(doc)
+        doc = coerce.as_map(doc)
     problems = work_items_problems(doc)
     if problems:
         shown = problems[:20]
@@ -374,9 +374,9 @@ def import_work_items(db: Connection, doc: dict, project_id: int = 0) -> dict:
                 "description": trim(to_str(get(item, "description", ""))),
                 "now": now,
                 "epic": to_str(get(item, "epic", "")),
-                "phase": php.to_int(item["phase"]) if isset(item, "phase") else None,
+                "phase": coerce.to_int(item["phase"]) if isset(item, "phase") else None,
                 "priority": to_str(get(item, "priority", "")),
-                "estimate": php.to_float(item["estimate_days"]) if isset(item, "estimate_days") else None,
+                "estimate": coerce.to_float(item["estimate_days"]) if isset(item, "estimate_days") else None,
                 "depends": ",".join(to_str(d) for d in values(get(item, "depends_on", []))),
                 "sort": n,
                 "spec": spec,
@@ -504,7 +504,7 @@ def import_cli(argv: list[str], stdout=None, stderr=None) -> int:
                 file = argv[i]
             elif argv[i] == "--project" and i + 1 < len(argv):
                 i += 1
-                project_arg = php.to_int(argv[i])
+                project_arg = coerce.to_int(argv[i])
             elif argv[i] == "--check":
                 check_only = True
             else:
@@ -574,9 +574,9 @@ def ticket_spec(ticket: dict) -> dict | None:
     spec = to_str(get(ticket, "spec", ""))
     if spec == "":
         return None
-    decoded = php.json_decode(spec)
+    decoded = coerce.json_decode(spec)
     if isinstance(decoded, list):
-        return php.as_map(decoded)
+        return coerce.as_map(decoded)
     return decoded if isinstance(decoded, dict) else None
 
 
@@ -600,13 +600,13 @@ def work_item_prompt_block(spec: dict, epic: dict | None, meta: dict[str, str]) 
                      + (" - " + to_str(epic["description"]) if epic["description"] != "" else ""))
     facts = []
     if isset(spec, "phase"):
-        facts.append("phase " + str(php.to_int(spec["phase"])))
+        facts.append("phase " + str(coerce.to_int(spec["phase"])))
     if get(spec, "priority", "") != "":
         facts.append("priority " + to_str(spec["priority"]))
     if isset(spec, "estimate_days"):
         facts.append("estimate " + to_str(spec["estimate_days"]) + " days")
     if facts:
-        lines.append(php.ucfirst(", ".join(facts)) + ".")
+        lines.append(coerce.ucfirst(", ".join(facts)) + ".")
     if isinstance(get(spec, "goal"), str) and spec["goal"] != "":
         lines.append("")
         lines.append("Goal (what exists when this ticket is done): " + spec["goal"])
@@ -635,7 +635,7 @@ def work_item_prompt_block(spec: dict, epic: dict | None, meta: dict[str, str]) 
             if is_array(u):
                 lines.append("- " + to_str(get(u, "id", "")) + " " + to_str(get(u, "title", "")))
     terms = get(context, "terms") if is_array(get(context, "terms")) else []
-    glossary = php.json_decode(get(meta, "glossary", "[]"))
+    glossary = coerce.json_decode(get(meta, "glossary", "[]"))
     if not is_empty(terms) and is_array(glossary):
         term_values = values(terms)
         defs = []
@@ -658,7 +658,7 @@ def work_item_prompt_block(spec: dict, epic: dict | None, meta: dict[str, str]) 
 
     req_ids = item_requirement_ids(spec)
     if req_ids:
-        catalogue = php.json_decode(get(meta, "requirements", "{}"))
+        catalogue = coerce.json_decode(get(meta, "requirements", "{}"))
         catalogue = catalogue if is_array(catalogue) else {}
         lines.append("")
         lines.append("Requirements this item delivers, from the specification. Build each one completely; the acceptance criteria below say how each is proved:")
@@ -694,20 +694,20 @@ def work_item_prompt_block(spec: dict, epic: dict | None, meta: dict[str, str]) 
              get(spec, "human_checks", []))
     add_list("Metrics", metrics)
     add_list("Definition of done for this item", get(spec, "definition_of_done", []))
-    global_dod = php.json_decode(get(meta, "global_definition_of_done", "[]"))
+    global_dod = coerce.json_decode(get(meta, "global_definition_of_done", "[]"))
     add_list("Definition of done for every item", global_dod if is_array(global_dod) else [])
-    stack = php.json_decode(get(meta, "tech_stack", "{}"))
+    stack = coerce.json_decode(get(meta, "tech_stack", "{}"))
     if is_array(stack) and is_array(get(stack, "choices")) and not is_empty(stack["choices"]):
         lines.append("")
         lines.append("Project tech stack (fixed for every ticket" + (". " + to_str(stack["note"]) if isset(stack, "note") else "") + "):")
         for choice in values(stack["choices"]):
             if is_array(choice):
                 lines.append("- " + to_str(get(choice, "area", "")) + ": " + to_str(get(choice, "choice", "")))
-    conventions = php.json_decode(get(meta, "conventions", "{}"))
+    conventions = coerce.json_decode(get(meta, "conventions", "{}"))
     if is_array(conventions) and not is_empty(conventions):
         lines.append("")
         lines.append("Backlog conventions (reference hardware, verification methods, dataset and threshold rules):")
-        lines.append(php.json_encode(conventions, unescaped_slashes=True, unescaped_unicode=True, pretty=True))
+        lines.append(coerce.json_encode(conventions, unescaped_slashes=True, unescaped_unicode=True, pretty=True))
     return "\n".join(lines) + "\n"
 
 
@@ -760,7 +760,7 @@ def requirement_coverage(catalogue: dict, tickets: list[dict]) -> dict[str, dict
     none (no ticket), todo, in_progress (some work started), in_review, done (every ticket done).
     """
     out: dict[str, dict] = {}
-    for rid, req in php.items(catalogue):
+    for rid, req in coerce.items(catalogue):
         out[to_str(rid)] = {"requirement": req, "tickets": [], "state": "none"}
     for ticket in tickets:
         spec = ticket_spec(ticket)
@@ -793,7 +793,7 @@ def requirement_coverage(catalogue: dict, tickets: list[dict]) -> dict[str, dict
 def project_skill_path() -> str:
     """The project skill path inside the checkout, or '' when the check is off (PROJECT_SKILL_PATH=none)."""
     value = env_value("PROJECT_SKILL_PATH", ".cursor/skills/internal-audit-agent/SKILL.md")
-    return "" if php.lower(value) == "none" else value.lstrip("/")
+    return "" if coerce.lower(value) == "none" else value.lstrip("/")
 
 
 def branch_changed_files(repo: str, base: str) -> list[str] | None:

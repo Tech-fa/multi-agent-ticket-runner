@@ -16,7 +16,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from ..db import Connection, fetch_all
-from ..php import to_int
+from ..coerce import to_int
 from .users import is_admin
 
 GROUPS = ("user", "project", "ticket", "kind", "agent", "model", "day")

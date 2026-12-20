@@ -23,10 +23,10 @@ import time
 from datetime import datetime
 from typing import Any
 
-from .. import php
+from .. import coerce
 from ..config import app_root, data_dir, now_iso
 from ..db import Connection, fetch_all, fetch_one, lock_project, sql_int_in, transaction
-from ..php import get, is_array, to_int, to_str, trim, values
+from ..coerce import get, is_array, to_int, to_str, trim, values
 from .evidence import text_length
 from .projects import agent_config_for_project, materialize_project_documents, project_by_id, project_storage_dir
 from .reqcatalog import requirement_catalogue
@@ -95,7 +95,7 @@ def queue_draft(db: Connection, project_id: int, ids: Any, note: str) -> int:
     catalogue = requirement_catalogue(db, project_id)
     clean: list[str] = []
     for id in values(ids) if is_array(ids) else []:
-        id = php.upper(trim(to_str(id)))
+        id = coerce.upper(trim(to_str(id)))
         if id == "" or id in clean:
             continue
         if id not in catalogue:
@@ -171,7 +171,7 @@ def draft_context_markdown(db: Connection, project: dict, draft: dict, remote: b
         spec = ticket_spec(ticket) or {}
         acs = []
         for ac in values(get(spec, "acceptance_criteria", [])):
-            if is_array(ac) and php.isset(ac, "id"):
+            if is_array(ac) and coerce.isset(ac, "id"):
                 covers = criterion_covers(ac)
                 acs.append(to_str(ac["id"]) + ("" if not covers else " (" + " ".join(covers) + ")"))
         lines.append(" | ".join([
@@ -328,15 +328,15 @@ def extract_draft_json(output: str) -> dict:
     """The JSON object in the agent's answer. Accepts the CLI's JSON envelope ({"result": "..."}) or plain
     text, and takes the last ```json block, or else the outermost braces."""
     text = trim(output)
-    envelope = php.json_decode(text)
+    envelope = coerce.json_decode(text)
     if not is_array(envelope):
         lines = _LINE_BREAK.split(text)
-        envelope = php.json_decode(lines[-1])
+        envelope = coerce.json_decode(lines[-1])
     if is_array(envelope) and isinstance(get(envelope, "result"), str):
         if get(envelope, "is_error", False) is True:
             raise RuntimeError("The agent reported an error: " + envelope["result"][:500])
         text = envelope["result"]
-    elif is_array(envelope) and (php.isset(envelope, "links") or php.isset(envelope, "tickets")):
+    elif is_array(envelope) and (coerce.isset(envelope, "links") or coerce.isset(envelope, "tickets")):
         return envelope
     candidate = None
     blocks = _FENCED.findall(text)
@@ -347,7 +347,7 @@ def extract_draft_json(output: str) -> dict:
         end = text.rfind("}")
         if start != -1 and end != -1 and end > start:
             candidate = text[start:end + 1]
-    decoded = php.json_decode(candidate) if isinstance(candidate, str) else None
+    decoded = coerce.json_decode(candidate) if isinstance(candidate, str) else None
     if not is_array(decoded):
         raise RuntimeError("The agent did not answer with the JSON object.")
     return decoded
@@ -428,7 +428,7 @@ def draft_link_input(row: dict, link: dict) -> dict:
     input = ticket_input_from_row(row)
     reqs = draft_string_list(re.split(r"\s+", trim(to_str(input["requirements"])), flags=re.A))
     for rid in draft_string_list(get(link, "requirements", [])):
-        rid = php.upper(rid)
+        rid = coerce.upper(rid)
         if rid not in reqs:
             reqs.append(rid)
     input["requirements"] = "\n".join(reqs)
@@ -439,7 +439,7 @@ def draft_link_input(row: dict, link: dict) -> dict:
         if not is_array(ac):
             continue
         id = trim(to_str(get(ac, "id", "")))
-        covers = [php.upper(c) for c in draft_string_list(get(ac, "covers", []))]
+        covers = [coerce.upper(c) for c in draft_string_list(get(ac, "covers", []))]
         if id in by_id:
             n = by_id[id]
             existing = draft_string_list(re.split(r"[\s,]+", to_str(input["criteria"][n]["covers"]), flags=re.A))
@@ -490,7 +490,7 @@ def plan_draft(db: Connection, project_id: int, answer: dict, asked: list[str]) 
             if key in linked:
                 raise ValueError("links " + key + " twice; put both in one link.")
             linked[key] = True
-            added = list(dict.fromkeys(php.upper(r) for r in draft_string_list(get(link, "requirements", []))))
+            added = list(dict.fromkeys(coerce.upper(r) for r in draft_string_list(get(link, "requirements", []))))
             if not added:
                 raise ValueError("to " + key + " names no requirements.")
             row = require_editable(db, key)
@@ -568,7 +568,7 @@ def finish_draft_output(db: Connection, draft: dict, output: str, stderr: str = 
         set_draft_status(db, id, "ready", {
             "pid": 0,
             "error": "",
-            "result": php.json_encode({"answer": answer, "plan": plan_for_storage(plan)}, unescaped_slashes=True, unescaped_unicode=True),
+            "result": coerce.json_encode({"answer": answer, "plan": plan_for_storage(plan)}, unescaped_slashes=True, unescaped_unicode=True),
         })
         return "draft " + str(id) + " ready"
     except Exception as e:  # Throwable in PHP
@@ -656,7 +656,7 @@ def accept_draft(db: Connection, id: int, project_id: int) -> list[str]:
     project = project_by_id(db, project_id)
     if project is None:
         raise ValueError("That project does not exist.")
-    result = php.json_decode(to_str(draft["result"]))
+    result = coerce.json_decode(to_str(draft["result"]))
     answer = get(result, "answer") if is_array(get(result, "answer")) else {}
     with transaction(db):
         lock_project(db, project_id)

@@ -34,7 +34,7 @@ from typing import Callable, TextIO
 
 from .config import boot
 from .db import Connection, open_database, try_session_lock
-from .php import to_int, trim
+from .coerce import to_int, trim
 from .services.projects import active_project_ids, running_project_ids
 from .services.runner import (
     recover_stuck_runner,

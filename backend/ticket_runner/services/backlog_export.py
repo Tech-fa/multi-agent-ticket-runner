@@ -23,16 +23,16 @@ import math
 import re
 from typing import Any
 
-from .. import php
+from .. import coerce
 from ..config import now_iso
 from ..db import Connection, fetch_all
-from ..php import EMPTY_OBJECT, get, is_array, is_empty, is_list, to_str, trim, values
+from ..coerce import EMPTY_OBJECT, get, is_array, is_empty, is_list, to_str, trim, values
 from .projects import project_by_id
 from .reqcatalog import requirement_catalogue
 from .workitems import list_epics, ticket_dependencies, ticket_spec, work_item_id_ok, work_item_meta, work_items_problems
 
 def project_slug(name: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", php.lower(to_str(name))).strip("-")
+    slug = re.sub(r"[^a-z0-9]+", "-", coerce.lower(to_str(name))).strip("-")
     return slug[:60].strip("-") or "project"
 
 
@@ -69,7 +69,7 @@ def _catalogue(db: Connection, project_id: int) -> dict:
 
 
 def _decoded(meta: dict, key: str, want_list: bool) -> Any:
-    value = php.json_decode(meta.get(key, ""))
+    value = coerce.json_decode(meta.get(key, ""))
     if want_list:
         return values(value) if is_array(value) and is_list(value) else []
     if not is_array(value) or (is_list(value) and not is_empty(value)):
@@ -91,7 +91,7 @@ def export_requirements(db: Connection, project_id: int) -> dict:
 
 
 def _number(value: Any) -> int | float:
-    number = php.to_float(value)
+    number = coerce.to_float(value)
     return int(number) if math.floor(number) == number else number
 
 
@@ -110,7 +110,7 @@ def _work_item(row: dict, spec: dict) -> dict:
         else:
             item.pop(field, None)
     if row.get("phase") is not None:
-        item["phase"] = php.to_int(row["phase"])
+        item["phase"] = coerce.to_int(row["phase"])
     else:
         item.pop("phase", None)
     if row.get("estimate_days") is not None:
@@ -216,4 +216,4 @@ def _unknown_dependencies(items: list[dict]) -> set[str]:
 
 def _plain(doc: dict) -> dict:
     """The document as import reads it (the empty-object marker as {})."""
-    return php.json_decode(php.json_encode(doc))
+    return coerce.json_decode(coerce.json_encode(doc))

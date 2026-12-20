@@ -229,7 +229,7 @@ def resource(
     list_: bool = typer.Option(False, "--list", help="List what of this ticket is running."),
 ) -> None:
     """Register a process the agent started so the runner stops it later (bin/resource.php)."""
-    from .php import to_int
+    from .coerce import to_int
     from .services.resources import register_ticket_resource, ticket_resource_processes
 
     key = key.strip()

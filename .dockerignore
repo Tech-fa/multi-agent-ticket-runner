@@ -20,9 +20,5 @@ data
 **/htmlcov
 .DS_Store
 internal-audit-agent-work-items.json
-bin
-src
-public
-tests
 cli
 backend/tests

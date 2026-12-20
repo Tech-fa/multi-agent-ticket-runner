@@ -10,9 +10,9 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .. import php
+from .. import coerce
 from ..db import Connection, fetch_all, lock_project, transaction
-from ..php import EMPTY_OBJECT, get, is_array, to_str, trim
+from ..coerce import EMPTY_OBJECT, get, is_array, to_str, trim
 from .evidence import text_length
 from .workitems import item_requirement_ids, requirement_id_ok, ticket_spec, work_item_meta
 
@@ -48,13 +48,13 @@ def requirement_priorities() -> dict[str, str]:
 
 
 def requirement_catalogue(db: Connection, project_id: int) -> dict[str, dict[str, str]]:
-    decoded = php.json_decode(work_item_meta(db, project_id).get("requirements", "{}"))
+    decoded = coerce.json_decode(work_item_meta(db, project_id).get("requirements", "{}"))
     if not is_array(decoded):
         return {}
     out: dict[str, dict[str, str]] = {}
-    for id, req in php.items(decoded):
+    for id, req in coerce.items(decoded):
         if is_array(req):
-            out[to_str(id)] = {to_str(k): (to_str(v) if isinstance(v, (str, int, float, bool)) else "") for k, v in php.items(req)}
+            out[to_str(id)] = {to_str(k): (to_str(v) if isinstance(v, (str, int, float, bool)) else "") for k, v in coerce.items(req)}
     return out
 
 
@@ -64,7 +64,7 @@ def store_requirement_catalogue(db: Connection, project_id: int, catalogue: dict
          ON CONFLICT(project_id, meta_key) DO UPDATE SET value = excluded.value""",
         {
             "project": project_id,
-            "v": php.json_encode(catalogue if catalogue else EMPTY_OBJECT, unescaped_slashes=True, unescaped_unicode=True),
+            "v": coerce.json_encode(catalogue if catalogue else EMPTY_OBJECT, unescaped_slashes=True, unescaped_unicode=True),
         },
     )
 
@@ -104,8 +104,8 @@ def add_requirement(db: Connection, project_id: int, input: dict) -> str:
     if project_id > 0 and project_by_id(db, project_id) is None:
         raise ValueError("That project does not exist.")
     fields = clean_requirement_fields(input)
-    id = php.upper(trim(to_str(get(input, "id", ""))))
-    area = php.upper(trim(to_str(get(input, "area", ""))))
+    id = coerce.upper(trim(to_str(get(input, "id", ""))))
+    area = coerce.upper(trim(to_str(get(input, "area", ""))))
     if area != "" and re.fullmatch(r"[A-Z0-9]{1,10}", area) is None:
         raise ValueError("The area is up to 10 letters or digits, like RSK.")
     with transaction(db):

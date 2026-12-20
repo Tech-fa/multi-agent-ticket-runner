@@ -10,7 +10,7 @@ from fastapi.responses import Response
 from starlette.datastructures import UploadFile
 
 from ...db import Connection
-from ... import php
+from ... import coerce
 from ..deps import SIGNED_IN, ApiError, Db, confirmed, ok, require_project_member, user_of, via_bearer
 from ..openapi import MEMBER, PROPOSE, SIGNED_IN_ERRORS, describe
 from .. import schemas as s
@@ -63,8 +63,8 @@ async def import_items(project_id: int, request: Request, check: str = "", db: C
             preview = preview_import(db, doc, project_id)
         except psycopg.Error:
             raise ApiError(500, "Could not check the work items.") from None
-        items = len(php.values(php.get(doc, "work_items", [])))
-        epics = 0 if preview.get("requirements_only") else len(php.values(php.get(doc, "epics", [])))
+        items = len(coerce.values(coerce.get(doc, "work_items", [])))
+        epics = 0 if preview.get("requirements_only") else len(coerce.values(coerce.get(doc, "epics", [])))
         changes = preview["requirements"]
         counts = {k: len(v) for k, v in changes.items()}
         if preview.get("requirements_only"):
@@ -91,7 +91,7 @@ async def import_items(project_id: int, request: Request, check: str = "", db: C
 
 
 def _download(doc: dict, filename: str) -> Response:
-    body = php.json_encode(doc, unescaped_slashes=True, unescaped_unicode=True, pretty=True) + "\n"
+    body = coerce.json_encode(doc, unescaped_slashes=True, unescaped_unicode=True, pretty=True) + "\n"
     return Response(body.encode("utf-8"), media_type="application/json",
                     headers={"Content-Disposition": 'attachment; filename="' + filename + '"', "Cache-Control": "no-store"})
 

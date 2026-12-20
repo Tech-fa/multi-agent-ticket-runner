@@ -1,4 +1,4 @@
-/* Additions for the SPA. The rest is public/style.css and public/map.css, copied as they are. */
+/* Additions for the SPA, on top of style.css and map.css. */
 
 /* The add/edit ticket form opens in a dialog: wider than the import and stop dialogs. */
 dialog.modal.modal-wide { width: min(56rem, calc(100vw - 2rem)); }

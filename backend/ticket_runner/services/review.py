@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 from ..config import now_iso
 from ..db import Connection, fetch_all, sql_int_in
-from ..php import json_encode, to_int, to_str, trim, upper, lower
+from ..coerce import json_encode, to_int, to_str, trim, upper, lower
 from .forge import forge_merge_pr, forge_redact, forge_review_snapshot
 from .github import gh_normalize_state, gh_parse_pr_url, gh_run
 from .projects import project_auto_approve, project_by_id

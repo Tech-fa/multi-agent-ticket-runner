@@ -16,7 +16,7 @@ from typing import Any
 
 from ..db import Connection
 from ..config import app_root, data_dir, cli_command, env_value, now_iso
-from ..php import lower, rtrim, to_int, to_str, trim
+from ..coerce import lower, rtrim, to_int, to_str, trim
 from .evidence import capture_command
 from .projects import list_project_documents, project_by_id
 from .prverify import (
