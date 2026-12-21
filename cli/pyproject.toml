@@ -1,6 +1,6 @@
 [project]
 name = "trun"
-version = "0.1.0"
+version = "0.1.1"
 description = "trun: take tickets and reviews from a ticket-runner server and run your own coding agent on them."
 requires-python = ">=3.10"
 dependencies = [
