@@ -202,7 +202,7 @@ def test_need_help_ticket_is_requeued_with_the_answer(client, env):
 def test_import_work_items_check_only_and_real(client):
     h = sign_in(client)
     pid = make_project(client, h)
-    path = REPO_ROOT / "internal-audit-agent-work-items.json"
+    path = Path(__file__).resolve().parent / "fixtures" / "sample-work-items.json"
     doc = json.loads(path.read_text(encoding="utf-8"))
     with path.open("rb") as fh:
         r = client.post(f"/api/projects/{pid}/import?check=1", files={"work_items": (path.name, fh, "application/json")}, headers=h)

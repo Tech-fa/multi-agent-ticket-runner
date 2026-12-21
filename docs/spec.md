@@ -45,7 +45,7 @@ php bin/review.php
 Import the backlog of work items (also available on the board as an upload):
 
 ```bash
-php bin/import.php                         # WORK_ITEMS_PATH, default internal-audit-agent-work-items.json
+php bin/import.php                         # WORK_ITEMS_PATH, default work-items.json
 php bin/import.php --file other.json
 php bin/import.php --check                 # validate only
 ```
@@ -76,7 +76,7 @@ AGENT_QUIET_RETRIES=3
 TEST_TIMEOUT_SECONDS=600
 RUNNER_INTERVAL_SECONDS=60
 WORK_ITEMS_PATH=
-PROJECT_SKILL_PATH=.cursor/skills/internal-audit-agent/SKILL.md
+PROJECT_SKILL_PATH=.cursor/skills/project/SKILL.md
 ```
 
 `PROJECT_SKILL_PATH` is relative to `REPO_PATH`. Set it to `none` to turn the project skill check off.
@@ -232,7 +232,7 @@ Each ticket's agent is started with `--output-format stream-json`, and that outp
 
 ## Cursor agent invocation
 
-Working directory is `REPO_PATH`. Before the process starts, the runner writes `.cursor/rules/skills.mdc` into that checkout when the file is missing or out of date. The rule is `alwaysApply`, so the agent has it as soon as the workspace opens. It names the project skill (`.cursor/skills/internal-audit-agent/SKILL.md`), the ticket skill (`docs/skill.md` in the ticket-runner root), and the workflow skills in `~/.cursor/skills/` and `~/.agents/skills/` (`using-agent-skills` first).
+Working directory is `REPO_PATH`. Before the process starts, the runner writes `.cursor/rules/skills.mdc` into that checkout when the file is missing or out of date. The rule is `alwaysApply`, so the agent has it as soon as the workspace opens. It names the project skill (`.cursor/skills/project/SKILL.md`), the ticket skill (`docs/skill.md` in the ticket-runner root), and the workflow skills in `~/.cursor/skills/` and `~/.agents/skills/` (`using-agent-skills` first).
 
 The runner starts `agent` with `--workspace` set to `REPO_PATH`, `--add-dir` set to the ticket-runner root (so the agent can read `docs/skill.md`, the attachment files, and call the scripts), `-p`, `--force`, `--trust`, `--approve-mcps`, and `--sandbox disabled`. `--approve-mcps` loads the MCP servers in `~/.cursor/mcp.json` and the checkout's `.cursor/mcp.json` without a prompt; the browser check needs the `chrome-devtools` server from there. Nothing is waiting to answer a trust or permission prompt.
 

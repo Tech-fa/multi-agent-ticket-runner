@@ -1,5 +1,5 @@
 ---
-name: internal-audit-agent
+name: project
 description: What the Internal Audit Agent project is, how it is built, and the rules that must not be broken. Use before changing code in this repository, when planning or reviewing a work item, or when asked what the project is, how a component works, where something lives, or how to run, test or evaluate it.
 ---
 
@@ -8,7 +8,7 @@ description: What the Internal Audit Agent project is, how it is built, and the 
 This skill is the project's living memory. It is updated by every ticket: whoever changes the code records what changed here, in the same branch. Keep it true. If something here is wrong, fix it in your ticket.
 
 **Rules for editing this file**
-- Describe what exists now, not what is planned. Planned work lives in the backlog (`internal-audit-agent-work-items.json`) and the plan (`docs/plan.md` once committed, or the ticket runner's `docs/project-plan.md`).
+- Describe what exists now, not what is planned. Planned work lives in the backlog (the project's work items JSON) and the plan (`docs/plan.md` once committed, or the ticket runner's `docs/project-plan.md`).
 - Every section must stay short. Link to code (`path/to/file.py`) and docs instead of copying them.
 - Add one line to the Changelog at the bottom for every ticket: `WI-NNN: what changed, in one sentence`.
 - Never write secrets, real customer names, or sensitive sample data here.

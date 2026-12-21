@@ -84,7 +84,7 @@ def test_report_php_refuses_done_until_the_branch_updates_the_project_skill(tmp_
     create_todo_ticket(db, "Feature", "")
     claim_next_ticket(db)
     monkeypatch.setenv("BASE_BRANCH", "main")
-    monkeypatch.setenv("PROJECT_SKILL_PATH", ".cursor/skills/internal-audit-agent/SKILL.md")
+    monkeypatch.setenv("PROJECT_SKILL_PATH", ".cursor/skills/project/SKILL.md")
     monkeypatch.setenv("REPO_PATH", str(repo))
 
     def report() -> dict:
@@ -94,8 +94,8 @@ def test_report_php_refuses_done_until_the_branch_updates_the_project_skill(tmp_
     first = report()
     assert first["code"] != 0 and "does not update" in first["out"], "done accepted without a skill change: " + first["out"]
     assert fetch_one(db, "SELECT status FROM tickets WHERE ticket_key = 'T-1'")["status"] == "in_progress", "refused report changed the row"
-    (repo / ".cursor/skills/internal-audit-agent").mkdir(parents=True, mode=0o700)
-    (repo / ".cursor/skills/internal-audit-agent/SKILL.md").write_text("skill\n")
+    (repo / ".cursor/skills/project").mkdir(parents=True, mode=0o700)
+    (repo / ".cursor/skills/project/SKILL.md").write_text("skill\n")
     git("add", "-A")
     git("commit", "-q", "-m", "skill")
     second = report()

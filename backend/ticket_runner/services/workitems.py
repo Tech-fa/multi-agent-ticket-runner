@@ -482,7 +482,7 @@ def import_summary(result: dict) -> str:
 def import_cli(argv: list[str], stdout=None, stderr=None) -> int:
     """bin/import.php. argv[0] is the program name. Returns the exit code.
 
-    import.php                      uses WORK_ITEMS_PATH, default internal-audit-agent-work-items.json in the app root
+    import.php                      uses WORK_ITEMS_PATH, default work-items.json in the app root
     import.php --file path.json
     import.php --check              validate only, change nothing
     """
@@ -494,7 +494,7 @@ def import_cli(argv: list[str], stdout=None, stderr=None) -> int:
     stderr = stderr or sys.stderr
     try:
         boot()
-        file = env_value("WORK_ITEMS_PATH", app_root() + "/internal-audit-agent-work-items.json")
+        file = env_value("WORK_ITEMS_PATH", app_root() + "/work-items.json")
         check_only = False
         project_arg = 0
         i = 1
@@ -792,7 +792,7 @@ def requirement_coverage(catalogue: dict, tickets: list[dict]) -> dict[str, dict
 
 def project_skill_path() -> str:
     """The project skill path inside the checkout, or '' when the check is off (PROJECT_SKILL_PATH=none)."""
-    value = env_value("PROJECT_SKILL_PATH", ".cursor/skills/internal-audit-agent/SKILL.md")
+    value = env_value("PROJECT_SKILL_PATH", ".cursor/skills/project/SKILL.md")
     return "" if coerce.lower(value) == "none" else value.lstrip("/")
 
 

@@ -318,9 +318,9 @@ def test_reordering_to_do_tickets_changes_which_one_is_claimed():
     assert message is not None and "Review feedback" in message, "review feedback was moved behind the queue"
 
 
-def test_an_unchanged_save_keeps_every_work_item_in_the_real_backlog():
+def test_an_unchanged_save_keeps_every_work_item_in_a_full_backlog():
     db = memory_db()
-    path = app_root() + "/internal-audit-agent-work-items.json"
+    path = Path(__file__).resolve().parent / "fixtures" / "sample-work-items.json"
     import_work_items(db, parse_work_items_json(Path(path).read_text(encoding="utf-8")))
     for before in list_tickets(db):
         save_ticket_edit(db, str(before["ticket_key"]), ticket_input_from_row(before))

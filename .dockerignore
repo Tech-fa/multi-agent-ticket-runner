@@ -19,7 +19,6 @@ data
 **/.coverage
 **/htmlcov
 .DS_Store
-internal-audit-agent-work-items.json
 cli/tests
 cli/README.md
 backend/tests

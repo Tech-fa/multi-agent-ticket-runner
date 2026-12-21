@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import json
+from pathlib import Path
 import re
 
 from _api_fixtures import (  # noqa: F401 (fixtures)
@@ -35,13 +36,16 @@ from ticket_runner.services.workitems import (
 )
 
 
+SAMPLE_BACKLOG = Path(__file__).resolve().parent / "fixtures" / "sample-work-items.json"
+
+
 def _project(db, name="Shop", prefix="S") -> int:
     return int(create_project(db, name, "", "main", "", prefix)["id"])
 
 
-def _real_backlog() -> dict:
-    with open(app_root() + "/internal-audit-agent-work-items.json", encoding="utf-8") as fh:
-        return json.load(fh)
+def _sample_backlog() -> dict:
+    """A full backlog with every kind of field (tests/fixtures/sample-work-items.json)."""
+    return json.loads(SAMPLE_BACKLOG.read_text(encoding="utf-8"))
 
 
 def _wire(doc: dict) -> dict:
@@ -77,8 +81,8 @@ def _criterion(id: str, covers: str = "") -> dict:
 
 # --- export, then validate ---------------------------------------------------------------------------------------
 
-def test_the_real_backlog_exports_as_a_valid_document_and_round_trips_into_a_fresh_instance():
-    original = _real_backlog()
+def test_a_full_backlog_exports_as_a_valid_document_and_round_trips_into_a_fresh_instance():
+    original = _sample_backlog()
     a = memory_db()
     pa = _project(a)
     import_work_items(a, original, pa)
@@ -241,7 +245,7 @@ def test_check_only_changes_nothing():
 
 
 def test_export_filenames():
-    assert project_slug("Internal Audit Agent!") == "internal-audit-agent" and project_slug("…") == "project"
+    assert project_slug("Bookshelf App!") == "bookshelf-app" and project_slug("…") == "project"
     assert export_filename({"name": "Shop Front"}, "backlog", "2026-12-16T10:00:00+00:00") == "shop-front-backlog-20261216.json"
 
 

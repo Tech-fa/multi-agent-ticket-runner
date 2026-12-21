@@ -8,7 +8,7 @@ If the prompt lists attachments, read those files before changing code. They are
 
 ## Project skill
 
-The checkout has a project skill at the path the prompt names (default `.cursor/skills/internal-audit-agent/SKILL.md`). It says what the project is, how it is built, and the rules that must not be broken.
+The checkout has a project skill at the path the prompt names (default `.cursor/skills/project/SKILL.md`). It says what the project is, how it is built, and the rules that must not be broken.
 
 `.cursor/rules/skills.mdc` is already in the checkout when the workspace opens. It names this project skill, this file, and the workflow skills in `~/.cursor/skills/` and `~/.agents/skills/`. Read `using-agent-skills` there first, then the skill that matches the work. Commit `.cursor/rules/skills.mdc` on the ticket branch when it is new.
 

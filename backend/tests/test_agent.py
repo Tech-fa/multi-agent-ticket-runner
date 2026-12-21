@@ -54,7 +54,7 @@ def git(repo, *args: str) -> str:
 
 
 def test_agent_command_names_the_ticket_the_github_helper_and_the_captured_test_run():
-    config = dict(BASE_CONFIG, project_skill=".cursor/skills/internal-audit-agent/SKILL.md", app_password="secret-token")
+    config = dict(BASE_CONFIG, project_skill=".cursor/skills/project/SKILL.md", app_password="secret-token")
     ticket = {"ticket_key": "T-12", "summary": "Fix the nightly export", "description": "Export drops the last row.", "help_note": ""}
     argv = agent_command(config, ticket)
     text = "\n".join(argv)
@@ -95,7 +95,7 @@ def test_skills_rule_is_in_the_checkout_before_the_agent_opens_it(tmp_path):
     repo.mkdir(mode=0o700)
     config = {
         "repo_path": str(repo),
-        "project_skill": ".cursor/skills/internal-audit-agent/SKILL.md",
+        "project_skill": ".cursor/skills/project/SKILL.md",
         "skill_path": "/home/user/ticket-runner/docs/skill.md",
         "skill_template": "/home/user/ticket-runner/templates/project-skill/SKILL.md",
     }
@@ -103,7 +103,7 @@ def test_skills_rule_is_in_the_checkout_before_the_agent_opens_it(tmp_path):
     path = repo / ".cursor/rules/skills.mdc"
     text = path.read_text()
     assert "alwaysApply: true" in text, "rule is not always on"
-    assert ".cursor/skills/internal-audit-agent/SKILL.md" in text, "project skill missing"
+    assert ".cursor/skills/project/SKILL.md" in text, "project skill missing"
     assert "docs/skill.md" in text, "ticket skill missing"
     assert "~/.cursor/skills/" in text, "user skills missing"
     assert "~/.agents/skills/" in text, "agents skills missing"
@@ -121,7 +121,7 @@ def test_skills_rule_is_in_the_checkout_before_the_agent_opens_it(tmp_path):
 
 
 def test_a_plain_ticket_prompt_names_its_dependencies():
-    text = "\n".join(agent_command(dict(BASE_CONFIG, project_skill=".cursor/skills/internal-audit-agent/SKILL.md"), {
+    text = "\n".join(agent_command(dict(BASE_CONFIG, project_skill=".cursor/skills/project/SKILL.md"), {
         "ticket_key": "T-1", "summary": "s", "description": "d", "depends_on": "WI-001,WI-003", "help_note": "",
     }))
     assert "Depends on (done before this ticket starts): WI-001, WI-003." in text, "dependency line missing"
@@ -140,7 +140,7 @@ def test_agent_command_lists_attachment_paths():
 def test_agent_command_carries_the_work_item_epic_and_project_skill():
     config = dict(
         BASE_CONFIG,
-        project_skill=".cursor/skills/internal-audit-agent/SKILL.md",
+        project_skill=".cursor/skills/project/SKILL.md",
         skill_template="/home/user/ticket-runner/templates/project-skill/SKILL.md",
         plan_path="/home/user/ticket-runner/docs/project-plan.md",
     )
@@ -151,7 +151,7 @@ def test_agent_command_carries_the_work_item_epic_and_project_skill():
     text = "\n".join(agent_command(config, ticket))
     for needle in ["work item WI-001", "E01 Foundations", "for reference only", "AC-1:", "AC-2:", "Threshold: 100%",
                    "Verification: unit: tests/x.py", "README checked", "CI is green.", "Out of scope", "Deploy", "REF-CPU",
-                   "## Acceptance criteria", ".cursor/skills/internal-audit-agent/SKILL.md", ".cursor/rules/skills.mdc",
+                   "## Acceptance criteria", ".cursor/skills/project/SKILL.md", ".cursor/rules/skills.mdc",
                    "~/.cursor/skills/", "templates/project-skill/SKILL.md", "docs/project-plan.md"]:
         assert needle in text, "prompt is missing " + needle
     ticket2 = row(db, "WI-002")

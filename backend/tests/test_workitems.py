@@ -148,7 +148,7 @@ def test_acceptance_criteria_section_and_project_skill_change_are_checked():
     assert acceptance_body_problems(["AC-1"], ["## Testing\n\nAC-1 done"]) != [], "missing heading accepted"
     missing = acceptance_body_problems(["AC-1", "AC-2"], ["## Acceptance criteria\n\n- AC-1 ok\n- AC-12 ok\n"])
     assert missing != [] and "AC-2" in missing[0], "AC-12 counted as AC-2, or AC-2 not reported"
-    skill = ".cursor/skills/internal-audit-agent/SKILL.md"
+    skill = ".cursor/skills/project/SKILL.md"
     assert project_skill_problems(["src/a.py", skill], skill) == [], "skill change rejected"
     assert project_skill_problems(["src/a.py"], skill) != [], "missing skill change accepted"
     assert project_skill_problems(None, skill) != [], "unknown diff accepted"
@@ -168,20 +168,20 @@ def test_branch_changed_files_reads_a_real_git_branch(tmp_path):
     git("add", "README.md")
     git("commit", "-q", "-m", "base")
     git("checkout", "-q", "-b", "WI-001")
-    (repo / ".cursor/skills/internal-audit-agent").mkdir(parents=True)
-    (repo / ".cursor/skills/internal-audit-agent/SKILL.md").write_text("skill\n")
+    (repo / ".cursor/skills/project").mkdir(parents=True)
+    (repo / ".cursor/skills/project/SKILL.md").write_text("skill\n")
     (repo / "app.py").write_text("print(1)\n")
     git("add", "-A")
     git("commit", "-q", "-m", "work")
     changed = branch_changed_files(str(repo), "main")
-    assert isinstance(changed, list) and ".cursor/skills/internal-audit-agent/SKILL.md" in changed and "app.py" in changed, \
+    assert isinstance(changed, list) and ".cursor/skills/project/SKILL.md" in changed and "app.py" in changed, \
         "changed files " + json.dumps(changed)
     assert "README.md" not in changed, "base file listed as changed"
     assert branch_changed_files(str(repo), "main; rm -rf /") is None, "unsafe base accepted"
 
 
-def test_bin_import_php_checks_and_imports_the_real_backlog_file(tmp_path, monkeypatch):
-    file = app_root() + "/internal-audit-agent-work-items.json"
+def test_the_import_command_checks_and_imports_a_backlog_file(tmp_path, monkeypatch):
+    file = str(Path(__file__).resolve().parent / "fixtures" / "sample-work-items.json")
     assert os.path.isfile(file), "backlog file missing at " + file
     # boot() reads .env from the app root: point it at an empty folder so the checkout's .env is not loaded.
     file_root = tmp_path / "root"

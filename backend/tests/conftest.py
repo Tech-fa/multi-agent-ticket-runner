@@ -13,7 +13,7 @@ import pytest
 from _pg_fixtures import pg_database, pg_server  # noqa: F401 - fixtures
 
 CHECKOUT = Path(__file__).resolve().parents[2]
-LINKED = ("docs", "templates", "internal-audit-agent-work-items.json")
+LINKED = ("docs", "templates")
 CLEARED = (
     "RUNNER_PID_PATH", "RUNNER_BEAT_PATH", "RUNNER_LOG_PATH", "UNSTICK_PID_PATH",
     "TICKET_RUNNER_SERVER_PID", "AGENT_BIN", "TICKET_RUNNER_CLI", "RUNNER_INTERVAL_SECONDS", "UNSTICK_INTERVAL_SECONDS",

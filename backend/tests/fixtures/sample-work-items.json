@@ -1,0 +1,515 @@
+{
+  "project": "Bookshelf",
+  "document": "Work items for the sample Bookshelf app (test data for ticket-runner)",
+  "version": "1.2",
+  "generated": "2026-01-15",
+  "changelog": [
+    "1.0: initial 5 items",
+    "1.1: added WI-006",
+    "1.2: clarified search thresholds"
+  ],
+  "overview": {
+    "summary": "A small web app where people keep track of the books they own, are reading and want to read.",
+    "commitments": [
+      {
+        "title": "Your data stays yours",
+        "text": "Everything can be exported as CSV at any time."
+      },
+      {
+        "title": "Fast",
+        "text": "Search answers within 200 ms for a library of 10,000 books."
+      }
+    ]
+  },
+  "conventions": {
+    "id_format": "WI-NNN, numbered in delivery order",
+    "priority": {
+      "must": "Required for the phase",
+      "should": "Expected; may slip with approval",
+      "could": "Nice to have"
+    },
+    "estimate_unit": "ideal engineer-days",
+    "reference_hardware": {
+      "REF-LAPTOP": "4 cores, 16 GB RAM, SSD"
+    },
+    "verification_methods": {
+      "unit": "Automated test in CI",
+      "integration": "Test against the compose stack in CI",
+      "manual": "A signed checklist in docs/verification/<WI-id>.md"
+    }
+  },
+  "global_definition_of_done": [
+    "All acceptance criteria are verified by their stated method.",
+    "New code has tests that pass in CI.",
+    "The README says how to run anything new."
+  ],
+  "epics": [
+    {
+      "id": "E01",
+      "name": "Foundations",
+      "description": "Repository, CI, data model."
+    },
+    {
+      "id": "E02",
+      "name": "Finding books",
+      "description": "Catalogue, search and lists."
+    },
+    {
+      "id": "E03",
+      "name": "Staying in touch"
+    }
+  ],
+  "glossary": [
+    {
+      "term": "Catalogue",
+      "definition": "Every book a person has added, whatever its status."
+    },
+    {
+      "term": "Reading list",
+      "definition": "An ordered list of books a person wants to read."
+    },
+    {
+      "term": "REF-LAPTOP",
+      "definition": "The reference machine timings are measured on."
+    }
+  ],
+  "tech_stack": {
+    "note": "Where a line offers a choice, the first item that needs it picks one and records why.",
+    "choices": [
+      {
+        "area": "Backend",
+        "choice": "Python, FastAPI, Postgres"
+      },
+      {
+        "area": "Client",
+        "choice": "React + TypeScript + Vite"
+      }
+    ]
+  },
+  "work_items": [
+    {
+      "id": "WI-001",
+      "title": "Repository, local stack and CI",
+      "epic": "E01",
+      "phase": 0,
+      "priority": "must",
+      "estimate_days": 3,
+      "depends_on": [],
+      "context": {
+        "short_name": "repo and CI",
+        "why": "Everything else needs a repository that builds and tests itself.",
+        "provides": "A monorepo, docker compose with api and postgres, GET /health, and CI on every pull request.",
+        "builds_on": [],
+        "needed_by": [
+          {
+            "id": "WI-002",
+            "title": "Book catalogue and database schema"
+          },
+          {
+            "id": "WI-003",
+            "title": "Search across titles and authors"
+          }
+        ],
+        "terms": [
+          "REF-LAPTOP"
+        ]
+      },
+      "description": "Create the repository layout, a local stack and the CI gates. No features yet.",
+      "scope": {
+        "in": [
+          "Layout: backend/, client/, tests/",
+          "docker-compose.yml with api and postgres",
+          "GitHub Actions: lint, types, tests"
+        ],
+        "out": [
+          "Deployment to a server"
+        ]
+      },
+      "deliverables": [
+        "Repository skeleton",
+        "docker-compose.yml",
+        ".github/workflows/ci.yml"
+      ],
+      "registers_tools": [],
+      "persists_entities": [],
+      "acceptance_criteria": [
+        {
+          "id": "AC-1",
+          "criterion": "Given a fresh clone, when `docker compose up` runs, then GET /health answers 200 with every component 'ok'.",
+          "verification": "integration: tests/integration/test_health.py",
+          "threshold": "Healthy within 120 s"
+        },
+        {
+          "id": "AC-2",
+          "criterion": "Given a pull request with a lint error, when CI runs, then the lint job fails.",
+          "verification": "manual: docs/verification/WI-001.md",
+          "threshold": "Fails every time"
+        }
+      ],
+      "metrics": [
+        {
+          "name": "CI duration",
+          "target": "<= 5 minutes",
+          "how_measured": "Median of the last 10 runs on main"
+        }
+      ],
+      "definition_of_done": [
+        "CI runs on every pull request and on main"
+      ],
+      "decisions": [
+        "CI runs on GitHub Actions, because pull requests are opened on GitHub."
+      ],
+      "done_looks_like": [
+        "make lint test",
+        "docker compose up -d && curl -s localhost:8000/health"
+      ],
+      "human_checks": [
+        "A second engineer follows the README from a fresh clone and signs docs/verification/WI-001.md."
+      ]
+    },
+    {
+      "id": "WI-002",
+      "title": "Book catalogue and database schema",
+      "epic": "E01",
+      "phase": 0,
+      "priority": "must",
+      "estimate_days": 2.5,
+      "depends_on": [
+        "WI-001"
+      ],
+      "context": {
+        "short_name": "catalogue schema",
+        "why": "Books, authors and statuses need one place to live.",
+        "provides": "Tables book, author, shelf_entry with migrations, and a repository layer.",
+        "builds_on": [
+          {
+            "id": "WI-001",
+            "title": "Repository, local stack and CI"
+          }
+        ],
+        "needed_by": [
+          {
+            "id": "WI-003",
+            "title": "Search across titles and authors"
+          },
+          {
+            "id": "WI-004",
+            "title": "Reading lists"
+          },
+          {
+            "id": "WI-005",
+            "title": "Import from a CSV export"
+          }
+        ],
+        "terms": [
+          "Catalogue"
+        ]
+      },
+      "description": "Model the catalogue and create the first migration.",
+      "scope": {
+        "in": [
+          "Tables and migrations",
+          "A repository layer with typed models"
+        ],
+        "out": [
+          "Search",
+          "Sharing between users"
+        ]
+      },
+      "deliverables": [
+        "Migration 0001",
+        "backend/catalogue/models.py"
+      ],
+      "registers_tools": [],
+      "persists_entities": [
+        "book",
+        "author",
+        "shelf_entry"
+      ],
+      "acceptance_criteria": [
+        {
+          "id": "AC-1",
+          "criterion": "Given an empty database, when migrations run twice, then the second run changes nothing.",
+          "verification": "integration: tests/integration/test_migrations.py",
+          "threshold": "No schema diff"
+        }
+      ],
+      "metrics": [],
+      "definition_of_done": [
+        "Migrations run in CI against Postgres 16"
+      ],
+      "decisions": [
+        "Statuses are owned, reading, read and wanted; nothing else."
+      ]
+    },
+    {
+      "id": "WI-003",
+      "title": "Search across titles and authors",
+      "epic": "E02",
+      "phase": 1,
+      "priority": "should",
+      "estimate_days": 2,
+      "depends_on": [
+        "WI-001",
+        "WI-002"
+      ],
+      "context": {
+        "short_name": "search",
+        "why": "People find a book faster by typing than by scrolling.",
+        "provides": "GET /api/search?q= across titles and authors, ranked, with highlighting.",
+        "builds_on": [
+          {
+            "id": "WI-001",
+            "title": "Repository, local stack and CI"
+          },
+          {
+            "id": "WI-002",
+            "title": "Book catalogue and database schema"
+          }
+        ],
+        "needed_by": [],
+        "terms": [
+          "Catalogue",
+          "REF-LAPTOP"
+        ]
+      },
+      "description": "Full-text search over the catalogue with Postgres.",
+      "scope": {
+        "in": [
+          "Title and author search",
+          "Ranking by match quality"
+        ],
+        "out": [
+          "Typo tolerance"
+        ]
+      },
+      "deliverables": [
+        "GET /api/search",
+        "Search box in the client"
+      ],
+      "registers_tools": [
+        "search_catalogue"
+      ],
+      "persists_entities": [],
+      "acceptance_criteria": [
+        {
+          "id": "AC-1",
+          "criterion": "Given 10,000 books, when someone searches for a word in a title, then matching books come first.",
+          "verification": "unit: tests/search/test_rank.py",
+          "threshold": "Top 3 contain the match"
+        },
+        {
+          "id": "AC-2",
+          "criterion": "Given 10,000 books on REF-LAPTOP, when a search runs, then it answers quickly.",
+          "verification": "integration: tests/integration/test_search_speed.py",
+          "threshold": "p95 <= 200 ms"
+        }
+      ],
+      "metrics": [
+        {
+          "name": "Search latency",
+          "target": "p95 <= 200 ms",
+          "how_measured": "1,000 random queries on REF-LAPTOP"
+        }
+      ],
+      "definition_of_done": [
+        "Search works from the client"
+      ],
+      "done_looks_like": [
+        "curl -s 'localhost:8000/api/search?q=dune'"
+      ]
+    },
+    {
+      "id": "WI-004",
+      "title": "Reading lists",
+      "epic": "E02",
+      "phase": 1,
+      "priority": "should",
+      "estimate_days": 1.5,
+      "depends_on": [
+        "WI-002"
+      ],
+      "context": {
+        "short_name": "reading lists",
+        "why": "Wanting to read a book is different from owning it.",
+        "provides": "Ordered reading lists people can reorder by dragging.",
+        "builds_on": [
+          {
+            "id": "WI-002",
+            "title": "Book catalogue and database schema"
+          }
+        ],
+        "needed_by": [
+          {
+            "id": "WI-006",
+            "title": "Weekly reading summary email"
+          }
+        ],
+        "terms": [
+          "Reading list"
+        ]
+      },
+      "description": "Let people keep ordered reading lists.",
+      "scope": {
+        "in": [
+          "Create, rename and delete lists",
+          "Reorder books in a list"
+        ],
+        "out": [
+          "Shared lists"
+        ]
+      },
+      "deliverables": [
+        "Reading list API",
+        "Drag-and-drop list in the client"
+      ],
+      "registers_tools": [],
+      "persists_entities": [
+        "reading_list",
+        "reading_list_entry"
+      ],
+      "acceptance_criteria": [
+        {
+          "id": "AC-1",
+          "criterion": "Given a list of 3 books, when the last is dragged to the top, then the new order is kept after a reload.",
+          "verification": "e2e: client/e2e/lists.spec.ts",
+          "threshold": "Order kept"
+        }
+      ],
+      "metrics": [],
+      "definition_of_done": [
+        "Lists work on a phone-sized screen"
+      ],
+      "decisions": [
+        "A book may be on several lists."
+      ],
+      "human_checks": [
+        "Try reordering on a real phone and note any problem in docs/verification/WI-004.md."
+      ]
+    },
+    {
+      "id": "WI-005",
+      "title": "Import from a CSV export",
+      "epic": "E02",
+      "phase": 2,
+      "priority": "could",
+      "estimate_days": 1,
+      "depends_on": [
+        "WI-002"
+      ],
+      "context": {
+        "short_name": "CSV import",
+        "why": "People arrive with a spreadsheet of their books.",
+        "provides": "Upload a CSV, preview what will be added, then import.",
+        "builds_on": [
+          {
+            "id": "WI-002",
+            "title": "Book catalogue and database schema"
+          }
+        ],
+        "needed_by": [],
+        "terms": [
+          "Catalogue"
+        ]
+      },
+      "description": "Import books from a CSV export with a preview step.",
+      "scope": {
+        "in": [
+          "CSV with title, author, status columns",
+          "A preview before anything is saved"
+        ],
+        "out": [
+          "Other formats"
+        ]
+      },
+      "deliverables": [
+        "POST /api/import/csv"
+      ],
+      "registers_tools": [
+        "import_csv"
+      ],
+      "persists_entities": [
+        "book"
+      ],
+      "acceptance_criteria": [
+        {
+          "id": "AC-1",
+          "criterion": "Given a CSV with one bad row, when it is previewed, then the bad row is named and nothing is saved.",
+          "verification": "unit: tests/importer/test_csv.py",
+          "threshold": "Row number shown"
+        }
+      ],
+      "metrics": [
+        {
+          "name": "Import speed",
+          "target": ">= 1,000 rows per second",
+          "how_measured": "A 10,000-row file on REF-LAPTOP"
+        }
+      ],
+      "definition_of_done": [
+        "The import is idempotent: the same file twice adds nothing the second time"
+      ]
+    },
+    {
+      "id": "WI-006",
+      "title": "Weekly reading summary email",
+      "epic": "E03",
+      "phase": 2,
+      "priority": "could",
+      "estimate_days": 1,
+      "depends_on": [
+        "WI-004"
+      ],
+      "context": {
+        "short_name": "summary email",
+        "why": "A nudge brings people back to their lists.",
+        "provides": "A weekly email listing what is next on each reading list.",
+        "builds_on": [
+          {
+            "id": "WI-004",
+            "title": "Reading lists"
+          }
+        ],
+        "needed_by": [],
+        "terms": [
+          "Reading list"
+        ]
+      },
+      "description": "Send a weekly summary email, which people can turn off.",
+      "scope": {
+        "in": [
+          "Weekly schedule",
+          "One-click unsubscribe"
+        ],
+        "out": [
+          "Daily emails"
+        ]
+      },
+      "deliverables": [
+        "Email template",
+        "Scheduler job"
+      ],
+      "registers_tools": [],
+      "persists_entities": [],
+      "acceptance_criteria": [
+        {
+          "id": "AC-1",
+          "criterion": "Given someone who unsubscribed, when the weekly job runs, then they get no email.",
+          "verification": "unit: tests/email/test_summary.py",
+          "threshold": "No email sent"
+        }
+      ],
+      "metrics": [],
+      "definition_of_done": [
+        "Emails pass a spam checker"
+      ],
+      "decisions": [],
+      "done_looks_like": [
+        "make send-test-summary"
+      ],
+      "human_checks": [
+        "Read one real email on a phone and a desktop client."
+      ]
+    }
+  ]
+}
