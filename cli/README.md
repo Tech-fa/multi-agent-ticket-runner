@@ -2,7 +2,7 @@
 
 The agent-side CLI of ticket-runner. `trun` signs in to a ticket-runner server, takes jobs (implement a ticket,
 review a pull request, merge an approved one, draft tickets for requirements), runs **your own** coding agent
-(Claude Code, Cursor or Codex) on them in a fresh clone, streams the chat to the board, measures the token
+(Claude Code, Cursor or Codex) on them in a fresh clone, streams the agent's output to the ticket's Log, measures the token
 usage, and reports back. Your GitHub token never leaves your machine.
 
 The job protocol it speaks is in `docs/agents-protocol.md`; the short teammate guide is `docs/agents.md`.
@@ -200,7 +200,7 @@ Cursor output format, usage included, comes from real recordings. The Claude Cod
 from their documentation (their recordings here show only a signed-out failure). See `tests/test_adapters.py`
 for which fixtures are real. Each agent's own sign-in is its own: trun never reads it.
 
-The chat view gets the agent's words, one line per tool call (the command or the path only), and the final
+The ticket's Log gets the agent's words, one line per tool call (the command or the path only), and the final
 answer. Tool results stay in the local `agent.log`.
 
 ## Security

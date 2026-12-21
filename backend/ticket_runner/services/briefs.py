@@ -84,8 +84,12 @@ def _blocks(db: Connection, ticket: dict, review: bool = False) -> tuple[str, st
     parts = [b["dependencies"], b["bug"], b["work_item"], b["attachments"]]
     if not review:
         parts += [b["previous"], b["chat"], b["review"]]
-    elif b["review"]:
-        parts.append(b["review"].replace(REVIEW_HEADER, "Earlier review comments. Check that the pull request addresses each one.", 1))
+    else:
+        if b["review"]:
+            parts.append(b["review"].replace(REVIEW_HEADER, "Earlier review comments. Check that the pull request addresses each one.", 1))
+        note = to_str(ticket.get("help_note") or "").strip()
+        if to_int(ticket.get("help_attempts") or 0) > 0 and note:
+            parts.append("\nAn earlier review of this ticket got stuck. The notes, oldest first:\n" + note + "\n")
     return b["description"] or "(no description)", "".join(p for p in parts if p)
 
 
@@ -149,7 +153,7 @@ def review_brief(db: Connection, project: dict, ticket: dict, config: dict, solo
     # sending the ticket back to the author is what made tickets bounce between agents.
     if solo:
         review_commands = (
-            "   - This project has one member, so you review your own account's pull request. GitHub does not let you approve it:\n"
+            "   - Your own account opened this pull request (a one-member project, or no other member's agent is connected), so you\n     review it yourself. GitHub does not let you approve it:\n"
             f"     post a comment review instead: `gh pr review {number} --comment --body \"Approved: <what you checked>\"`."
         )
         report_commands = (

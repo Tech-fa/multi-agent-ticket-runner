@@ -37,7 +37,7 @@ trun work --reviews-only
 ```
 
 For each job trun makes a fresh clone under `~/.trun/work/`, checks the repository's `ticket-runner.yml`
-(prerequisites, setup, services), starts your agent with the brief, streams its chat to the board, and cleans
+(prerequisites, setup, services), starts your agent with the brief, streams its output to the ticket's Log, and cleans
 everything up afterwards. Your agent opens, reviews and merges pull requests as your GitHub account. The board
 shows your avatar, machine and agent on the card while you work on it, and the tokens each run used.
 

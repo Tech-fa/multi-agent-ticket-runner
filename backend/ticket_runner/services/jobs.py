@@ -412,6 +412,11 @@ def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = 
         wanted = [k for k in wanted if k not in BLOCKED_KINDS]
     # Asked of GitHub before the handout locks anything: projects whose repository this person cannot push to.
     cannot_push = _projects_without_push(db, user, project_id)
+    if not interactive:
+        from .presence import BUDGET, READY, seen
+
+        seen(db, int(user["id"]), machine, agent, now, project_id=project_id,
+             state=BUDGET if budget["exceeded"] else READY)
     token = _HANDOUT_LEASE.set(interactive_lease_seconds() if interactive else None)
     try:
         job = _next_job(db, user, machine, agent, wanted, project_id, now, clean_can(can), cannot_push)
@@ -460,7 +465,13 @@ def _next_job(db: Connection, user: dict, machine: str, agent: str, wanted: list
                 if job is not None:
                     return job
             solo = single_member(db, pid)
-            reviews = eligible_reviews(db, pid, uid, solo, can) if "review" in wanted else []
+            # The author's own agent reviews when no other member's agent is connected to take it.
+            alone = solo
+            if not alone and "review" in wanted:
+                from .presence import other_reviewer_connected
+
+                alone = not other_reviewer_connected(db, pid, uid, now)
+            reviews = eligible_reviews(db, pid, uid, alone, can) if "review" in wanted else []
             if reviews and len(reviews) >= max(1, to_int(project.get("review_threshold") or 3)):
                 order = ["review", "implement"]
             elif last_finished_kind(db, uid, pid) == "implement":
@@ -529,7 +540,9 @@ def _claim_review(db: Connection, user: dict, project: dict, reviews: list[dict]
         log_event(db, int(project["id"]), key, user, "job_claimed", {"kind": "review", "run_id": run_id,
                                                                       "machine": machine, "agent": agent})
         ticket.update({"reviewer_user_id": int(user["id"]), "review_run_id": run_id, "review_lease_expires_at": lease})
-        job = _job_out(db, "review", run_id, project, lease, ticket=ticket, user=user, solo=solo)
+        # GitHub does not let an account approve its own pull request: reviewing its own, the agent comments.
+        own = solo or to_int(ticket.get("author_user_id") or 0) == int(user["id"])
+        job = _job_out(db, "review", run_id, project, lease, ticket=ticket, user=user, solo=own)
         _append_file(key, "[" + _stamp(now) + "] Review by " + str(user.get("login") or "") + " started.\n")
         return job
     return None
@@ -699,6 +712,10 @@ def heartbeat(db: Connection, user: dict, run_id: str, usage: Any = None, now: d
     with transaction(db):
         run = _own_run(db, user, run_id, lock=False)  # conditional updates of its own rows only
         lease = _stamp(now + timedelta(seconds=run_lease_seconds(run)))
+        if run_lease_seconds(run) == lease_seconds():  # a `trun work` loop, not a `trun next` session
+            from .presence import seen
+
+            seen(db, int(user["id"]), to_str(run.get("machine") or ""), to_str(run.get("agent") or ""), now)
         db.execute("UPDATE job_runs SET last_heartbeat = :now, lease_expires_at = :lease WHERE id = :id",
                    {"now": _stamp(now), "lease": lease, "id": run_id})
         _store_usage(db, run_id, cleaned)
@@ -787,6 +804,32 @@ def release(db: Connection, user: dict, run_id: str, reason: str = "", usage: An
         log_event(db, int(run["project_id"]), to_str(run["ticket_key"]), user, "job_released",
                   {"kind": run["kind"], "run_id": run_id, "reason": reason})
     return {"run_id": run_id, "notice": "Released."}
+
+
+def last_agent_output(key: str, entries: int = 6, limit: int = 1500) -> str:
+    """The last few things the agent said or ran, from the end of the ticket's agent log, for a note that says
+    why a ticket stopped. Empty when there is no log."""
+    from .runner import ticket_agent_file, ticket_chat_entries
+
+    path = ticket_agent_file(key, "log")
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            fh.seek(max(0, size - 64 * 1024))
+            raw = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    if size > 64 * 1024:
+        raw = raw.split("\n", 1)[-1]
+    lines = []
+    for entry in ticket_chat_entries(raw):
+        text = trim(entry["text"])
+        if entry["role"] == "you" or (entry["role"] == "note" and all(re.fullmatch(r"\[[^\]]+\] \S+ started", x) for x in text.splitlines())):
+            continue
+        if text:
+            lines.append(("$ " if entry["role"] == "tool" else "") + (text if len(text) <= 400 else text[:400] + "…"))
+    out = "\n".join(lines[-entries:])
+    return out if len(out) <= limit else "…" + out[-limit:]
 
 
 def _note_with(existing: Any, line: str) -> str:
@@ -880,8 +923,16 @@ def expire_leases(db: Connection, now: datetime | None = None) -> str:
                 if ticket is not None:
                     returns = to_int(ticket.get("quiet_returns") or 0)
                     if returns >= agent_quiet_retries():
+                        where = " on ".join(x for x in (login, to_str(run.get("machine") or "")) if x) or "an agent"
+                        beat = to_str(run.get("last_heartbeat") or "")
                         note = (f"The job lease expired {returns + 1} times: no heartbeat from the agent for {minutes} minutes. "
-                                "It needs a person to look.")
+                                f"Last run: {where} ({to_str(run.get('agent') or 'agent')}), "
+                                + (f"last heartbeat {beat}. " if beat else "no heartbeat at all. ")
+                                + "trun was stopped, the machine slept or went offline, or the agent hung. "
+                                "It needs a person to look: open the ticket's Log.")
+                        tail = last_agent_output(to_str(run["ticket_key"]))
+                        if tail:
+                            note += "\n\nThe agent's last output:\n" + tail
                         db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, {CLEAR_CLAIM},
                                        queue_order = NULL, updated_at = :now WHERE id = :id AND status = 'in_progress'""",
                                    {"note": _note_with(ticket.get("help_note"), note), "now": stamp, "id": int(ticket["id"])})
@@ -1105,7 +1156,7 @@ def report_done(db: Connection, user: dict, run_id: str, pr_urls: Any, test_cmd:
                         f"""UPDATE tickets SET status = 'in_review', ci_state = 'pending', ci_since = :now,
                                author_user_id = :u, pr_urls = :prs, head_sha = :sha, evidence = :evidence, help_note = '',
                                claim_boost = 0, queue_order = NULL, review_epoch = :now, quiet_returns = 0,
-                               merge_failures = 0, {CLEAR_CLAIM}, {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, updated_at = :now
+                               help_attempts = 0, merge_failures = 0, {CLEAR_CLAIM}, {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, updated_at = :now
                             WHERE id = :id AND status = 'in_progress' AND claim_run_id = :run""",
                         {"now": _stamp(now), "u": int(user["id"]), "prs": "\n".join(urls), "sha": head_sha,
                          "evidence": evidence, "id": int(ticket["id"]), "run": run_id},
@@ -1144,8 +1195,11 @@ def _ci_state(db: Connection, key: str) -> str:
 
 def report_need_help(db: Connection, user: dict, run_id: str, note: str, usage: Any = None,
                      now: datetime | None = None) -> dict:
-    """The agent is stuck. An implementation or a review blocks the ticket with the note (the branch and pull
-    request stay); a draft fails with it."""
+    """The agent is stuck. An implementation or a review goes back for another agent to try, with the note (the
+    branch and pull request stay); after agent_help_attempts() agents in a row got stuck, the ticket is blocked
+    for a person instead. A draft fails with the note."""
+    from .runner import agent_help_attempts
+
     now = _utc(now)
     cleaned = clean_usage(usage)
     note = trim(to_str(note))
@@ -1158,16 +1212,31 @@ def report_need_help(db: Connection, user: dict, run_id: str, note: str, usage: 
         _store_usage(db, run_id, cleaned)
         kind = to_str(run["kind"])
         key = to_str(run["ticket_key"])
-        if kind == "implement":
-            ticket = _run_ticket(db, run, "in_progress", "claim_run_id")
-            db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, {CLEAR_CLAIM}, queue_order = NULL,
-                           updated_at = :now WHERE id = :id""", {"note": note, "now": _stamp(now), "id": int(ticket["id"])})
-        elif kind == "review":
-            ticket = _run_ticket(db, run, "in_review", "review_run_id")
-            line = "Review by " + to_str(user.get("login") or "") + " needs help: " + note
-            db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, {CLEAR_REVIEWER}, queue_order = NULL,
-                           updated_at = :now WHERE id = :id""",
-                       {"note": _note_with(ticket.get("help_note"), line), "now": _stamp(now), "id": int(ticket["id"])})
+        login = to_str(user.get("login") or "") or "an agent"
+        outcome = "need_help"
+        if kind in ("implement", "review"):
+            ticket = _run_ticket(db, run, "in_progress" if kind == "implement" else "in_review",
+                                 "claim_run_id" if kind == "implement" else "review_run_id")
+            limit = agent_help_attempts()
+            attempt = to_int(ticket.get("help_attempts") or 0) + 1
+            what = "Implementation" if kind == "implement" else "Review"
+            line = f"{what} stuck, attempt {attempt} of {limit} ({login}): {note}"
+            clear = CLEAR_CLAIM if kind == "implement" else CLEAR_REVIEWER
+            if attempt < limit:
+                # Another agent tries first: it reads this note and works around the problem if it can.
+                back = "todo" if kind == "implement" else "in_review"
+                db.execute(f"""UPDATE tickets SET status = :back, help_note = :note, help_attempts = :n, {clear},
+                               updated_at = :now WHERE id = :id""",
+                           {"back": back, "note": _note_with(ticket.get("help_note"), line), "n": attempt,
+                            "now": _stamp(now), "id": int(ticket["id"])})
+                outcome = "stuck"
+            else:
+                tried = f"{limit} agents in a row could not" if limit > 1 else "The agent could not"
+                line += (f"\n\n{tried} get past this. It needs a person: one of the project's "
+                         f"owners, or {login}, adds the details that are missing and moves it to to do.")
+                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, help_attempts = 0, {clear},
+                               queue_order = NULL, updated_at = :now WHERE id = :id""",
+                           {"note": _note_with(ticket.get("help_note"), line), "now": _stamp(now), "id": int(ticket["id"])})
         else:
             cur = db.execute("""UPDATE drafts SET status = 'failed', pid = 0, error = :e, updated_at = :now
                                 WHERE id = :id AND status = 'running'""",
@@ -1175,8 +1244,11 @@ def report_need_help(db: Connection, user: dict, run_id: str, note: str, usage: 
             if cur.rowcount != 1:
                 raise JobEnded("This draft is no longer running.")
         _close_run(db, run_id, "need_help", now, note)
-        log_event(db, int(run["project_id"]), key, user, "job_need_help", {"kind": kind, "run_id": run_id, "note": note})
-    return {"run_id": run_id, "notice": "Reported need help."}
+        log_event(db, int(run["project_id"]), key, user, "job_need_help",
+                  {"kind": kind, "run_id": run_id, "note": note, "blocked": outcome == "need_help"})
+    if outcome == "stuck":
+        return {"run_id": run_id, "notice": "Reported need help. Another agent tries it next, with your note."}
+    return {"run_id": run_id, "notice": "Reported need help. The ticket is blocked until a person answers."}
 
 
 def _latest_reviews(reviews: list[dict]) -> dict[str, dict]:
@@ -1242,9 +1314,9 @@ def report_review(db: Connection, user: dict, run_id: str, outcome: str, merged:
         raise JobEnded("This job has ended (" + (to_str(run["outcome"]) or "closed") + "). Ask for the next job.")
     ticket = _run_ticket(db, run, "in_review", "review_run_id")
     project = _project_of(db, run)
-    solo = single_member(db, int(project["id"]))
+    solo = single_member(db, int(project["id"])) or to_int(ticket.get("author_user_id") or 0) == int(user["id"])
     if outcome == "commented_approve" and not solo:
-        raise ValueError("commented_approve is only for a project with a single member. Approve the pull request on GitHub.")
+        raise ValueError("commented_approve is only for reviewing your own pull request. Approve the pull request on GitHub.")
     login = to_str(user.get("login") or "").lower()
     repo, owner, name, inst = _project_repo(project)
     started = _unix(to_str(run["started_at"])) or 0

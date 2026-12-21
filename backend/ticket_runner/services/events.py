@@ -20,7 +20,7 @@ EVENT_LABELS = {
     "ticket_created": "Created the ticket",
     "ticket_edited": "Edited the ticket",
     "ticket_deleted": "Deleted the ticket",
-    "ticket_requeued": "Answered and moved it to to do",
+    "ticket_requeued": "Added details and moved it to to do",
     "requirement_added": "Added a requirement",
     "requirement_edited": "Edited a requirement",
     "requirement_deleted": "Deleted a requirement",

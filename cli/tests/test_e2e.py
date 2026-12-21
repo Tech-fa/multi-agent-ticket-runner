@@ -182,7 +182,7 @@ def test_implement_review_and_merge_end_to_end(world):
     assert not list(config.work_dir().iterdir())  # the workspace was removed
     assert config.runs() == {}
 
-    chat = world["client"].get("/api/tickets/S-1/chat", headers={"Authorization": "Bearer " + world["tokens"]["alice"]}).json()
+    chat = world["client"].get("/api/tickets/S-1/log", headers={"Authorization": "Bearer " + world["tokens"]["alice"]}).json()
     texts = [e["text"] for e in chat["entries"]]
     assert "step implement-1" in texts and "finished implement" in texts
     assert any("token check [redacted]" in x for x in texts)

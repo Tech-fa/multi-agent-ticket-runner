@@ -8,7 +8,7 @@ import psycopg
 
 from fastapi import APIRouter, Request
 
-from ...db import Connection
+from ...db import Connection, fetch_all
 from ... import coerce
 from ...config import env_value
 from ..deps import (
@@ -90,7 +90,7 @@ def pr_comments(raw: str) -> list[dict]:
     return out
 
 
-def has_chat(key: str) -> bool:
+def has_agent_log(key: str) -> bool:
     from ...services.runner import ticket_agent_file
 
     path = ticket_agent_file(key, "log")
@@ -172,7 +172,9 @@ def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict]
         "criteria": criteria,
         "requirements": reqs,
         "files": [attachment_out(f) for f in files],
-        "has_chat": has_chat(key),
+        "has_log": has_agent_log(key),
+        "blocked_for": None,
+        "can_answer": False,
         "editable": status != "in_progress",
         "created_at": str(ticket.get("created_at") or ""),
         "updated_at": str(ticket.get("updated_at") or ""),
@@ -265,6 +267,16 @@ def board(project_id: int, request: Request, epic: str = "", db: Connection = Db
     files = attachments_by_ticket(db)
     req_text = requirement_text(db, project_id)
     job_fields = board_fields(db, all_tickets)
+    last_runner: dict[str, dict] = {}
+    for r in fetch_all(db, """SELECT DISTINCT ON (r.ticket_key) r.ticket_key, u.id, u.login FROM job_runs r
+                              JOIN users u ON u.id = r.user_id WHERE r.project_id = :p AND r.ticket_key <> ''
+                              ORDER BY r.ticket_key, r.started_at DESC, r.seq DESC""", {"p": project_id}):
+        last_runner[str(r["ticket_key"])] = {"id": int(r["id"]), "login": str(r["login"])}
+    with_runs = set(last_runner)
+    me = int(user_of(request)["id"])
+    from ...services.presence import project_agents
+
+    agents = project_agents(db, project_id)
     out_columns = []
     for status, label in ticket_columns().items():
         cards = order_column(columns.get(status, []), status)
@@ -273,6 +285,13 @@ def board(project_id: int, request: Request, epic: str = "", db: Connection = Db
             card = ticket_out(t, status_by_key=status_by_key, files=files.get(str(t["ticket_key"]), []), epics=epics,
                               req_text=req_text)
             card.update(job_fields.get(str(t["ticket_key"]), {}))
+            card["has_log"] = card["has_log"] or str(t["ticket_key"]) in with_runs
+            if status == "in_review":
+                card["review_wait"] = review_wait(card, agents)
+            if status == "need_help":
+                who = last_runner.get(str(t["ticket_key"]))
+                card["blocked_for"] = who
+                card["can_answer"] = role in ("owner", "admin") or (who is not None and who["id"] == me)
             boosted = coerce.to_int(t.get("claim_boost") or 0) > 0
             prev = cards[i - 1] if i > 0 else None
             nxt = cards[i + 1] if i + 1 < len(cards) else None
@@ -310,7 +329,30 @@ def board(project_id: int, request: Request, epic: str = "", db: Connection = Db
         "total": len(all_tickets),
         "requirements": req_text,
         "glossary": glossary(db, project_id),
+        "agents": agents,
     })
+
+
+def review_wait(card: dict, agents: dict) -> str:
+    """Why an in-review ticket has nobody reviewing it ('' when someone is, or it is approved)."""
+    if card.get("reviewer") or card.get("approved_by"):
+        return ""
+    ci = str(card.get("ci_state") or "")
+    if ci == "pending":
+        return "Waiting for CI before a review."
+    if ci == "failed":
+        return "CI failed: it goes back to its author."
+    if ci == "none":
+        return "No CI checks ran on the pull request."
+    if agents["connected"] == 0:
+        return "Waiting for a reviewer: no agent is connected. The next trun that connects reviews it."
+    if all(a["state"] == "limited" for a in agents["agents"]):
+        return "Waiting for a reviewer: every connected agent has reached its token budget."
+    author = (card.get("author") or {}).get("id")
+    if author is not None and all(a["user_id"] == author for a in agents["agents"] if a["state"] != "limited"):
+        login = (card.get("author") or {}).get("login") or "the author"
+        return f"Waiting for a reviewer: only {login}'s agent is connected, so it reviews its own pull request next."
+    return "Waiting for a reviewer: the next free agent takes it."
 
 
 # --- the ticket form ---------------------------------------------------------------------------------
@@ -486,15 +528,21 @@ async def ticket_move(key: str, request: Request, db: Connection = Db):
     return ok({"key": key})
 
 
-@router.post("/tickets/{key}/requeue", summary="Answer a blocked ticket and queue it again", description=describe(PROPOSE, "{answer}"))
+@router.post("/tickets/{key}/requeue", summary="Add details to a blocked ticket and queue it again",
+             description=describe(MEMBER, "{answer}: optional details for whoever picks it up next, kept on the ticket "
+                                          "under their name. A project owner does it, or the member whose agent ran the "
+                                          "ticket last (`blocked_for` on the card)."))
 async def ticket_requeue(key: str, request: Request, db: Connection = Db):
-    from ...services.tickets import requeue_ticket
+    from ...services.tickets import blocked_for, requeue_ticket
 
-    ticket, role = _ticket_for(db, request, key, propose=True)
+    ticket, role = _ticket_for(db, request, key)
     body, _ = await read_body(request)
-    if role == "member":
-        return send_proposal(db, request, _project_of(db, ticket), "ticket_requeue", key, {"answer": text(body, "answer")}, body)
-    requeue_ticket(db, key, text(body, "answer"))
+    if role == "member" and str(ticket["status"]) == "need_help":
+        who = blocked_for(db, key)
+        if who is None or who["id"] != int(user_of(request)["id"]):
+            raise ApiError(403, "Only a project owner" + (" or " + who["login"] + ", whose agent ran it," if who else "")
+                           + " can answer it.")
+    requeue_ticket(db, key, text(body, "answer"), str(user_of(request).get("login") or ""))
     _log(db, request, coerce.to_int(ticket.get("project_id") or 0), key, "ticket_requeued", {"answer": text(body, "answer").strip()})
     return ok({"key": key})
 
@@ -535,20 +583,57 @@ def file_remove(file_id: int, request: Request, db: Connection = Db):
     return ok({"id": file_id})
 
 
-# --- chat --------------------------------------------------------------------------------------------
+# --- log ---------------------------------------------------------------------------------------------
 
-@router.get("/tickets/{key}/chat", summary="A ticket's agent chat log", description=describe(MEMBER))
-def ticket_chat(key: str, request: Request, db: Connection = Db):
-    from ...services.runner import ticket_agent_file, ticket_chat_entries
+LOG_READ_BYTES = 2 * 1024 * 1024  # the end of a long agent log is what matters
+
+
+def _log_tail(key: str) -> tuple[str, bool]:
+    """The end of the ticket's agent log, and whether earlier output was left out."""
+    from ...services.runner import ticket_agent_file
+
+    path = ticket_agent_file(key, "log")
+    if not os.path.isfile(path):
+        return "", False
+    size = os.path.getsize(path)
+    with open(path, "rb") as fh:
+        if size > LOG_READ_BYTES:
+            fh.seek(size - LOG_READ_BYTES)
+            fh.readline()  # start on a whole line
+        return fh.read().decode("utf-8", errors="replace"), size > LOG_READ_BYTES
+
+
+def ticket_runs(db: Connection, key: str) -> list[dict]:
+    """Every job run on the ticket, newest first: who ran it where, how it ended, and why."""
+
+    rows = fetch_all(db, """SELECT r.*, u.login AS login FROM job_runs r LEFT JOIN users u ON u.id = r.user_id
+                            WHERE r.ticket_key = :k ORDER BY r.started_at DESC, r.seq DESC""", {"k": key})
+    return [{
+        "run_id": str(r["id"]), "kind": str(r["kind"]), "login": str(r.get("login") or ""),
+        "machine": str(r.get("machine") or ""), "agent": str(r.get("agent") or ""), "model": str(r.get("model") or ""),
+        "started_at": str(r.get("started_at") or ""), "ended_at": str(r.get("ended_at") or ""),
+        "last_heartbeat": str(r.get("last_heartbeat") or ""), "outcome": str(r.get("outcome") or ""),
+        "note": str(r.get("note") or ""),
+        "total_tokens": sum(coerce.to_int(r.get(c) or 0) for c in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")),
+    } for r in rows]
+
+
+@router.get("/tickets/{key}/log", summary="A ticket's job runs and agent output",
+            description=describe(MEMBER, "runs: every job on the ticket, newest first, with how it ended and why. "
+                                         "entries: the agent's output (its words, one line per tool call, trun's notes), "
+                                         "the latest 400."))
+def ticket_log(key: str, request: Request, db: Connection = Db):
+    from ...services.runner import ticket_chat_entries
 
     ticket, _ = _ticket_for(db, request, key)
-    path = ticket_agent_file(key, "log")
-    raw = ""
-    if os.path.isfile(path):
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            raw = fh.read()
+    raw, cut = _log_tail(key)
+    entries = ticket_chat_entries(raw)
+    if cut and (not entries or not entries[0]["text"].startswith("Earlier")):
+        entries.insert(0, {"role": "note", "text": "Earlier output is left out. Showing the end of the log."})
     return ok({
         "ticket": {"key": key, "summary": str(ticket["summary"]), "status": str(ticket["status"]),
-                   "project_id": coerce.to_int(ticket.get("project_id") or 0)},
-        "entries": ticket_chat_entries(raw),
+                   "project_id": coerce.to_int(ticket.get("project_id") or 0),
+                   "help_note": str(ticket.get("help_note") or "")},
+        "runs": ticket_runs(db, key),
+        "entries": entries,
     })

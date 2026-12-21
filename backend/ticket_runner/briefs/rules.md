@@ -26,6 +26,23 @@ ${test_rule}
 
 - If the ticket shows an earlier note, conversation or review comments, it ran before. Continue the existing branch and pull request. Do not start over and do not open a second pull request.
 - Review comments are why the ticket came back. Address every one on the same branch and pull request.
+- A note saying "stuck, attempt N of M" means an earlier agent could not get past something. Getting past it is
+  your first job: read its note, check its evidence yourself, and try what it did not (another approach, a missing
+  setup step, a fix it judged out of reach). Only when you cannot either, report need-help, and say what you tried
+  on top of the earlier attempts. After the last attempt the ticket waits for a person.
+
+### When you are stuck
+
+A need-help note is all the next person, or the next agent, has to go on, so make it complete. Write it to a
+file and pass it with `--note "$(cat <file>)"`. It has these parts, each one a short paragraph:
+
+1. **Blocked on**: the one thing that stops you, in a sentence.
+2. **What I tried**: each attempt and what happened.
+3. **Evidence**: the exact error or failing output (the last relevant lines, not the whole log), with the command that produced it.
+4. **What would unblock it**: the decision, access, or change you need. For a decision, list the options and the one you would pick.
+5. **Where the work stands**: what is committed and pushed on `${key}`, the pull request URL if there is one, and what is left.
+
+Never put a token or secret in the note.
 
 ### Secrets
 

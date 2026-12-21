@@ -185,7 +185,7 @@ def test_a_github_project_needs_no_directory(client, env):
     assert client.get(f"/api/projects/{pid}/requirements").json()["has_directory"] is True
 
 
-def test_need_help_ticket_is_requeued_with_the_answer(client, env):
+def test_need_help_ticket_is_requeued_with_the_details_under_a_name(client, env):
     h = sign_in(client)
     pid = make_project(client, h)
     key = client.post(f"/api/projects/{pid}/tickets", json={"summary": "Stuck"}, headers=h).json()["key"]
@@ -196,7 +196,7 @@ def test_need_help_ticket_is_requeued_with_the_answer(client, env):
     assert board["columns"][3]["tickets"][0]["help_note"] == "Which DB?"
     assert client.post(f"/api/tickets/{key}/requeue", json={"answer": "SQLite."}, headers=h).status_code == 200
     got = client.get(f"/api/tickets/{key}").json()["ticket"]
-    assert got["status"] == "todo" and got["help_note"].endswith("Answer: SQLite.")
+    assert got["status"] == "todo" and got["help_note"] == "Which DB?\n\nDetails from u: SQLite."
 
 
 def test_import_work_items_check_only_and_real(client):
@@ -449,13 +449,14 @@ def test_runner_controls_stop_and_chat_use_the_runner(client, env):
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text('{"type":"assistant","message":{"content":[{"type":"text","text":"Working on it."}]}}\n')
     card = client.get(f"/api/tickets/{key}").json()["ticket"]
-    assert card["has_chat"] is True
+    assert card["has_log"] is True
     stopped = client.post(f"/api/tickets/{key}/stop", headers=h)
     assert stopped.status_code == 200, stopped.text
-    chat = client.get(f"/api/tickets/{key}/chat").json()
-    assert chat["ticket"]["status"] == "todo"
-    assert chat["entries"][0] == {"role": "agent", "text": "Working on it."}
-    assert chat["entries"][-1]["role"] == "note" and "Stopped from the board." in chat["entries"][-1]["text"]
+    log_view = client.get(f"/api/tickets/{key}/log").json()
+    assert log_view["ticket"]["status"] == "todo" and log_view["runs"] == []
+    assert log_view["entries"][0] == {"role": "agent", "text": "Working on it."}
+    assert log_view["entries"][-1]["role"] == "note" and "Stopped from the board." in log_view["entries"][-1]["text"]
+    assert client.get(f"/api/tickets/{key}/chat").status_code == 404
     again = client.post(f"/api/tickets/{key}/stop", headers=h)
     assert again.status_code == 400 and again.json()["error"] == "Only a ticket that is running can be stopped."
 

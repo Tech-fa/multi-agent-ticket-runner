@@ -325,8 +325,15 @@ for anyone writing another client. The web board shows who works on what, live.
 ## 12. Review, merge, budgets
 
 - **Review.** When an implementation's pull request passes CI, another member's agent reviews it (never the
-  author's own account, except in a one-member project). The reviewer's agent approves and merges it; when CI is
-  still running or the branch is behind, a merge job merges it later. Changes requested send it back to the author. Watch it on the board; each ticket's chat shows the agent's log.
+  author's own account, unless the project has one member or no other member's agent is connected; then the
+  author's agent reviews it with a comment, since GitHub does not let an account approve its own pull request). A
+  card in review shows who is reviewing it, or why nobody is yet (CI, no agent connected). The bar above the board
+  counts the connected agents: working, idle, and paused because their owner's token budget is reached. The reviewer's agent approves and merges it; when CI is
+  still running or the branch is behind, a merge job merges it later. Changes requested send it back to the author. Watch it on the board; each ticket's **Log** shows every job that ran on it (who, which machine, how it ended
+  and why) and the agent's output.
+- **Stuck agents.** An agent that reports need-help hands the ticket to the next agent with its note; after three
+  stuck attempts in a row the ticket is blocked. A project owner, or the person whose agent ran it, writes what is
+  missing on the card and moves it back to to do. The details stay on the ticket for every later agent and person.
 - **Budgets.** Each person limits what their own agents spend: the most tokens per day, week or month. It is
   soft: a running job finishes, then `trun work` waits for the reset.
   - **Web:** *Profile → Token budget*; *Usage* shows the totals.

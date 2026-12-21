@@ -5,7 +5,7 @@ import { ApiError, setUnauthorizedHandler } from './api'
 import { FlashProvider } from './flash'
 import { AdminPage } from './pages/Admin'
 import { BoardPage } from './pages/Board'
-import { ChatPage } from './pages/Chat'
+import { LogPage } from './pages/Log'
 import { DevicePage } from './pages/Device'
 import { HomePage } from './pages/Home'
 import { JoinPage } from './pages/Join'
@@ -64,7 +64,7 @@ export default function App() {
             <Route path="/projects/:id/settings" element={<SettingsPage />} />
             <Route path="/projects/:id/requirements" element={<RequirementsPage />} />
             <Route path="/projects/:id/proposals" element={<ProposalsPage />} />
-            <Route path="/tickets/:key/chat" element={<ChatPage />} />
+            <Route path="/tickets/:key/log" element={<LogPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </FlashProvider>

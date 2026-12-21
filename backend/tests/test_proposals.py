@@ -82,8 +82,6 @@ def test_member_ticket_writes_become_proposals_and_the_board_is_unchanged(team):
     assert r.status_code == 202 and r.json()["proposal"]["kind"] == "ticket_edit"
     diff = r.json()["proposal"]["diff"]
     assert {"field": "summary", "label": "Title", "old": "First", "new": "First, renamed"} in diff
-    r = alice.post("/api/tickets/A-1/requeue", json={"answer": "Blue."}, headers=alh)
-    assert r.status_code == 202 and r.json()["proposal"]["kind"] == "ticket_requeue"
     r = alice.delete("/api/tickets/A-1?confirm=yes&reason=Duplicate", headers=alh)
     assert r.status_code == 202 and r.json()["proposal"]["reason"] == "Duplicate"
     # Delete still needs the tick, like the direct path.
@@ -94,11 +92,20 @@ def test_member_ticket_writes_become_proposals_and_the_board_is_unchanged(team):
     assert set(after) == set(before) == {"A-1"} and after["A-1"] == "need_help"
     assert olive.get("/api/tickets/A-1").json()["ticket"]["summary"] == "First"
     board = olive.get(f"/api/projects/{pid}/board").json()
-    assert board["pending_proposals"] == 4 and board["can_propose"] is False
+    assert board["pending_proposals"] == 3 and board["can_propose"] is False
     member_board = alice.get(f"/api/projects/{pid}/board").json()
     assert member_board["pending_proposals"] is None and member_board["can_propose"] is True
     listed = olive.get("/api/projects").json()["projects"][0]
-    assert listed["pending_proposals"] == 4
+    assert listed["pending_proposals"] == 3
+
+    # A blocked ticket is no proposal: an owner (or whoever's agent ran it; nobody's here) answers it at once.
+    r = alice.post("/api/tickets/A-1/requeue", json={"answer": "Blue."}, headers=alh)
+    assert r.status_code == 403 and r.json()["error"] == "Only a project owner can answer it."
+    r = olive.post("/api/tickets/A-1/requeue", json={"answer": "Blue."}, headers=oh)
+    assert r.status_code == 200, r.text
+    got = olive.get("/api/tickets/A-1").json()["ticket"]
+    assert got["status"] == "todo" and got["help_note"] == "Which colour?\n\nDetails from olive: Blue."
+    assert olive.get(f"/api/projects/{pid}/board").json()["pending_proposals"] == 3
 
 
 def test_invalid_proposal_is_refused_with_the_direct_paths_message(team):
@@ -109,7 +116,6 @@ def test_invalid_proposal_is_refused_with_the_direct_paths_message(team):
         ("post", f"/api/projects/{pid}/tickets", {"summary": ""}),
         ("post", f"/api/projects/{pid}/tickets", {"summary": "x", "depends_on": ["A-99"]}),
         ("put", "/api/tickets/A-1", {"summary": "x", "phase": "abc"}),
-        ("post", "/api/tickets/A-1/requeue", {"answer": "x"}),
         ("post", f"/api/projects/{pid}/requirements", {"kind": "nope", "text": "x"}),
         ("put", f"/api/projects/{pid}/requirements/FR-01", {"kind": "functional", "text": ""}),
         ("put", f"/api/projects/{pid}/requirements/FR-77", {"kind": "functional", "text": "y"}),
@@ -264,8 +270,7 @@ def test_proposals_never_touch_an_in_progress_ticket(team):
     sql("UPDATE tickets SET status = 'in_progress' WHERE ticket_key = 'A-1'")
     from ticket_runner.services.proposals import IN_PROGRESS
 
-    for method, path, body in (("put", "/api/tickets/A-1", {"summary": "Again"}),
-                               ("post", "/api/tickets/A-1/requeue", {"answer": "x"})):
+    for method, path, body in (("put", "/api/tickets/A-1", {"summary": "Again"}),):
         r = getattr(alice, method)(path, json=body, headers=alh)
         assert r.status_code == 400 and r.json()["error"] == IN_PROGRESS, path
     r = alice.delete("/api/tickets/A-1?confirm=yes", headers=alh)

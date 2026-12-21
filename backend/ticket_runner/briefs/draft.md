@@ -15,4 +15,5 @@ Write the JSON object to a file and report it:
 
     trun report draft --answer-file <file.json>
 
-If you cannot draft it, say why: `trun report need-help --note "<why>"`.
+If you cannot draft it, report `trun report need-help --note "<the note>"`: what stops you, what you tried, and
+the question or decision that would let you draft it (with the options you see).

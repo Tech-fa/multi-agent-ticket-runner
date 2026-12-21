@@ -256,7 +256,7 @@ def report_ticket(db: Connection, key: str, status: str, pr_urls: list, note: st
     if status == "done":
         cur = db.execute(
             """UPDATE tickets SET status = :status, help_note = '', pr_urls = :prs, evidence = :evidence,
-                claim_boost = 0, queue_order = NULL, review_epoch = :epoch, quiet_returns = 0, updated_at = :now
+                claim_boost = 0, queue_order = NULL, review_epoch = :epoch, quiet_returns = 0, help_attempts = 0, updated_at = :now
              WHERE ticket_key = :key AND status = 'in_progress'""",
             {"status": "done" if merged else "in_review", "prs": "\n".join(urls), "evidence": evidence, "epoch": now, "now": now, "key": key},
         )
@@ -309,16 +309,27 @@ def stop_running_ticket(db: Connection, key: str, reason: str = "Stopped from th
         raise ValueError("Only a ticket that is running can be stopped.")
 
 
-def requeue_ticket(db: Connection, key: str, answer: str) -> None:
+def blocked_for(db: Connection, key: str) -> dict | None:
+    """Besides the project's owners, who answers a blocked ticket: the person whose agent ran it last
+    ({id, login}), or None when no agent ran it."""
+    row = fetch_one(db, """SELECT u.id, u.login FROM job_runs r JOIN users u ON u.id = r.user_id
+                           WHERE r.ticket_key = :k ORDER BY r.started_at DESC, r.seq DESC LIMIT 1""", {"k": key})
+    return {"id": int(row["id"]), "login": str(row["login"])} if row else None
+
+
+def requeue_ticket(db: Connection, key: str, answer: str, login: str = "") -> None:
+    """Move a blocked ticket back to to do. The details a person adds go on the ticket's notes, under their
+    name, after the reason it was blocked: the next agent reads both in its brief, and people see them on the card."""
     row = fetch_one(db, "SELECT help_note FROM tickets WHERE ticket_key = :key AND status = 'need_help'", {"key": key})
     if not row:
         raise ValueError("Only a need_help ticket can go back to todo.")
     answer = trim(answer)
     note = to_str(row["help_note"])
     if answer != "":
-        note = coerce.rtrim(note) + "\n\nAnswer: " + answer
+        who = "Details from " + login if login != "" else "Details"
+        note = (coerce.rtrim(note) + "\n\n" if trim(note) != "" else "") + who + ": " + answer
     cur = db.execute(
-        """UPDATE tickets SET status = 'todo', help_note = :note, queue_order = NULL, updated_at = :now
+        """UPDATE tickets SET status = 'todo', help_note = :note, queue_order = NULL, help_attempts = 0, updated_at = :now
          WHERE ticket_key = :key AND status = 'need_help'""",
         {"note": note, "now": now_iso(), "key": key},
     )

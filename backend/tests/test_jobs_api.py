@@ -54,8 +54,9 @@ def test_next_heartbeat_log_and_chat(client, shop):
     r = client.post(f"/api/jobs/{run_id}/log", json={"lines": ['{"type":"assistant","message":{"content":"Working on it"}}']},
                     headers=a)
     assert r.status_code == 200, r.text
-    chat = client.get("/api/tickets/S-1/chat", headers=a).json()
-    assert {"role": "agent", "text": "Working on it"} in chat["entries"]
+    log_view = client.get("/api/tickets/S-1/log", headers=a).json()
+    assert {"role": "agent", "text": "Working on it"} in log_view["entries"]
+    assert [(r["login"], r["machine"], r["kind"], r["ended_at"]) for r in log_view["runs"]] == [("alice", "mbp", "implement", "")]
     mine = client.get("/api/jobs/mine", headers=a).json()["runs"]
     assert [m["run_id"] for m in mine] == [run_id] and mine[0]["usage"]["input_tokens"] == 5
     board = client.get(f"/api/projects/{shop['pid']}/board", headers=shop["admin"]).json()
@@ -91,7 +92,7 @@ def test_report_done_problems_are_400(client, shop):
     assert client.post(f"/api/jobs/{job['run_id']}/report", json={"kind": "nope"}, headers=a).status_code == 400
     r = client.post(f"/api/jobs/{job['run_id']}/report", json={"kind": "need_help", "note": "Stuck."}, headers=a)
     assert r.status_code == 200
-    assert client.get("/api/tickets/S-1", headers=a).json()["ticket"]["status"] == "need_help"
+    assert client.get("/api/tickets/S-1", headers=a).json()["ticket"]["status"] == "todo"  # the next agent tries
 
 
 def test_assignee(client, shop):
@@ -107,3 +108,52 @@ def test_assignee(client, shop):
 
 def test_cookie_requests_need_csrf(client, shop):
     assert client.post("/api/jobs/next", json={"machine": "m", "agent": "claude"}, headers={}).status_code in (401, 403)
+
+
+def test_a_blocked_ticket_is_answered_by_an_owner_or_whose_agent_ran_it(client, shop, monkeypatch):
+    monkeypatch.setenv("AGENT_HELP_ATTEMPTS", "1")
+    a, b = shop["alice"]["h"], shop["bob"]["h"]
+    job = client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude"}, headers=a).json()
+    r = client.post(f"/api/jobs/{job['run_id']}/report", json={"kind": "need_help", "note": "Which DB?"}, headers=a)
+    assert r.status_code == 200, r.text
+    card = client.get(f"/api/projects/{shop['pid']}/board", headers=b).json()["columns"][3]["tickets"][0]
+    assert card["key"] == "S-1" and card["blocked_for"]["login"] == "alice" and card["can_answer"] is False
+    assert card["has_log"] is True
+    r = client.post("/api/tickets/S-1/requeue", json={"answer": "Postgres."}, headers=b)
+    assert r.status_code == 403 and r.json()["error"] == "Only a project owner or alice, whose agent ran it, can answer it."
+    mine = client.get(f"/api/projects/{shop['pid']}/board", headers=a).json()["columns"][3]["tickets"][0]
+    assert mine["can_answer"] is True
+    r = client.post("/api/tickets/S-1/requeue", json={"answer": "Postgres."}, headers=a)
+    assert r.status_code == 200, r.text
+    log_view = client.get("/api/tickets/S-1/log", headers=b).json()
+    assert log_view["ticket"]["status"] == "todo"
+    assert log_view["ticket"]["help_note"].endswith("\n\nDetails from alice: Postgres.")
+    assert log_view["runs"][0]["outcome"] == "need_help" and log_view["runs"][0]["note"] == "Which DB?"
+    # An owner answers too.
+    job = client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude"}, headers=b).json()
+    client.post(f"/api/jobs/{job['run_id']}/report", json={"kind": "need_help", "note": "Which version?"}, headers=b)
+    assert client.post("/api/tickets/S-1/requeue", json={"answer": "16."}, headers=shop["olga"]["h"]).status_code == 200
+
+
+def test_the_board_counts_connected_agents_and_says_why_a_review_waits(client, shop):
+    a, b = shop["alice"]["h"], shop["bob"]["h"]
+    board = client.get(f"/api/projects/{shop['pid']}/board", headers=a).json()
+    assert board["agents"] == {"connected": 0, "active": 0, "idle": 0, "limited": 0, "agents": []}
+    assert client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude"}, headers=a).status_code == 200
+    assert client.post("/api/jobs/next", json={"machine": "box", "agent": "codex"}, headers=b).status_code == 204
+    # A one-off `trun next` is no connected loop.
+    client.post("/api/jobs/next", json={"machine": "tab", "agent": "cursor", "interactive": True}, headers=shop["olga"]["h"])
+    agents = client.get(f"/api/projects/{shop['pid']}/board", headers=a).json()["agents"]
+    assert (agents["connected"], agents["active"], agents["idle"], agents["limited"]) == (2, 1, 1, 0)
+    by = {x["login"]: x for x in agents["agents"]}
+    assert by["alice"]["state"] == "active" and by["alice"]["jobs"] == [{"kind": "implement", "key": "S-1"}]
+    assert by["bob"]["state"] == "idle" and by["bob"]["machine"] == "box"
+
+    db = open_database()
+    try:
+        db.execute("UPDATE tickets SET status = 'in_review', ci_state = 'pending', claim_user_id = NULL, claim_run_id = '', "
+                   "author_user_id = :u WHERE ticket_key = 'S-1'", {"u": shop["alice"]["id"]})
+    finally:
+        db.close()
+    card = client.get(f"/api/projects/{shop['pid']}/board", headers=a).json()["columns"][2]["tickets"][0]
+    assert card["review_wait"] == "Waiting for CI before a review."

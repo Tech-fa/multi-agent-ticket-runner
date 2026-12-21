@@ -138,7 +138,7 @@ def ticket_prompt_blocks(ticket: dict, remote: bool = False) -> dict[str, str]:
     previous_block = (
         ""
         if previous == ""
-        else f"\nThis ticket was run before and stopped. The earlier note and the answer, if any:\n{previous}\n\nThe branch or a pull request may already exist. Follow the skill's re-run rules.\n"
+        else f"\nThis ticket was run before and stopped. Why it stopped, and the details people added since (follow them):\n{previous}\n\nThe branch or a pull request may already exist. Follow the skill's re-run rules.\n"
     )
     chat_block = ticket_chat_prompt(key, with_path=not remote)
     review_block = ""
@@ -335,7 +335,7 @@ def agent_command(config: dict, ticket: dict) -> list[str]:
             else "Reporting done moves the ticket to In review until the pull request is approved.\n\n"
         )
         + done_line
-        + f'{report} --status need_help --note "<what you need>"\n\n'
+        + f'{report} --status need_help --note "<blocked on; what you tried; the exact error; what would unblock it; what is pushed>"\n\n'
         + "Do not start another ticket. Do not edit the ticket-runner app unless this ticket asks for that.\n"
     )
 

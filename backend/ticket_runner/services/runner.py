@@ -529,6 +529,13 @@ def agent_quiet_retries() -> int:
     return 3 if value < 0 else value
 
 
+def agent_help_attempts() -> int:
+    """How many agents try a stuck ticket (each one's need-help note goes to the next) before it is blocked for a
+    person: the project's owners or whoever's agent ran it. AGENT_HELP_ATTEMPTS, default 3; 1 blocks at once."""
+    value = to_int(env_value("AGENT_HELP_ATTEMPTS", "3"))
+    return 3 if value < 1 else value
+
+
 def return_quiet_agent(db: Connection, ticket: dict, pid: int, log_path: str, quiet_after: int) -> str:
     """Stop a live agent that has written nothing for quiet_after seconds. The ticket goes back to to-do
     so the runner picks it up again on the same branch. After AGENT_QUIET_RETRIES returns it is blocked."""

@@ -178,13 +178,39 @@ def test_admin_may_take_jobs_in_any_project(team):
 
 # --- reviews ---------------------------------------------------------------------------------------------------
 
-def test_a_reviewer_is_never_the_author(team):
+def test_the_author_does_not_review_while_another_members_agent_is_connected(team):
     db = team["db"]
     in_review(db, team["pid"], "S-1", team["alice"])
+    assert nxt(db, team["bob"], kinds=["draft"]) is None  # bob's trun is connected (nothing for it now)
     assert nxt(db, team["alice"], kinds=["review"]) is None
     job = nxt(db, team["bob"], kinds=["review"])
     assert job["kind"] == "review" and job["ticket"]["key"] == "S-1" and job["review_mode"] == "approve"
     assert row(db, "S-1")["reviewer_user_id"] == team["bob"]["id"]
+
+
+def test_the_only_connected_agent_reviews_its_own_pull_request(team):
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"])
+    # bob's trun was last seen long ago: it does not count.
+    assert nxt(db, team["bob"], kinds=["draft"], now=at(-30)) is None
+    job = nxt(db, team["alice"], kinds=["review"])
+    assert job["ticket"]["key"] == "S-1" and job["review_mode"] == "comment"
+    assert "--comment" in job["brief"] and "no other member's agent is connected" in job["brief"]
+
+
+def test_an_agent_over_its_budget_does_not_count_as_a_reviewer(team):
+    from ticket_runner.services.budgets import set_budget
+
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"])
+    set_budget(db, team["bob"]["id"], 1, "week", "UTC", now=at(0))
+    db.execute("""INSERT INTO job_runs (id, kind, project_id, user_id, started_at, ended_at, input_tokens)
+                  VALUES ('run_spent', 'implement', :p, :u, :t, :t, 50)""",
+               {"p": team["pid"], "u": team["bob"]["id"], "t": at(-1).isoformat(timespec="seconds")})
+    with pytest.raises(jobs.BudgetExceeded):
+        nxt(db, team["bob"], kinds=["review"])
+    job = nxt(db, team["alice"], kinds=["review"])
+    assert job["ticket"]["key"] == "S-1" and job["review_mode"] == "comment"
 
 
 def test_single_member_project_reviews_its_own_tickets(db):
@@ -309,8 +335,16 @@ def test_expired_implement_goes_back_then_blocks_after_the_retries(team, monkeyp
         jobs.heartbeat(db, team["alice"], job["run_id"], now=at(41))
     again = nxt(db, team["bob"], now=at(50))
     assert again["ticket"]["key"] == "S-1"
+    jobs.append_log(db, team["bob"], again["run_id"], [
+        '{"type":"assistant","message":{"content":"Running the migrations."}}',
+        '{"type":"tool_call","subtype":"started","tool_call":{"shellToolCall":{"args":{"command":"npm run migrate"}}}}',
+    ], now=at(51))
     jobs.expire_leases(db, at(90))
-    assert row(db, "S-1")["status"] == "need_help" and "needs a person" in row(db, "S-1")["help_note"]
+    note = row(db, "S-1")["help_note"]
+    assert row(db, "S-1")["status"] == "need_help" and "needs a person" in note
+    # Who ran it where, and what the agent last did, so a person knows where to start.
+    assert "Last run: bob on laptop (claude), last heartbeat " in note
+    assert "The agent's last output:\nRunning the migrations." in note
 
 
 def test_expired_review_clears_the_reviewer_and_draft_requeues(team):
@@ -409,14 +443,39 @@ def test_report_done_with_green_checks_is_ready_for_review(team):
     assert nxt(db, team["bob"], kinds=["review"], now=at(6))["ticket"]["key"] == "S-1"
 
 
-def test_report_need_help_blocks_the_ticket(team):
+def test_a_stuck_agent_hands_over_twice_then_the_ticket_is_blocked(team):
     db = team["db"]
     job = claimed(team)
     with pytest.raises(ValueError):
         jobs.report_need_help(db, team["alice"], job["run_id"], "  ")
+    out = jobs.report_need_help(db, team["alice"], job["run_id"], "Which service owns this?", now=at(3))
+    t = row(db, "S-1")
+    # Attempt 1 of 3: back to to do for the next agent, with the note.
+    assert "Another agent tries it next" in out["notice"]
+    assert t["status"] == "todo" and t["claim_run_id"] == "" and t["help_attempts"] == 1
+    assert t["help_note"] == "Implementation stuck, attempt 1 of 3 (alice): Which service owns this?"
+    second = nxt(db, team["bob"], now=at(5))
+    assert second["ticket"]["key"] == "S-1" and "attempt 1 of 3 (alice)" in second["brief"]
+    assert "Getting past it is" in second["brief"]
+    jobs.report_need_help(db, team["bob"], second["run_id"], "Still unclear: billing or cart.", now=at(6))
+    assert row(db, "S-1")["status"] == "todo" and row(db, "S-1")["help_attempts"] == 2
+    third = nxt(db, team["alice"], now=at(7))
+    out = jobs.report_need_help(db, team["alice"], third["run_id"], "Both own a total.", now=at(8))
+    t = row(db, "S-1")
+    assert "blocked until a person answers" in out["notice"]
+    assert t["status"] == "need_help" and t["help_attempts"] == 0
+    assert "attempt 1 of 3 (alice)" in t["help_note"] and "attempt 2 of 3 (bob)" in t["help_note"]
+    assert "3 agents in a row could not get past this" in t["help_note"] and "or alice," in t["help_note"]
+    assert nxt(db, team["bob"], now=at(9)) is None
+
+
+def test_one_help_attempt_blocks_at_once(team, monkeypatch):
+    monkeypatch.setenv("AGENT_HELP_ATTEMPTS", "1")
+    db = team["db"]
+    job = claimed(team)
     jobs.report_need_help(db, team["alice"], job["run_id"], "Which service owns this?", now=at(3))
     t = row(db, "S-1")
-    assert t["status"] == "need_help" and t["help_note"] == "Which service owns this?" and t["claim_run_id"] == ""
+    assert t["status"] == "need_help" and t["help_note"].startswith("Implementation stuck, attempt 1 of 1 (alice)")
 
 
 # --- the CI gate -----------------------------------------------------------------------------------------------
@@ -551,7 +610,7 @@ def test_report_review_claim_not_verified_changes_nothing(team):
         jobs.report_review(db, team["bob"], job["run_id"], "approved", False, lookup=client, now=at(10))
     with pytest.raises(ValueError, match="no changes-requested review by bob"):
         jobs.report_review(db, team["bob"], job["run_id"], "changes_requested", lookup=client, now=at(10))
-    with pytest.raises(ValueError, match="single member"):
+    with pytest.raises(ValueError, match="reviewing your own pull request"):
         jobs.report_review(db, team["bob"], job["run_id"], "commented_approve", lookup=client, now=at(10))
     t = row(db, "S-1")
     assert t["status"] == "in_review" and t["reviewer_user_id"] == team["bob"]["id"]

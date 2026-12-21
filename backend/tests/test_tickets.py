@@ -190,7 +190,7 @@ def test_requeue_moves_need_help_back_to_todo_and_keeps_the_note_and_answer():
     requeue_ticket(db, "T-1", "Use orders")
     saved = row(db, "T-1")
     assert saved["status"] == "todo", "should be todo"
-    assert "Which table?" in saved["help_note"] and "Answer: Use orders" in saved["help_note"], "note and answer kept"
+    assert "Which table?" in saved["help_note"] and saved["help_note"].endswith("\n\nDetails: Use orders"), "note and answer kept"
     assert raises_value_error(requeue_ticket, db, "T-2", "") is not None, "done ticket must not requeue"
 
 

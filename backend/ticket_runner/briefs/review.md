@@ -45,6 +45,11 @@ ${review_commands}
 ${report_commands}
 
 Never print a token.
+If the ticket's notes say an earlier review got stuck ("stuck, attempt N of M"), get past that first: check its
+evidence yourself and try what it did not.
+
 Report `trun report need-help --note "<why>"` only when you cannot finish it: the ticket itself is wrong or unclear,
 a **Decision already made** cannot work, the fix would rewrite most of the change, or this machine cannot run the
-project. Say what you found and what you tried.
+project. The note is all the next person has to go on: say what blocks the review, what you checked and tried, the
+exact error or failing output with its command, what would unblock it (the options and the one you would pick), and
+what you already pushed to the pull request.

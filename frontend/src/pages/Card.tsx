@@ -6,22 +6,11 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, messageOf, seg } from '../api'
 import { Avatar } from '../components/Shell'
-import { WhyField } from '../components/WhyField'
-import { SENT, age, withReason } from '../proposing'
+import { age } from '../proposing'
+import { Linkified } from '../components/Linkified'
 import type { Card, FileInfo, HistoryEvent, JobPerson, Member, TicketRun, TicketRuns, UsageTotal } from '../types'
 import { useRun } from '../useRun'
 
-const PR_HOST = /(https:\/\/(?:github\.com|bitbucket\.org)\/[^\s<]+)/
-
-/** The help note with its GitHub and Bitbucket links made clickable. */
-function Linkified({ text }: { text: string }) {
-  const parts = text.split(PR_HOST)
-  return (
-    <>
-      {parts.map((part, i) => (i % 2 === 1 ? <a key={i} href={part}>{part}</a> : <span key={i}>{part}</span>))}
-    </>
-  )
-}
 
 function statusText(status: string): string {
   return status.replace(/_/g, ' ')
@@ -118,7 +107,6 @@ interface CardProps {
 export function CardView({ card, projectId, columnSize, statusByKey, glossary, onEdit, onStop, canEdit, canPropose = false }: CardProps) {
   const { run, busy } = useRun()
   const [answer, setAnswer] = useState('')
-  const [why, setWhy] = useState('')
   const [position, setPosition] = useState(String(card.position ?? 1))
   const [positionFor, setPositionFor] = useState(card.position)
   if (positionFor !== card.position) {
@@ -148,12 +136,9 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
     run(() => api.post(`/api/tickets/${seg(card.key)}/move`, pos === undefined ? { direction } : { direction, position: pos }))
 
   async function requeue() {
-    const done = canEdit
-      ? await run(() => api.post(`/api/tickets/${seg(card.key)}/requeue`, { answer }), card.key + ' is back in to do.')
-      : await run(() => api.post(`/api/tickets/${seg(card.key)}/requeue`, withReason({ answer }, why)), SENT)
+    const done = await run(() => api.post(`/api/tickets/${seg(card.key)}/requeue`, { answer }), card.key + ' is back in to do.')
     if (done !== undefined) {
       setAnswer('')
-      setWhy('')
     }
   }
 
@@ -227,6 +212,7 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
       {card.bug_of !== '' && <p className="deps">Bug in <Link to={`${board}#card-${encodeURIComponent(card.bug_of)}`}>{card.bug_of}</Link></p>}
       {inProgress && card.claim && <JobLine who={card.claim} verb="is implementing" />}
       {card.status === 'in_review' && card.reviewer && <JobLine who={card.reviewer} verb="is reviewing" />}
+      {card.status === 'in_review' && !card.reviewer && (card.review_wait ?? '') !== '' && <p className="review-wait">{card.review_wait}</p>}
       {(ciLabel !== '' || card.author || card.approved_by || (card.assignee && !canEdit)) && (
         <div className="card-meta">
           {ciLabel !== '' && <span className={'chip chip-ci-' + card.ci_state}>{ciLabel}</span>}
@@ -239,18 +225,31 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
           {card.assignee && !canEdit && <span className="chip" title="Assigned: this member's agent gets it first">for {card.assignee.login}</span>}
         </div>
       )}
-      {card.help_note !== '' && <p className="note"><Linkified text={card.help_note} /></p>}
+      {card.help_note !== '' && (
+        <div className={card.status === 'need_help' ? 'note note-blocked' : 'note'}>
+          {card.status === 'need_help' && <p className="note-title">Why it is blocked</p>}
+          <p className="note-text"><Linkified text={card.help_note} /></p>
+        </div>
+      )}
       {canEdit && inProgress && (
         <div className="requeue">
           <button type="button" className="danger" onClick={() => onStop(card.key)}>Stop and return to to do</button>
         </div>
       )}
-      {(canEdit || canPropose) && card.status === 'need_help' && (
+      {card.status === 'need_help' && (card.can_answer ?? canEdit) && (
         <form className="requeue" onSubmit={(e) => { e.preventDefault(); void requeue() }}>
-          <textarea rows={2} placeholder="Answer for the agent (optional)" aria-label="Answer for the agent" value={answer} onChange={(e) => setAnswer(e.target.value)} />
-          {!canEdit && <WhyField id={'requeue-why-' + card.key} value={why} onChange={setWhy} />}
-          <button type="submit" disabled={busy}>{canEdit ? 'Move to to do' : 'Propose'}</button>
+          <textarea
+            rows={3}
+            placeholder="What is missing: the decision, the access, the fix. Whoever picks it up next reads it."
+            aria-label="Details for whoever picks it up next"
+            value={answer}
+            onChange={(e) => setAnswer(e.target.value)}
+          />
+          <button type="submit" disabled={busy}>Add details and move to to do</button>
         </form>
+      )}
+      {card.status === 'need_help' && !(card.can_answer ?? canEdit) && (
+        <p className="hint">Waiting for a project owner{card.blocked_for ? ' or ' + card.blocked_for.login : ''} to answer.</p>
       )}
       <div className="card-foot">
         <span className="key">
@@ -260,7 +259,7 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
           {card.usage_total && card.usage_total.total_tokens > 0 && (
             <span className="meta usage" title={usageTitle(card.usage_total)}>{tokens(card.usage_total.total_tokens)} tokens</span>
           )}
-          {card.has_chat && <Link className="chat-link" to={`/tickets/${encodeURIComponent(card.key)}/chat`}>Chat</Link>}
+          {card.has_log && <Link className="log-link" to={`/tickets/${encodeURIComponent(card.key)}/log`} title="Every job on this ticket and the agent's output">Log</Link>}
           {card.prs.length > 0 && (
             <span className="prs">
               {card.prs.map((pr, i) => pr.url !== null

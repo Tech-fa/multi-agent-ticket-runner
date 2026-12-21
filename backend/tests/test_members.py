@@ -57,11 +57,11 @@ def test_visibility_member_sees_only_their_project_admin_sees_all(team):
 
     for path in (f"/api/projects/{alpha}/board", f"/api/projects/{alpha}/map", f"/api/projects/{alpha}/requirements",
                  f"/api/projects/{alpha}", f"/api/projects/{alpha}/ticket-form", f"/api/tickets/{team['a_key']}",
-                 f"/api/tickets/{team['a_key']}/chat", f"/api/projects/{alpha}/style", f"/api/projects/{alpha}/members"):
+                 f"/api/tickets/{team['a_key']}/log", f"/api/projects/{alpha}/style", f"/api/projects/{alpha}/members"):
         assert alice.get(path).status_code == 200, path
         assert admin.get(path).status_code == 200, path
     for path in (f"/api/projects/{beta}/board", f"/api/projects/{beta}/map", f"/api/projects/{beta}/requirements",
-                 f"/api/projects/{beta}", f"/api/tickets/{team['b_key']}", f"/api/tickets/{team['b_key']}/chat",
+                 f"/api/projects/{beta}", f"/api/tickets/{team['b_key']}", f"/api/tickets/{team['b_key']}/log",
                  f"/api/projects/{beta}/style-page", f"/api/projects/{beta}/members"):
         r = alice.get(path)
         assert r.status_code == 404, path
@@ -105,7 +105,8 @@ def test_member_writes_become_proposals_or_are_refused_and_owner_writes_are_allo
             return c.delete(path, headers=h)
         return getattr(c, method)(path, json=body, headers=h)
 
-    # Ticket and requirement changes become proposals (or fail on their own rules); the rest stay owner-only.
+    # Ticket and requirement changes become proposals (or fail on their own rules); a blocked ticket's requeue is
+    # any member's to do (A-1 is not blocked here, so it fails); the rest stay owner-only.
     proposable = {f"/api/projects/{alpha}/tickets", f"/api/tickets/{a_key}", f"/api/tickets/{a_key}/requeue",
                   f"/api/projects/{alpha}/requirements", f"/api/projects/{alpha}/requirements/FR-01",
                   f"/api/projects/{alpha}/drafts", f"/api/tickets/{a_key}?confirm=yes"}

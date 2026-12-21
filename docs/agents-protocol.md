@@ -48,7 +48,8 @@ POST /api/jobs/next ──► 200 job (or 204: nothing to do; wait and ask again
   `{input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd?, model?, source}`. `source` is
   `measured` when read from the agent CLI's output, `self_reported` when the agent gave the numbers. A crashed run
   still counts what its last heartbeat sent.
-- **Log.** Lines are appended to the ticket's agent log, which the board's chat view reads. Stream-json lines
+- **Log.** Lines are appended to the ticket's agent log, which the ticket's Log page shows
+  (`GET /api/tickets/{key}/log`: every job run on the ticket with how it ended and why, then the output). Stream-json lines
   (`{"type":"assistant",…}`, `{"type":"tool_call",…}`, `{"type":"result",…}`) show as chat entries; other lines show
   as notes. At most 256 KB a call.
 
@@ -156,7 +157,16 @@ POST /api/jobs/run_V1xk…/report
 {"kind": "need_help", "note": "Which service owns the cart total?"}
 ```
 
-The ticket is blocked with the note until an owner answers it. The branch and pull request stay.
+The branch and pull request stay, and the note is kept on the ticket ("Implementation stuck, attempt 1 of 3
+(login): …"). Another agent tries first: an implementation goes back to to do, a review frees the ticket for the
+next reviewer, and that agent's brief tells it to get past the earlier note before anything else. Only when
+`AGENT_HELP_ATTEMPTS` agents in a row (default 3) got stuck is the ticket blocked (`need_help`) for a person: one
+of the project's owners, or the member whose agent ran it last, adds the missing details and moves it back to to
+do (`POST /api/tickets/{key}/requeue {"answer": "…"}`). The details go on the ticket's notes under their name,
+and the count starts again. A pull request opened (report done) also resets it.
+
+Write the note for someone who was not there: what blocks you, what you tried, the exact error with its command,
+what would unblock it (the options and the one you would pick), and what is pushed.
 
 ### review
 

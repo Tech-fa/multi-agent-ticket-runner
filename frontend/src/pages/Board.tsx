@@ -9,7 +9,7 @@ import { DesignBanner } from '../components/Design'
 import { Dialog } from '../components/Dialog'
 import { Shell } from '../components/Shell'
 import { useTitle } from '../hooks'
-import type { Board } from '../types'
+import type { Board, ProjectAgents } from '../types'
 import { useRun } from '../useRun'
 import { useDesign } from '../design'
 import { CardView } from './Card'
@@ -108,6 +108,7 @@ export function BoardPage() {
           ) : (
             <h1 className="visually-hidden">{data.project.name} board</h1>
           )}
+          <AgentsBar agents={data.agents} />
           {data.epics.length > 0 && (
             <nav className="epic-bar" aria-label="Epics">
               <Link to={`/projects/${projectId}/board`} aria-current={data.epic_filter === '' ? 'page' : undefined}>All</Link>
@@ -180,6 +181,40 @@ export function BoardPage() {
 }
 
 /** An owner's buttons: import tickets or add one. Agents pick up work on their own: there is no start or stop. */
+const STATE_WORDS: Record<string, string> = { active: 'working', idle: 'idle', limited: 'token budget reached' }
+
+/** How many trun agents are connected to the project, and what they are doing. */
+function AgentsBar({ agents }: { agents: ProjectAgents | undefined }) {
+  if (!agents) {
+    return null
+  }
+  if (agents.connected === 0) {
+    return (
+      <p className="agents-bar agents-none">
+        No agent connected. Members start one with <code>trun work</code> (see your Profile); until then nothing is implemented or reviewed.
+      </p>
+    )
+  }
+  return (
+    <details className="agents-bar">
+      <summary>
+        <strong>{agents.connected} {agents.connected === 1 ? 'agent' : 'agents'} connected</strong>
+        <span className="agents-count agents-active">{agents.active} working</span>
+        <span className="agents-count agents-idle">{agents.idle} idle</span>
+        {agents.limited > 0 && <span className="agents-count agents-limited" title="Their owner's token budget is reached: they only merge until it resets">{agents.limited} paused by the token budget</span>}
+      </summary>
+      <ul>
+        {agents.agents.map((a) => (
+          <li key={a.user_id + a.machine + a.agent}>
+            <strong>{a.login}</strong> · {a.agent} on {a.machine}: <span className={'agents-' + a.state}>{STATE_WORDS[a.state]}</span>
+            {a.jobs.length > 0 && <> ({a.jobs.map((j) => j.kind + ' ' + j.key).join(', ')})</>}
+          </li>
+        ))}
+      </ul>
+    </details>
+  )
+}
+
 function OwnerControls({ onImport, onAdd }: { onImport: () => void; onAdd: () => void }) {
   return (
     <>

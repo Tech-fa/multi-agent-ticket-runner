@@ -259,7 +259,13 @@ export interface Card {
   criteria: Criterion[]
   requirements: { id: string; text: string; proved_by: string[] }[]
   files: FileInfo[]
-  has_chat: boolean
+  /** The ticket has job runs or agent output: the Log page shows them. */
+  has_log: boolean
+  /** Blocked tickets: besides the project's owners, who answers it (whose agent ran it last), and whether you can. */
+  blocked_for?: { id: number; login: string } | null
+  can_answer?: boolean
+  /** In review with nobody reviewing: why (CI, no agent connected, …). */
+  review_wait?: string
   editable: boolean
   created_at: string
   updated_at: string
@@ -320,6 +326,25 @@ export interface Column {
   tickets: Card[]
 }
 
+export interface ProjectAgent {
+  user_id: number
+  login: string
+  machine: string
+  agent: string
+  /** active: holds a job here; idle: waiting for work; limited: its owner's token budget is reached. */
+  state: 'active' | 'idle' | 'limited'
+  jobs: { kind: string; key: string }[]
+  last_seen: string
+}
+
+export interface ProjectAgents {
+  connected: number
+  active: number
+  idle: number
+  limited: number
+  agents: ProjectAgent[]
+}
+
 export interface Board {
   project: Project
   role: Role
@@ -335,6 +360,8 @@ export interface Board {
   total: number
   requirements: Record<string, string>
   glossary: Record<string, string>
+  /** Connected trun loops working on this project (services/presence.py). */
+  agents: ProjectAgents
 }
 
 export interface CriterionRow {
@@ -411,8 +438,24 @@ export interface TicketDetail {
   options: FormOptions | null
 }
 
-export interface ChatData {
-  ticket: { key: string; summary: string; status: Status; project_id: number }
+export interface TicketRun {
+  run_id: string
+  kind: 'implement' | 'review' | 'draft' | 'merge'
+  login: string
+  machine: string
+  agent: string
+  model: string
+  started_at: string
+  ended_at: string
+  last_heartbeat: string
+  outcome: string
+  note: string
+  total_tokens: number
+}
+
+export interface TicketLog {
+  ticket: { key: string; summary: string; status: Status; project_id: number; help_note: string }
+  runs: TicketRun[]
   entries: { role: 'agent' | 'you' | 'tool' | 'note'; text: string }[]
 }
 

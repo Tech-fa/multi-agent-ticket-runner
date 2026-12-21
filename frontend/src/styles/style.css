@@ -678,6 +678,9 @@ a.epic-link:hover { text-decoration: underline; }
     white-space: nowrap;
 }
 
+.card .note-text { margin: 0; }
+.card .note-title { margin: 0 0 0.2rem; font-weight: 700; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; }
+.card .note-blocked { max-height: 14rem; overflow: auto; }
 .card .note {
     margin: 0;
     padding: 0.35rem 0.45rem;
@@ -779,38 +782,41 @@ ul.comments li { margin-bottom: 0.35rem; overflow-wrap: anywhere; }
 .file-row form { display: inline; }
 .file-row button { margin: 0; padding: 0; }
 
-.chat-link {
+.log-link {
     color: var(--accent);
     font-size: 0.8125rem;
     font-weight: 650;
     text-decoration: none;
 }
 
-.chat-link:hover { text-decoration: underline; }
+.log-link:hover { text-decoration: underline; }
 
-.chat { display: grid; gap: 0.65rem; max-width: 46rem; }
-
-.chat-turn {
-    padding: 0.7rem 0.85rem;
-    border: 1px solid var(--line);
+.log-section { margin-top: 1.5rem; max-width: 60rem; }
+.log-section h2 { font-size: 1rem; margin: 0 0 0.5rem; }
+.log-notes { margin: 0; padding: 0.7rem 0.85rem; border: 1px solid var(--line); border-radius: 0.35rem; background: var(--paper); white-space: pre-wrap; }
+.log-runs { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+.log-run { padding: 0.6rem 0.8rem; border: 1px solid var(--line); border-radius: 0.35rem; background: var(--paper); }
+.log-run-bad { border-left: 3px solid var(--danger); }
+.log-run-head { display: flex; flex-wrap: wrap; gap: 0.35rem 0.8rem; align-items: baseline; margin: 0; }
+.log-outcome { margin-left: auto; font-size: 0.8125rem; font-weight: 650; }
+.log-run-bad .log-outcome { color: var(--danger); }
+.log-run-note { margin: 0.4rem 0 0; white-space: pre-wrap; font-size: 0.875rem; }
+.log-output {
+    margin: 0;
+    padding: 0.8rem 0.9rem;
+    max-height: 70vh;
+    overflow: auto;
     border-radius: 0.35rem;
-    background: var(--paper);
+    background: #16181d;
+    color: #e6e6e6;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
 }
-
-.chat-agent { background: var(--accent-soft); }
-.chat-tool { background: var(--column); }
-.chat-note { color: var(--muted); }
-
-.chat-role {
-    margin: 0 0 0.25rem;
-    color: var(--muted);
-    font-size: 0.6875rem;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-}
-
-.chat-body { margin: 0; white-space: pre-wrap; }
+.log-tool { color: #8fc1ff; }
+.log-note { color: #a0a4ad; }
+.log-you { color: #c9b6ff; }
 
 .requeue { display: grid; gap: 0.4rem; }
 .requeue textarea { width: 100%; }
@@ -1052,3 +1058,12 @@ button.link {
     text-decoration: underline;
     cursor: pointer;
 }
+
+.agents-bar { margin: 0 0 0.75rem; padding: 0.45rem 0.7rem; border: 1px solid var(--line); border-radius: 0.35rem; background: var(--paper); font-size: 0.875rem; }
+.agents-bar summary { display: flex; flex-wrap: wrap; gap: 0.4rem 0.9rem; align-items: baseline; cursor: pointer; }
+.agents-bar ul { margin: 0.5rem 0 0.1rem; padding-left: 1.1rem; }
+.agents-none { color: var(--muted); }
+.agents-count { color: var(--muted); }
+.agents-active { color: #1d7a46; font-weight: 650; }
+.agents-limited { color: var(--danger); }
+.review-wait { margin: 0; color: var(--muted); font-size: 0.8125rem; }

@@ -434,6 +434,7 @@ TABLES: dict[str, str] = {
         spec TEXT NOT NULL DEFAULT '',
         checker_returns INTEGER NOT NULL DEFAULT 0,
         quiet_returns INTEGER NOT NULL DEFAULT 0,
+        help_attempts INTEGER NOT NULL DEFAULT 0,
         max_minutes INTEGER,
         bug_of TEXT NOT NULL DEFAULT '',
         project_id BIGINT NOT NULL DEFAULT 0,
@@ -700,6 +701,16 @@ TABLES: dict[str, str] = {
         period TEXT NOT NULL DEFAULT 'week',
         timezone TEXT NOT NULL DEFAULT 'UTC',
         updated_at TEXT NOT NULL DEFAULT ''
+    )""",
+    # services/presence.py: each trun loop, as of its last call (a job request or a heartbeat).
+    "agent_presence": """(
+        user_id BIGINT NOT NULL,
+        machine TEXT NOT NULL,
+        agent TEXT NOT NULL,
+        project_id BIGINT NOT NULL DEFAULT 0,
+        state TEXT NOT NULL DEFAULT 'ready',
+        last_seen TEXT NOT NULL,
+        PRIMARY KEY (user_id, machine, agent)
     )""",
 }
 
