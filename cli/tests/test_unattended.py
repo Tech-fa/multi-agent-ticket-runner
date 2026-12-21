@@ -61,6 +61,7 @@ def _work_ready(tmp_path, monkeypatch):
         return None
 
     monkeypatch.setattr("trun_cli.client.Api.next_job", no_job)
+    monkeypatch.setattr("trun_cli.client.Api.projects", lambda self: [{"id": 1, "name": "Test"}])
     return calls
 
 

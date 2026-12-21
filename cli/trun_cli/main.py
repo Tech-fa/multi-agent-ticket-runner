@@ -28,7 +28,7 @@ report_app = typer.Typer(no_args_is_help=True, help="Finish the current job (run
 propose_app = typer.Typer(no_args_is_help=True, help="Propose a ticket, an edit or a requirement (owners apply directly).")
 app.add_typer(report_app, name="report")
 app.add_typer(propose_app, name="propose")
-from .project_cmd import project_app, requirement_app  # noqa: E402 - trun project, trun requirement
+from .project_cmd import choose_work_project, project_app, project_slug, requirement_app  # noqa: E402
 app.add_typer(project_app, name="project")
 app.add_typer(requirement_app, name="requirement")
 from .design_cmd import design_app  # noqa: E402 - trun design
@@ -340,8 +340,17 @@ def _settings(cfg: dict, keep: bool) -> jobrun.Settings:
     )
 
 
+def _work_project_id(api: Api, hint: Optional[str]) -> int:
+    try:
+        projects = api.projects()
+    except ApiError as e:
+        _api_error(e)
+    picked = choose_work_project(projects, hint)
+    return int(picked.get("id") or 0)
+
+
 @app.command()
-def work(project: Optional[int] = typer.Option(None, "--project", help="Only this project."),
+def work(project: Optional[str] = typer.Option(None, "--project", help="Only this project (id, slug or name)."),
          tickets_only: bool = typer.Option(False, "--tickets-only", help="Implementations (and merges), no reviews."),
          reviews_only: bool = typer.Option(False, "--reviews-only", help="Reviews (and merges), no implementations."),
          at_a_time: Optional[int] = typer.Option(None, "--at-a-time", min=1, max=8, help="Jobs in parallel (default: config, 1)."),
@@ -359,6 +368,12 @@ def work(project: Optional[int] = typer.Option(None, "--project", help="Only thi
     if gh.gh_bin() is None:
         fail("The GitHub CLI `gh` is not installed. See `trun github`.")
     confirm_unattended(cfg, settings.agent, yes)
+    try:
+        projects = api.projects()
+    except ApiError as e:
+        _api_error(e)
+    work_project = choose_work_project(projects, project)
+    project_id = int(work_project.get("id") or 0)
     parallel = int(at_a_time or cfg.get("at_a_time") or 1)
     kinds = _kinds(tickets_only, reviews_only)
     stop = threading.Event()
@@ -378,7 +393,9 @@ def work(project: Optional[int] = typer.Option(None, "--project", help="Only thi
     claimed = 0
     backoff = BACKOFF_START
     budget_said = False  # the "budget reached" line is printed once per pause, not at every re-check
-    say(f"trun work: {settings.agent} on {settings.machine}, {parallel} at a time, server {api.server}. Ctrl-C stops.")
+    slug = project_slug(str(work_project.get("name") or ""))
+    say(f"trun work: {settings.agent} on {settings.machine}, project {work_project.get('name')} ({slug}), "
+        f"{parallel} at a time, server {api.server}. Ctrl-C stops.")
     try:
         while not stop.is_set():
             running = [t for t in running if t.is_alive()]
@@ -391,7 +408,7 @@ def work(project: Optional[int] = typer.Option(None, "--project", help="Only thi
                 _wait(stop, 1.0)
                 continue
             skips = jobrun.skipped_projects()
-            blocking = {p: v for p, v in skips.items() if project is None or p == project}
+            blocking = {p: v for p, v in skips.items() if p == project_id}
             if blocking:
                 wait = min(float(v["until"]) for v in blocking.values()) - time.time()
                 say(f"Skipping project(s) {', '.join(map(str, blocking))}: {next(iter(blocking.values()))['reason']} "
@@ -412,7 +429,7 @@ def work(project: Optional[int] = typer.Option(None, "--project", help="Only thi
                 budget_said = False
             ask = merges_only(kinds) if over else kinds
             try:
-                job = api.next_job(settings.machine, settings.agent, ask, project, can=settings.can) \
+                job = api.next_job(settings.machine, settings.agent, ask, project_id, can=settings.can) \
                     if ask != [] else None
             except BudgetReached as e:  # the server's own check (another machine spent the rest meanwhile)
                 if not budget_said:
@@ -420,7 +437,7 @@ def work(project: Optional[int] = typer.Option(None, "--project", help="Only thi
                     budget_said = True
                 over, budget = True, e.budget
                 try:
-                    job = api.next_job(settings.machine, settings.agent, merges_only(kinds), project) \
+                    job = api.next_job(settings.machine, settings.agent, merges_only(kinds), project_id) \
                         if merges_only(kinds) != [] else None
                 except (BudgetReached, ApiError):
                     job = None
@@ -474,7 +491,7 @@ def work(project: Optional[int] = typer.Option(None, "--project", help="Only thi
 
 
 @app.command("next")
-def next_job(project: Optional[int] = typer.Option(None, "--project", help="Only this project."),
+def next_job(project: Optional[str] = typer.Option(None, "--project", help="Only this project (id, slug or name)."),
              tickets_only: bool = typer.Option(False, "--tickets-only"),
              reviews_only: bool = typer.Option(False, "--reviews-only")) -> None:
     """Interactive: take one job, prepare its workspace like `trun work`, print the path and the brief, and exit.
@@ -482,11 +499,12 @@ def next_job(project: Optional[int] = typer.Option(None, "--project", help="Only
     cfg = config.load()
     api = api_from_config(cfg)
     settings = _settings(cfg, keep=True)
+    project_id = _work_project_id(api, project)
     budget = read_budget(api)
     if budget and budget.get("exceeded"):
         fail(budget_message(budget), EXIT_BUDGET)
     try:
-        job = api.next_job(settings.machine, settings.agent, _kinds(tickets_only, reviews_only), project, interactive=True,
+        job = api.next_job(settings.machine, settings.agent, _kinds(tickets_only, reviews_only), project_id, interactive=True,
                            can=settings.can)
     except BudgetReached as e:
         fail(budget_message(e.budget), EXIT_BUDGET)
