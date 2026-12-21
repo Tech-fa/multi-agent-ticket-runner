@@ -1,0 +1,1033 @@
+"""The trun command line. See cli/README.md."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import socket
+import threading
+import time
+import webbrowser
+from datetime import datetime
+from pathlib import Path
+from typing import Any, List, Optional
+
+import click
+import typer
+
+from . import adapters, config, gh, jobrun
+from . import selfupdate
+from .client import Api, ApiError, BudgetReached, UpdateRequired
+from .relay import RelayApi, parent_alive
+from .workspace import GitError, Workspace, git
+
+app = typer.Typer(add_completion=False, no_args_is_help=True,
+                  help="Take tickets, reviews and merges from a ticket-runner server and run your own coding agent on them.")
+report_app = typer.Typer(no_args_is_help=True, help="Finish the current job (run inside its workspace, or pass --key).")
+propose_app = typer.Typer(no_args_is_help=True, help="Propose a ticket, an edit or a requirement (owners apply directly).")
+app.add_typer(report_app, name="report")
+app.add_typer(propose_app, name="propose")
+from .project_cmd import project_app, requirement_app  # noqa: E402 - trun project, trun requirement
+app.add_typer(project_app, name="project")
+app.add_typer(requirement_app, name="requirement")
+from .design_cmd import design_app  # noqa: E402 - trun design
+app.add_typer(design_app, name="design")
+
+BACKOFF_START = 30.0
+BACKOFF_MAX = 300.0
+BUDGET_RECHECK = 15 * 60.0  # while the token budget is reached, look again this often (it may be raised)
+EXIT_BUDGET = 3
+_sleep = time.sleep  # the device-flow poll (tests replace it)
+_now = time.time  # the work loop's clock (tests replace it)
+
+
+def _wait(stop: threading.Event, seconds: float) -> bool:
+    """The work loop's sleep: returns early (True) when stop is set. Tests replace it."""
+    return stop.wait(seconds)
+
+
+def say(text: str) -> None:
+    typer.echo(text)
+
+
+def fail(text: str, code: int = 1) -> None:
+    typer.echo(text, err=True)
+    raise typer.Exit(code)
+
+
+def machine_name() -> str:
+    return (os.environ.get("TRUN_MACHINE") or socket.gethostname().split(".")[0] or "machine")[:80]
+
+
+def normalise_server(server: str) -> str:
+    server = server.strip().rstrip("/")
+    if "://" not in server:
+        server = "https://" + server
+    return server
+
+
+def api_from_config(cfg: dict | None = None, server: str = "") -> Api:
+    cfg = cfg or config.load()
+    server = server or str(cfg.get("server") or "")
+    if not server:
+        fail("No server yet. Run `trun login https://your-ticket-runner` first.")
+    token = config.read_token(server)
+    if not token:
+        fail(f"Not signed in to {server}. Run `trun login {server}`.")
+    return Api(server, token)
+
+
+def _api_error(e: ApiError) -> None:
+    fail(("Error: " if e.status else "") + e.message)
+
+
+# --- the token budget ------------------------------------------------------------------------------------------
+
+def budget_summary(budget: dict) -> str:
+    """2.1M of 2.0M this week; resets Mon 00:00 Europe/Berlin (the server's words, else a plain fallback)."""
+    if budget.get("summary"):
+        return str(budget["summary"])
+    limit = budget.get("max_tokens")
+    used = int(budget.get("used") or 0)
+    if limit is None:
+        return f"{used} tokens this {budget.get('period') or 'period'}; no limit"
+    return f"{used} of {limit} tokens this {budget.get('period') or 'period'}; resets {budget.get('resets_at') or '?'}"
+
+
+def budget_message(budget: dict) -> str:
+    return "Token budget reached: " + budget_summary(budget)
+
+
+def _epoch(stamp: Any) -> float | None:
+    try:
+        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def budget_pause(budget: dict, now: float) -> float:
+    """How long to sleep before looking at the budget again: until the reset, at most BUDGET_RECHECK."""
+    reset = _epoch(budget.get("resets_at"))
+    if reset is None:
+        return BUDGET_RECHECK
+    return max(1.0, min(BUDGET_RECHECK, reset - now))
+
+
+def read_budget(api: Any) -> dict | None:
+    """GET /api/me/budget. None when the server has no budgets or could not be asked (it checks again itself
+    when trun asks for a job). A signed-out token stops trun."""
+    try:
+        return api.budget()
+    except ApiError as e:
+        if e.status in (401, 403):
+            fail(e.message)
+        say(f"Could not read the token budget: {e.message}")
+        return None
+
+
+# --- the unattended-permissions warning ------------------------------------------------------------------------
+
+UNATTENDED_WARNING = """\
+Before trun runs an agent on this machine, read this once:
+
+  * The agent ({agent}) runs UNATTENDED, with its permission prompts OFF ({flags}).
+    It can run any command and edit any file it can reach, without asking you.
+  * Each job runs inside a fresh temporary clone under {work}, with a private TMPDIR,
+    and the clone is removed afterwards. That is a working directory, not a sandbox:
+    the agent runs as you, on the host, with access to everything your user account can access.
+  * It uses YOUR git and GitHub (gh) credentials: it pushes branches, opens pull requests and, for
+    reviews and merges, approves and merges them as your GitHub account.
+  * The briefs come from the ticket-runner server and from the projects' repositories. Only work for
+    projects and people you trust.
+"""
+
+
+PERMISSION_FLAGS = {"claude": "--permission-mode bypassPermissions", "cursor": "--force",
+                    "codex": "--dangerously-bypass-approvals-and-sandbox"}
+
+
+def _flags_text(name: str, cfg: dict) -> str:
+    if isinstance(config.agent_settings(cfg, name).get("flags"), list):
+        return "the flags you set in config.toml"
+    return PERMISSION_FLAGS.get(name, "its headless flags")
+
+
+def confirm_unattended(cfg: dict, agent_name: str, yes: bool) -> None:
+    """Print the warning and ask, once per machine. The answer is kept as accepted_unattended = true in
+    config.toml. --yes skips the question (service setups) and is remembered the same way."""
+    if cfg.get("accepted_unattended") is True:
+        return
+    say(UNATTENDED_WARNING.format(agent=agent_name, flags=_flags_text(agent_name, cfg), work=config.work_dir()))
+    if not yes:
+        try:
+            agreed = typer.confirm("Run agents this way on this machine?", default=False)
+        except click.exceptions.Abort:
+            agreed = False
+        if not agreed:
+            fail("Not confirmed; nothing was run. Run the command again and answer yes, or pass --yes.")
+    config.update(accepted_unattended=True)
+    cfg["accepted_unattended"] = True
+    say("Confirmed. trun will not ask again on this machine (accepted_unattended = true in "
+        + str(config.config_path()) + ").")
+
+
+# --- login, logout, github, agent ----------------------------------------------------------------------------
+
+@app.command()
+def login(server: str = typer.Argument(..., help="The ticket-runner server, e.g. https://tickets.example.com"),
+          machine: str = typer.Option("", help="This machine's name (default: the host name)."),
+          no_browser: bool = typer.Option(False, "--no-browser", help="Only print the address to open.")) -> None:
+    """Sign in with the device flow: approve the code in the browser, and trun keeps an API token for this machine."""
+    server = normalise_server(server)
+    api = Api(server)
+    try:
+        start = api.device_start(machine or machine_name())
+    except ApiError as e:
+        _api_error(e)
+    url = str(start.get("verification_url") or server + "/device")
+    code = str(start.get("user_code") or "")
+    say(f"Open {url} and enter the code {code}" + (" (opening your browser)" if not no_browser else ""))
+    if not no_browser:
+        try:
+            webbrowser.open(url + ("&" if "?" in url else "?") + "code=" + code)
+        except Exception:  # noqa: BLE001 - no browser is fine
+            pass
+    interval = max(1.0, float(start.get("interval") or 5))
+    deadline = time.time() + float(start.get("expires_in") or 600)
+    while time.time() < deadline:
+        _sleep(interval)
+        try:
+            result = api.device_token(str(start["device_code"]))
+        except ApiError as e:
+            _api_error(e)
+        status = result.get("status")
+        if status == "ok":
+            where = config.store_token(server, str(result["token"]))
+            config.update(server=server, token_id=int(result.get("token_id") or 0) or None)
+            user = result.get("user") or {}
+            say(f"Signed in to {server} as {user.get('login') or '?'}. The API token is in "
+                + ("your OS keychain." if where == "keychain" else f"{where} (mode 0600; no keychain was available)."))
+            return
+        if status == "expired":
+            fail("The code expired. Run `trun login` again.")
+    fail("The code expired. Run `trun login` again.")
+
+
+@app.command()
+def logout() -> None:
+    """Forget this machine's API token (and revoke it on the server when possible)."""
+    cfg = config.load()
+    server = str(cfg.get("server") or "")
+    if not server:
+        fail("Not signed in.")
+    token = config.read_token(server)
+    token_id = int(cfg.get("token_id") or 0)
+    if token and token_id:
+        try:
+            Api(server, token).revoke_token(token_id)
+            say("Revoked the token on the server.")
+        except ApiError as e:
+            say(f"Could not revoke it on the server ({e.message}); revoke it on your Profile page.")
+    removed = config.delete_token(server)
+    config.update(token_id=None)
+    say("Signed out on this machine." if removed else "There was no token stored on this machine.")
+
+
+@app.command()
+def github(yes: bool = typer.Option(False, "--yes", "-y", help="Run `gh auth setup-git` without asking.")) -> None:
+    """Check the GitHub CLI: installed, signed in, and set up as git's credential helper. trun never reads or
+    uploads the token itself; jobs get it from `gh auth token` as GH_TOKEN, only on this machine."""
+    if gh.gh_bin() is None:
+        fail("The GitHub CLI `gh` is not installed. Install it from https://cli.github.com, then run `gh auth login`.")
+    ok, message = gh.auth_status()
+    if not ok:
+        fail("`gh` is not signed in:\n" + message + "\nRun `gh auth login`, then `trun github` again.")
+    who = gh.login()
+    say(f"GitHub: signed in as {who or '(login could not be read)'} through gh.")
+    say("Agents on this machine open, review and merge pull requests as this account.")
+    if yes or typer.confirm("Run `gh auth setup-git`, so plain git over https uses gh's login?", default=True):
+        done, out = gh.setup_git()
+        say("git now uses gh's credentials." if done else "gh auth setup-git failed: " + out)
+
+
+@app.command()
+def agent(name: str = typer.Argument(..., help="claude, cursor or codex"),
+          bin: str = typer.Option("", "--bin", help="The agent's binary, when it is not on PATH."),
+          show: bool = typer.Option(False, "--show", help="Print how trun starts it."),
+          yes: bool = typer.Option(False, "--yes", "-y", help="Accept the unattended-permissions warning without asking.")) -> None:
+    """Choose the coding agent trun runs on this machine. The first time, trun explains that the agent runs with
+    its permission prompts off, and asks you to confirm."""
+    if name not in config.AGENTS:
+        fail("The agent must be one of: " + ", ".join(config.AGENTS) + ".")
+    a = adapters.adapter(name)
+    if bin and not (Path(bin).expanduser().is_file() and os.access(Path(bin).expanduser(), os.X_OK)):
+        fail(f"{bin} is not an executable file.")
+    found = a.find_bin(str(Path(bin).expanduser()) if bin else "")
+    if found is None:
+        fail(f"`{'` or `'.join(a.bins)}` was not found on PATH. Install it, or pass --bin /path/to/it.")
+    confirm_unattended(config.load(), name, yes)
+    cfg = config.set_agent_setting(name, bin=str(Path(bin).expanduser()) if bin else None)
+    cfg["agent"] = name
+    config.save(cfg)
+    say(f"Agent: {name} ({found}).")
+    if show:
+        s = config.agent_settings(cfg, name)
+        say("Runs as: " + " ".join(a.argv(found, "<brief>", s.get("flags"), s.get("args") or [])))
+        say("Flags checked against: " + a.verified)
+
+
+@app.command()
+def can(abilities: Optional[List[str]] = typer.Argument(None, help="browser, desktop and/or mobile."),
+        none: bool = typer.Option(False, "--none", help="This agent can do none of them.")) -> None:
+    """Say what the agent on this machine can do for a hands-on review test. A ticket can need a browser, a
+    desktop app or a mobile simulator to be tested; its review goes only to a machine that can. Without
+    arguments, show the current setting."""
+    cfg = config.load()
+    if none and abilities:
+        fail("Pass abilities or --none, not both.")
+    if not none and not abilities:
+        current = config.abilities(cfg)
+        say("This agent can: " + (", ".join(current) if current else "none of " + ", ".join(config.ABILITIES)) + ".")
+        for name, what in config.ABILITIES.items():
+            say(f"  {name}: {what}")
+        return
+    chosen = [a.strip().lower() for item in (abilities or []) for a in item.split(",") if a.strip()]
+    unknown = sorted(set(chosen) - set(config.ABILITIES))
+    if unknown:
+        fail("Unknown: " + ", ".join(unknown) + ". Choose from " + ", ".join(config.ABILITIES) + ".")
+    cfg["can"] = [name for name in config.ABILITIES if name in chosen]
+    config.save(cfg)
+    if cfg["can"]:
+        say("This agent can: " + ", ".join(cfg["can"]) + ". Make sure it really can: a review that needs one of these "
+            "is given to it, and the brief tells it not to skip the test.")
+    else:
+        say("This agent can do none of them: reviews whose ticket needs a browser, desktop or mobile test go elsewhere.")
+
+
+# --- work and next -------------------------------------------------------------------------------------------
+
+def merges_only(kinds: list[str] | None) -> list[str]:
+    """The job kinds to ask for while the token budget is reached: merges only (they run no agent), if this
+    trun takes merges at all."""
+    return ["merge"] if kinds is None or "merge" in kinds else []
+
+
+def _kinds(tickets_only: bool, reviews_only: bool) -> list[str] | None:
+    if tickets_only and reviews_only:
+        fail("Choose --tickets-only or --reviews-only, not both.")
+    if tickets_only:
+        return ["implement", "draft", "merge"]
+    if reviews_only:
+        return ["review", "merge"]
+    return None
+
+
+def _settings(cfg: dict, keep: bool) -> jobrun.Settings:
+    name = str(cfg.get("agent") or "claude")
+    if name not in config.AGENTS:
+        fail(f"config.toml names the agent {name!r}; use claude, cursor or codex (`trun agent …`).")
+    s = config.agent_settings(cfg, name)
+    flags = s.get("flags")
+    return jobrun.Settings(
+        machine=machine_name(), agent=name, agent_bin=str(s.get("bin") or ""),
+        agent_flags=[str(f) for f in flags] if isinstance(flags, list) else None,
+        agent_args=[str(a) for a in s.get("args") or []],
+        quiet_seconds=float(cfg.get("quiet_seconds") or 300), max_minutes=float(cfg.get("max_minutes") or 60), keep=keep,
+        heartbeat_seconds=float(cfg.get("heartbeat_seconds") or jobrun.HEARTBEAT_SECONDS),
+        log_seconds=float(cfg.get("log_seconds") or jobrun.LOG_SECONDS),
+        can=config.abilities(cfg),
+    )
+
+
+@app.command()
+def work(project: Optional[int] = typer.Option(None, "--project", help="Only this project."),
+         tickets_only: bool = typer.Option(False, "--tickets-only", help="Implementations (and merges), no reviews."),
+         reviews_only: bool = typer.Option(False, "--reviews-only", help="Reviews (and merges), no implementations."),
+         at_a_time: Optional[int] = typer.Option(None, "--at-a-time", min=1, max=8, help="Jobs in parallel (default: config, 1)."),
+         once: bool = typer.Option(False, "--once", help="Take one job (or none), finish it and exit."),
+         keep: bool = typer.Option(False, "--keep", help="Keep each job's workspace (for debugging)."),
+         yes: bool = typer.Option(False, "--yes", "-y", help="Accept the unattended-permissions warning without asking "
+                                                              "(for a service).")) -> None:
+    """Take jobs one after another and run your agent on them, until Ctrl-C. The first time on a machine, trun
+    explains that the agent runs with its permission prompts off, and asks you to confirm."""
+    cfg = config.load()
+    api = api_from_config(cfg)
+    settings = _settings(cfg, keep)
+    if adapters.adapter(settings.agent).find_bin(settings.agent_bin) is None:
+        fail(f"The agent `{settings.agent}` is not installed here. Install it or run `trun agent …`.")
+    if gh.gh_bin() is None:
+        fail("The GitHub CLI `gh` is not installed. See `trun github`.")
+    confirm_unattended(cfg, settings.agent, yes)
+    parallel = int(at_a_time or cfg.get("at_a_time") or 1)
+    kinds = _kinds(tickets_only, reviews_only)
+    stop = threading.Event()
+    previous = {}
+
+    def on_signal(signum: int, _frame: Any) -> None:
+        if not stop.is_set():
+            say("\nStopping: no new jobs; giving back the running ones and cleaning up …")
+        stop.set()
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            previous[sig] = signal.signal(sig, on_signal)
+        except ValueError:  # not the main thread (tests)
+            pass
+    running: list[threading.Thread] = []
+    claimed = 0
+    backoff = BACKOFF_START
+    budget_said = False  # the "budget reached" line is printed once per pause, not at every re-check
+    say(f"trun work: {settings.agent} on {settings.machine}, {parallel} at a time, server {api.server}. Ctrl-C stops.")
+    try:
+        while not stop.is_set():
+            running = [t for t in running if t.is_alive()]
+            if once and claimed:
+                if not running:
+                    break
+                _wait(stop, 0.5)
+                continue
+            if len(running) >= parallel:
+                _wait(stop, 1.0)
+                continue
+            skips = jobrun.skipped_projects()
+            blocking = {p: v for p, v in skips.items() if project is None or p == project}
+            if blocking:
+                wait = min(float(v["until"]) for v in blocking.values()) - time.time()
+                say(f"Skipping project(s) {', '.join(map(str, blocking))}: {next(iter(blocking.values()))['reason']} "
+                    f"Trying again in {int(wait // 60) + 1} min.")
+                if once:
+                    break
+                _wait(stop, max(1.0, min(wait, BACKOFF_MAX)))
+                continue
+            # The token budget, before every job: once it is reached, take no job that runs an agent until it
+            # resets (or is raised). Merge jobs use no tokens, so they still run. Running jobs are not touched:
+            # the budget is soft.
+            budget = read_budget(api)
+            over = bool(budget and budget.get("exceeded"))
+            if over and not budget_said:
+                say(budget_message(budget or {}) + ". Only merges until then.")
+                budget_said = True
+            if not over:
+                budget_said = False
+            ask = merges_only(kinds) if over else kinds
+            try:
+                job = api.next_job(settings.machine, settings.agent, ask, project, can=settings.can) \
+                    if ask != [] else None
+            except BudgetReached as e:  # the server's own check (another machine spent the rest meanwhile)
+                if not budget_said:
+                    say(budget_message(e.budget) + ". Only merges until then.")
+                    budget_said = True
+                over, budget = True, e.budget
+                try:
+                    job = api.next_job(settings.machine, settings.agent, merges_only(kinds), project) \
+                        if merges_only(kinds) != [] else None
+                except (BudgetReached, ApiError):
+                    job = None
+            except ApiError as e:
+                if e.status in (401, 403):
+                    fail(e.message)
+                say(f"Could not ask for a job: {e.message}")
+                if once:
+                    break
+                _wait(stop, backoff)
+                backoff = min(backoff * 2, BACKOFF_MAX)
+                continue
+            if job is None and over:
+                if once:
+                    if not running:
+                        break
+                    _wait(stop, 1.0)
+                    continue
+                # Look for merges now and then; the budget itself is re-read every time round.
+                _wait(stop, min(budget_pause(budget or {}, _now()), BACKOFF_MAX))
+                continue
+            if job is None:
+                if once:
+                    if not running:
+                        say("No job right now.")
+                        break
+                    _wait(stop, 1.0)
+                    continue
+                _wait(stop, backoff)
+                backoff = min(backoff * 2, BACKOFF_MAX)
+                continue
+            backoff = BACKOFF_START
+            claimed += 1
+            runner = jobrun.JobRunner(api, job, settings, stop, say)
+            thread = threading.Thread(target=runner.run, name="job-" + jobrun.job_key(job), daemon=False)
+            thread.start()
+            running.append(thread)
+    except UpdateRequired:
+        # No new job on this version. The running ones finish (their calls are still accepted), then main()
+        # updates trun and starts `trun work` again.
+        running = [t for t in running if t.is_alive()]
+        if running:
+            say(f"The server needs a newer trun: finishing the {len(running)} running job(s) first, then updating.")
+        raise
+    finally:
+        for t in running:
+            t.join()
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    say("trun work stopped.")
+
+
+@app.command("next")
+def next_job(project: Optional[int] = typer.Option(None, "--project", help="Only this project."),
+             tickets_only: bool = typer.Option(False, "--tickets-only"),
+             reviews_only: bool = typer.Option(False, "--reviews-only")) -> None:
+    """Interactive: take one job, prepare its workspace like `trun work`, print the path and the brief, and exit.
+    Your own agent session does the work and finishes with `trun report …`."""
+    cfg = config.load()
+    api = api_from_config(cfg)
+    settings = _settings(cfg, keep=True)
+    budget = read_budget(api)
+    if budget and budget.get("exceeded"):
+        fail(budget_message(budget), EXIT_BUDGET)
+    try:
+        job = api.next_job(settings.machine, settings.agent, _kinds(tickets_only, reviews_only), project, interactive=True,
+                           can=settings.can)
+    except BudgetReached as e:
+        fail(budget_message(e.budget), EXIT_BUDGET)
+    except ApiError as e:
+        _api_error(e)
+    if job is None:
+        say("No job right now.")
+        return
+    try:
+        token = gh.token()
+    except gh.GhError as e:
+        try:
+            api.release(str(job["run_id"]), str(e))
+        except ApiError:
+            pass
+        fail(str(e))
+    api.add_secret(token)
+    key = jobrun.job_key(job)
+    if job["kind"] == "merge":
+        runner = jobrun.JobRunner(api, job, settings, threading.Event(), say)
+        runner.run()
+        return
+    ws = Workspace.create(key)
+    try:
+        prepared = jobrun.prepare(api, job, ws, token, say)
+    except jobrun.Released as e:
+        ws.remove()
+        fail("Released the job: " + str(e))
+    jobrun.write_json(ws.root / "trun.json", {"run_id": job["run_id"], "pid": 0, "mode": "interactive",
+                                              "server": api.server, "key": key, "kind": job["kind"]})
+    config.put_run(str(job["run_id"]), {
+        "mode": "interactive", "server": api.server, "key": key, "kind": job["kind"], "workspace": str(ws.root),
+        "project_id": int((job.get("project") or {}).get("id") or 0), "started_at": time.time(),
+        "lease_expires_at": str(job.get("lease_expires_at") or ""), "agent": settings.agent, "config": prepared.cfg,
+    })
+    say(ws.brief.read_text(encoding="utf-8"))
+    say("\n" + "-" * 72)
+    say(f"Job {key} ({job['kind']}). Workspace: {ws.repo}")
+    say(f"Brief: {ws.brief}")
+    say(f"The lease runs to {job.get('lease_expires_at')}. There is no background heartbeat in this mode: run "
+        f"`trun heartbeat {key}` (or any trun command for it) at least every {int(job.get('lease_seconds') or 300) // 60} "
+        "minutes to keep the lease.")
+    say(f"Finish with `trun report …` from inside {ws.repo}, or give it back with `trun release {key} --reason …`.")
+
+
+# --- finding the current run ----------------------------------------------------------------------------------
+
+def find_run(key: str = "") -> tuple[str, dict]:
+    """(run_id, entry) of the run this command is about: --key (ticket key or run id), $TRUN_RUN_ID, the
+    workspace the current folder is in, or the only open run."""
+    runs = config.runs()
+    if key:
+        for run_id, entry in runs.items():
+            if key in (run_id, entry.get("key")):
+                return run_id, entry
+        fail(f"No open trun run for {key}. `trun status` lists them.")
+    env_run = os.environ.get("TRUN_RUN_ID", "")
+    if env_run:
+        if env_run in runs:
+            return env_run, runs[env_run]
+        ws_root = os.environ.get("TRUN_WORKSPACE", "")
+        info = jobrun.read_json(Path(ws_root) / "trun.json") if ws_root else None
+        if isinstance(info, dict) and info.get("run_id") == env_run:
+            return env_run, {**info, "workspace": ws_root}
+    ws = Workspace.containing(Path.cwd())
+    if ws is not None:
+        info = jobrun.read_json(ws.root / "trun.json")
+        if isinstance(info, dict) and info.get("run_id"):
+            run_id = str(info["run_id"])
+            return run_id, runs.get(run_id) or {**info, "workspace": str(ws.root)}
+    if len(runs) == 1:
+        return next(iter(runs.items()))
+    fail("Run this inside a trun workspace, or pass --key KEY." + (" Open runs: " + ", ".join(
+        str(e.get("key")) for e in runs.values()) if runs else ""))
+    raise AssertionError
+
+
+def api_for_run(entry: dict) -> Any:
+    ws_root = Path(str(entry.get("workspace") or ""))
+    if entry.get("mode") == "work" and str(entry.get("workspace") or "") and parent_alive(ws_root):
+        return RelayApi(ws_root, str(entry.get("server") or ""))
+    return api_from_config(server=str(entry.get("server") or ""))
+
+
+def _keep_lease(api: Any, run_id: str, entry: dict) -> None:
+    if entry.get("mode") != "interactive":
+        return
+    try:
+        result = api.heartbeat(run_id)
+        config.put_run(run_id, {"lease_expires_at": str(result.get("lease_expires_at") or "")})
+    except ApiError:
+        pass
+
+
+def _interactive_usage(entry: dict, usage_input: Optional[int], usage_output: Optional[int]) -> dict | None:
+    if usage_input is not None or usage_output is not None:
+        return {"input_tokens": int(usage_input or 0), "output_tokens": int(usage_output or 0), "source": "self_reported"}
+    if entry.get("mode") == "interactive" and entry.get("agent", "claude") == "claude" and entry.get("workspace"):
+        from .transcript import usage_from_transcripts
+
+        root = Path(str(entry["workspace"]))
+        return usage_from_transcripts([root, root / "repo"], float(entry.get("started_at") or 0))
+    return None
+
+
+def _after_report(run_id: str, entry: dict, api: Any) -> None:
+    """A report that went straight to the server: finish the run on this machine."""
+    if isinstance(api, RelayApi):
+        return  # the running trun work cleans up
+    ws_root = Path(str(entry.get("workspace") or ""))
+    if entry.get("mode") == "work":
+        if ws_root.is_dir():
+            jobrun.write_json(ws_root / "reported.json", {"run_id": run_id})
+        config.drop_run(run_id)
+        return
+    finish_interactive(run_id, entry)
+
+
+def finish_interactive(run_id: str, entry: dict) -> None:
+    ws_root = Path(str(entry.get("workspace") or ""))
+    if str(entry.get("workspace") or "") and ws_root.is_dir():
+        ws = Workspace(ws_root)
+        cfg = entry.get("config") if isinstance(entry.get("config"), dict) else None
+        env = jobrun.job_env(ws, {"run_id": run_id}, "")
+        try:
+            here = Path.cwd().resolve()
+            inside = here == ws_root.resolve() or ws_root.resolve() in here.parents
+        except OSError:
+            inside = True
+        jobrun.cleanup(ws, cfg, env, [], keep=inside, by_cwd=False)
+        if inside:
+            say(f"The workspace {ws_root} stays because you are in it; remove it with `rm -rf {ws_root}`.")
+    config.drop_run(run_id)
+
+
+def _do_report(key: str, send) -> None:
+    run_id, entry = find_run(key)
+    api = api_for_run(entry)
+    try:
+        result = send(api, run_id, entry)
+    except ApiError as e:
+        if e.status == 409 and entry.get("mode") == "interactive":
+            finish_interactive(run_id, entry)
+        _api_error(e)
+    say(str((result or {}).get("notice") or "Reported."))
+    _after_report(run_id, entry, api)
+
+
+@report_app.command("done")
+def report_done(pr: List[str] = typer.Option(..., "--pr", help="The pull request URL (repeat for several)."),
+                test_cmd: str = typer.Option(..., "--test-cmd", help="The exact command under ## Testing."),
+                test_output_file: Optional[Path] = typer.Option(None, "--test-output-file", help="The test run's output."),
+                usage_input: Optional[int] = typer.Option(None, "--usage-input", min=0, help="Self-reported input tokens."),
+                usage_output: Optional[int] = typer.Option(None, "--usage-output", min=0, help="Self-reported output tokens."),
+                key: str = typer.Option("", "--key", help="The ticket key or run id (default: this workspace's job).")) -> None:
+    """The pull request is open and the tests pass: the server checks it on GitHub and moves it to review."""
+    output = ""
+    if test_output_file is not None:
+        try:
+            output = test_output_file.read_text(encoding="utf-8", errors="replace")[-16000:]
+        except OSError as e:
+            fail(f"Could not read {test_output_file}: {e}")
+    _do_report(key, lambda api, run_id, entry: api.report_done(run_id, list(pr), test_cmd, output,
+                                                                usage=_interactive_usage(entry, usage_input, usage_output)))
+
+
+@report_app.command("need-help")
+def report_need_help(note: str = typer.Option(..., "--note", help="The specific question or blocker."),
+                     usage_input: Optional[int] = typer.Option(None, "--usage-input", min=0),
+                     usage_output: Optional[int] = typer.Option(None, "--usage-output", min=0),
+                     key: str = typer.Option("", "--key")) -> None:
+    """Stuck: block the ticket with the question for a person."""
+    _do_report(key, lambda api, run_id, entry: api.report_need_help(run_id, note,
+                                                                     usage=_interactive_usage(entry, usage_input, usage_output)))
+
+
+@report_app.command("review")
+def report_review(approved: bool = typer.Option(False, "--approved", help="You approved the pull request on GitHub."),
+                  changes_requested: bool = typer.Option(False, "--changes-requested", help="You requested changes."),
+                  commented_approve: bool = typer.Option(False, "--commented-approve",
+                                                         help="Single-member project: your comment review says approved."),
+                  merged: bool = typer.Option(False, "--merged", help="You also merged it."),
+                  note: str = typer.Option("", "--note"),
+                  usage_input: Optional[int] = typer.Option(None, "--usage-input", min=0),
+                  usage_output: Optional[int] = typer.Option(None, "--usage-output", min=0),
+                  key: str = typer.Option("", "--key")) -> None:
+    """The review's result, as posted on GitHub (the server checks it there)."""
+    chosen = [o for o, on in (("approved", approved), ("changes_requested", changes_requested),
+                              ("commented_approve", commented_approve)) if on]
+    if len(chosen) != 1:
+        fail("Pass exactly one of --approved, --changes-requested, --commented-approve.")
+    _do_report(key, lambda api, run_id, entry: api.report_review(run_id, chosen[0], merged, note,
+                                                                  usage=_interactive_usage(entry, usage_input, usage_output)))
+
+
+@report_app.command("draft")
+def report_draft(answer_file: Path = typer.Option(..., "--answer-file", help="The JSON answer."),
+                 key: str = typer.Option("", "--key")) -> None:
+    """A requirement draft's answer."""
+    try:
+        text = answer_file.read_text(encoding="utf-8")
+    except OSError as e:
+        fail(f"Could not read {answer_file}: {e}")
+    try:
+        answer: Any = json.loads(text)
+    except ValueError:
+        answer = text
+    _do_report(key, lambda api, run_id, entry: api.report_draft(run_id, answer,
+                                                                 usage=_interactive_usage(entry, None, None)))
+
+
+@app.command()
+def heartbeat(key: str = typer.Argument("", help="The ticket key or run id (default: this workspace's job).")) -> None:
+    """Keep the lease of an interactive (`trun next`) job."""
+    run_id, entry = find_run(key)
+    api = api_for_run(entry)
+    try:
+        result = api.heartbeat(run_id)
+    except ApiError as e:
+        if e.status in (404, 409) and entry.get("mode") == "interactive":
+            finish_interactive(run_id, entry)
+        _api_error(e)
+    config.put_run(run_id, {"lease_expires_at": str(result.get("lease_expires_at") or "")})
+    say(str(result.get("notice") or f"Lease extended to {result.get('lease_expires_at')}."))
+
+
+@app.command()
+def release(key: str = typer.Argument("", help="The ticket key or run id (default: this workspace's job)."),
+            reason: str = typer.Option(..., "--reason", help="Why (the next agent reads it).")) -> None:
+    """Give a job back: the ticket returns to the queue with its branch and pull request."""
+    run_id, entry = find_run(key)
+    api = api_for_run(entry)
+    try:
+        result = api.release(run_id, reason)
+    except ApiError as e:
+        if e.status in (404, 409) and entry.get("mode") == "interactive":
+            finish_interactive(run_id, entry)
+        _api_error(e)
+    say(str(result.get("notice") or "Released."))
+    _after_report(run_id, entry, api)
+
+
+@app.command()
+def status() -> None:
+    """Open runs on this machine: their lease, workspace and last log lines."""
+    runs = config.runs()
+    cfg = config.load()
+    server_runs: dict[str, dict] = {}
+    if cfg.get("server") and config.read_token(str(cfg["server"])):
+        api = api_from_config(cfg)
+        try:
+            server_runs = {r["run_id"]: r for r in api.my_runs()}
+            budget = api.budget()
+            if budget:
+                say(("Token budget reached: " if budget.get("exceeded") else "Token budget: ") + budget_summary(budget))
+        except ApiError as e:
+            say(f"(could not read the server's view: {e.message})")
+    if not runs and not server_runs:
+        say("No open runs.")
+        return
+    for run_id, entry in runs.items():
+        if entry.get("mode") == "interactive":
+            try:
+                _keep_lease(api_for_run(entry), run_id, entry)
+            except typer.Exit:
+                pass
+        entry = config.runs().get(run_id, entry)
+        lease = (server_runs.get(run_id) or {}).get("lease_expires_at") or entry.get("lease_expires_at") or "?"
+        say(f"{entry.get('key')}  {entry.get('kind')}  ({entry.get('mode')})  lease until {lease}")
+        if entry.get("workspace"):
+            say(f"  workspace: {entry['workspace']}")
+            last = jobrun.tail(Path(str(entry["workspace"])) / "agent.log", 3)
+            if last:
+                say("  " + last.replace("\n", "\n  ")[:600])
+    for run_id, r in server_runs.items():
+        if run_id not in runs:
+            say(f"{r.get('ticket_key') or 'draft'}  {r.get('kind')}  on {r.get('machine')}  lease until {r.get('lease_expires_at')}")
+
+
+# --- proposals ---------------------------------------------------------------------------------------------------
+
+def _context(project: Optional[int]) -> tuple[Any, int, str]:
+    """(api, project id, from_ticket): the current job's when inside one, else the config's server."""
+    entry: dict = {}
+    run_id = ""
+    if os.environ.get("TRUN_RUN_ID") or Workspace.containing(Path.cwd()) is not None:
+        try:
+            run_id, entry = find_run("")
+        except typer.Exit:
+            entry = {}
+    api = api_for_run(entry) if entry else api_from_config()
+    if entry and run_id:
+        _keep_lease(api, run_id, entry)
+    pid = project or int(entry.get("project_id") or 0)
+    if not pid:
+        try:
+            mine = [p for p in api.projects() if p.get("github_repo") and p.get("role") in ("owner", "member", "admin")]
+        except ApiError as e:
+            _api_error(e)
+        if len(mine) != 1:
+            fail("Pass --project ID." + (" Your projects: " + ", ".join(f"{p['id']} {p['name']}" for p in mine) if mine else ""))
+        pid = int(mine[0]["id"])
+    from_ticket = str(entry.get("key") or "") if entry.get("kind") in ("implement", "review") else ""
+    return api, pid, from_ticket
+
+
+def _say_proposal(result: dict, applied: str) -> None:
+    if isinstance(result, dict) and result.get("proposal"):
+        p = result["proposal"]
+        say(f"Sent to the project owners as proposal #{p.get('id')}: {result.get('notice') or ''}".rstrip())
+    else:
+        say(applied + " " + str((result or {}).get("notice") or "") + " (you are an owner, so it applied directly)")
+
+
+@propose_app.command("ticket")
+def propose_ticket(title: str = typer.Option(..., "--title"),
+                   body_file: Optional[Path] = typer.Option(None, "--body-file", help="The description (markdown)."),
+                   bug_of: str = typer.Option("", "--bug-of", help="The ticket this is a bug in."),
+                   reason: str = typer.Option("", "--reason", help="Why (the owners read it)."),
+                   project: Optional[int] = typer.Option(None, "--project")) -> None:
+    """A new ticket (follow-up work or a bug). A member's becomes a proposal; an owner's is created."""
+    api, pid, from_ticket = _context(project)
+    body = ""
+    if body_file is not None:
+        try:
+            body = body_file.read_text(encoding="utf-8")
+        except OSError as e:
+            fail(f"Could not read {body_file}: {e}")
+    try:
+        form = api.ticket_form(pid, bug_of)
+        ticket_input = dict(form.get("input") or {})
+        ticket_input.update({"summary": title, "description": body})
+        if bug_of:
+            ticket_input["bug_of"] = bug_of
+        result = api.create_ticket(pid, ticket_input, reason, from_ticket)
+    except ApiError as e:
+        _api_error(e)
+    _say_proposal(result, "Created " + str(result.get("key") or "") + ".")
+
+
+@propose_app.command("edit", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
+def propose_edit(ctx: typer.Context, key: str = typer.Argument(..., help="The ticket to change."),
+                 reason: str = typer.Option("", "--reason"),
+                 project: Optional[int] = typer.Option(None, "--project")) -> None:
+    """Change fields of a ticket: `trun propose edit KEY --summary "…" --description-file notes.md --priority must`.
+    The change is merged over the ticket's current form, then sent."""
+    changes = _field_args(list(ctx.args))
+    if not changes:
+        fail("Name at least one field to change, e.g. --summary \"…\" or --description-file F.")
+    api, _, from_ticket = _context(project)
+    try:
+        current = api.ticket(key)
+    except ApiError as e:
+        _api_error(e)
+    ticket_input = current.get("input")
+    if not isinstance(ticket_input, dict):
+        fail(f"{key} is in progress, so it cannot be changed now.")
+    unknown = [k for k in changes if k not in ticket_input]
+    if unknown:
+        fail("Unknown field(s): " + ", ".join(unknown) + ". Fields: " + ", ".join(sorted(ticket_input)))
+    for name, value in changes.items():
+        if name in ("criteria", "metrics"):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                fail(f"--{name} must be JSON (a list of objects).")
+        elif name == "depends_on":
+            value = [s.strip() for s in value.split(",") if s.strip()]
+        ticket_input[name] = value
+    try:
+        result = api.edit_ticket(key, ticket_input, reason, from_ticket if from_ticket != key else "")
+    except ApiError as e:
+        _api_error(e)
+    _say_proposal(result, "Saved " + key + ".")
+
+
+def _field_args(args: list[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if not arg.startswith("--"):
+            fail(f"Unexpected argument {arg!r}: use --field value.")
+        name, eq, value = arg[2:].partition("=")
+        if not eq:
+            if i + 1 >= len(args):
+                fail(f"--{name} needs a value.")
+            value = args[i + 1]
+            i += 1
+        i += 1
+        name = name.replace("-", "_")
+        if name.endswith("_file"):
+            try:
+                value = Path(value).read_text(encoding="utf-8")
+            except OSError as e:
+                fail(f"Could not read {value}: {e}")
+            name = name[: -len("_file")]
+        out[name] = value
+    return out
+
+
+@propose_app.command("requirement")
+def propose_requirement(text: str = typer.Option(..., "--text", help="The requirement."),
+                        kind: str = typer.Option("functional", "--kind"),
+                        priority: str = typer.Option("", "--priority"),
+                        area: str = typer.Option("", "--area"),
+                        rid: str = typer.Option("", "--id", help="The id (default: the next free one)."),
+                        source: str = typer.Option("", "--source"),
+                        edit: str = typer.Option("", "--edit", help="Change this existing requirement instead."),
+                        reason: str = typer.Option("", "--reason"),
+                        project: Optional[int] = typer.Option(None, "--project")) -> None:
+    """A new requirement (or --edit ID a change to one)."""
+    api, pid, from_ticket = _context(project)
+    fields = {"id": rid, "area": area, "kind": kind, "priority": priority, "text": text, "source": source}
+    try:
+        if edit:
+            result = api.edit_requirement(pid, edit, fields, reason, from_ticket)
+        else:
+            result = api.add_requirement(pid, fields, reason, from_ticket)
+    except ApiError as e:
+        _api_error(e)
+    _say_proposal(result, ("Saved " + edit) if edit else ("Added " + str(result.get("id") or "") + "."))
+
+
+# --- requirements and backlog files ------------------------------------------------------------------------------
+
+@app.command("export-requirements")
+def export_requirements(project: int = typer.Option(..., "--project", help="The project to export."),
+                        backlog: bool = typer.Option(False, "--backlog", help="The whole backlog: epics, requirements and work items."),
+                        output: Optional[Path] = typer.Option(None, "--output", "-o", help="Write here (default: stdout).")) -> None:
+    """Download the project's requirements (or with --backlog its whole backlog) as a work items JSON file that
+    another ticket-runner imports. Ticket statuses are not included."""
+    api = api_from_config()
+    try:
+        data = api.export_document(project, backlog)
+    except ApiError as e:
+        _api_error(e)
+    if output is None:
+        typer.echo(data.decode("utf-8"), nl=False)
+        return
+    try:
+        output.write_bytes(data)
+    except OSError as e:
+        fail(f"Could not write {output}: {e}")
+    doc = json.loads(data)
+    excluded = doc.get("excluded") or []
+    say(f"Wrote {output}: {len(doc.get('requirements') or {})} requirements, {len(doc.get('work_items') or [])} work items.")
+    if excluded:
+        say("Left out (they cannot be imported as work items): "
+            + ", ".join(f"{e.get('key')} ({e.get('reason')})" for e in excluded))
+
+
+@app.command("import-requirements")
+def import_requirements(file: Path = typer.Argument(..., help="A requirements or backlog JSON file."),
+                        project: int = typer.Option(..., "--project", help="The project to import into."),
+                        check: bool = typer.Option(False, "--check", help="Only show what would change."),
+                        reason: str = typer.Option("", "--reason", help="Why (a member's import goes to the owners).")) -> None:
+    """Import a requirements file (or a whole backlog) into a project. An owner's import applies; a member's
+    becomes a proposal."""
+    try:
+        text = file.read_text(encoding="utf-8")
+    except OSError as e:
+        fail(f"Could not read {file}: {e}")
+    api = api_from_config()
+    try:
+        result = api.import_document(project, file.name, text, check, reason)
+    except ApiError as e:
+        _api_error(e)
+    if check:
+        say(str(result.get("notice") or ""))
+        return
+    _say_proposal(result, "Imported.")
+
+
+# --- export ------------------------------------------------------------------------------------------------------
+
+@app.command()
+def export(project: int = typer.Option(..., "--project", help="The project to export."),
+           branch: str = typer.Option("trun-export", "--branch")) -> None:
+    """Owner: put the project's skills, docs and a first ticket-runner.yml into the repository, in a pull request."""
+    api = api_from_config()
+    try:
+        files = api.export_files(project)
+        found = [p for p in api.projects() if int(p.get("id") or 0) == project]
+    except ApiError as e:
+        _api_error(e)
+    if not found or not found[0].get("github_repo"):
+        fail("That project has no GitHub repository.")
+    repo, base = str(found[0]["github_repo"]), str(found[0].get("base_branch") or "main")
+    try:
+        token = gh.token()
+    except gh.GhError as e:
+        fail(str(e))
+    env = gh.job_env(gh_token=token)
+    ws = Workspace.create("export-" + str(project))
+    try:
+        ws.clone(repo, env)
+        git(["checkout", "--quiet", "-B", branch, "origin/" + base], cwd=ws.repo, env=env)
+        for f in files:
+            rel = Path(str(f.get("path") or ""))
+            if rel.is_absolute() or ".." in rel.parts or not rel.parts:
+                fail(f"The server sent an unsafe path: {rel}")
+            target = ws.repo / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(str(f.get("content") or ""), encoding="utf-8")
+        git(["add", "-A"], cwd=ws.repo, env=env)
+        if git(["diff", "--cached", "--quiet"], cwd=ws.repo, env=env, check=False).returncode == 0:
+            say("The repository already has these files. Nothing to export.")
+            return
+        git(["commit", "--quiet", "-m", "Add ticket-runner project files (trun export)"], cwd=ws.repo, env=env)
+        git(["push", "--quiet", "-u", "origin", branch], cwd=ws.repo, env=env)
+        body = ("The project's skills, docs and a first `ticket-runner.yml`, exported from ticket-runner by "
+                "`trun export`. After this is merged, they are read from the repository.")
+        done = gh.run(["pr", "create", "--base", base, "--head", branch, "--title", "Add ticket-runner.yml, skills and docs",
+                       "--body", body], env=env, cwd=str(ws.repo))
+        if done.returncode != 0:
+            fail("gh pr create failed: " + (done.stderr or done.stdout).strip())
+        say("Opened " + done.stdout.strip())
+    except GitError as e:
+        fail(str(e))
+    finally:
+        ws.remove()
+
+
+@app.command()
+def config_show() -> None:
+    """Print config.toml (the token is not in it)."""
+    say(str(config.config_path()))
+    say(json.dumps(config.load(), indent=2))
+
+
+def main() -> None:
+    try:
+        app()
+    except UpdateRequired as e:
+        # The server needs a newer trun: install it from the server and run the same command again.
+        try:
+            selfupdate.install(Api(e.server), e.version, e.download, say)  # the download needs no token
+        except selfupdate.UpdateFailed as failed:
+            fail(str(failed))
+
+
+if __name__ == "__main__":
+    main()

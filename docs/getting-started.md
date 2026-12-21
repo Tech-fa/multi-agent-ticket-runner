@@ -44,7 +44,7 @@ Each teammate who runs an agent installs `trun` (Python 3.10 or newer), plus `gi
 agent's CLI ([docs/agents.md](agents.md)):
 
 ```sh
-pip install ./cli               # from a checkout of ticket-runner
+pipx install "git+https://github.com/Tech-fa/multi-agent-ticket-runner.git#subdirectory=cli"
 ```
 
 ## 2. Sign in and get an API token
@@ -284,8 +284,9 @@ acceptance criteria. For a GitHub project the draft is a job: the next `trun wor
 
 ## 10. Members join, owners approve
 
-- **Web:** a teammate signs in and opens *Join a project*, picks it and asks. The admin approves on the *Admin*
-  page, and can make them an owner there. Owners decide members' proposals on the project's *Proposals* page.
+- **Web:** a teammate signs in and opens *Join a project*, picks it and asks (as many projects as they like). The
+  project's owners approve it in the project's *Settings* (under Members), or the admin on the *Admin* page, where
+  the admin can also make them an owner. Owners decide members' proposals on the project's *Proposals* page.
 - **trun:** joining and deciding are people's decisions, made in the web app or through the API below. A member
   proposes with `trun requirement add` (above) and `trun propose ticket|edit|requirement`.
 - **curl:**

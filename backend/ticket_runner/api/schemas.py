@@ -424,10 +424,15 @@ class JoinOut(BaseModel):
     notice: str
 
 
+GITHUB_ACCESS = Field("", description="Their access to the project's GitHub repository: write (can push), read, "
+                                     "none, unknown (GitHub could not be asked), or empty when there is no repository.")
+
+
 class MemberOut(BaseModel):
     user: UserSummary
     role: Literal["owner", "member"]
     since: str
+    github_access: str = GITHUB_ACCESS
 
 
 class MembersOut(BaseModel):
@@ -446,6 +451,8 @@ class RoleIn(BaseModel):
 
 class JoinRequest(MembershipOut):
     user: UserSummary
+    github_repo: str = ""
+    github_access: str = GITHUB_ACCESS
 
 
 class JoinRequestsOut(BaseModel):

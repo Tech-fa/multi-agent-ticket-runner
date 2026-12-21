@@ -11,6 +11,7 @@ from ...db import Connection
 from ..deps import (
     SIGNED_IN,
     AdminUser,
+    ApiError,
     Db,
     chrome_hue,
     chrome_initials,
@@ -104,6 +105,27 @@ def _check_settings(body: dict) -> None:
             raise ValueError(f"The review threshold must be a whole number from 1 to {REVIEW_THRESHOLD_MAX}.")
 
 
+LEGACY_FIELDS = ("directory", "checkout_skill", "cypress_directory")
+
+
+def _refuse_legacy(body: dict, project: dict) -> None:
+    """The legacy fields point the server's own agent at a folder on the server: the admin's call only. A value
+    sent unchanged (the settings form sends every field) is fine."""
+    for field in LEGACY_FIELDS:
+        if field in body and text(body, field) != str(project.get(field) or ""):
+            raise ApiError(403, "Only the admin can set a checkout on the server (directory, checkout skill, "
+                                "Cypress directory).")
+
+
+def _require_push(repo: str, installation_id: int | None, user: dict) -> None:
+    """A project is only linked by someone who can push to its repository (the admin is not asked)."""
+    from ...services.repo_access import require_write
+
+    if repo == "":
+        raise ApiError(400, "Link the GitHub repository the project works on (owner/name). You need write access to it.")
+    require_write(int(installation_id or 0), repo, str(user.get("login") or ""))
+
+
 def _not_installed(e) -> object:
     return ok({"error": str(e), "install_url": e.install_url, "github_repo": e.repo}, 400)
 
@@ -173,9 +195,12 @@ def projects_list(request: Request, db: Connection = Db):
              responses={400: {"model": s.RepoNotInstalledOut,
                               "description": "Bad input. When the GitHub App is not installed on github_repo, the body "
                                              "also has install_url and github_repo."}},
-             description=describe(ADMIN, """\
+             description=describe(ANY, """\
 Create a project, usually for a GitHub repository: `{name, github_repo, base_branch?, key_prefix?, parallel?,
 review_threshold?, auto_approve?}`. The creator becomes its first owner.
+
+Anyone signed in may create one for a GitHub repository they can push to (checked through the App: 400 when they
+cannot). Only the admin may create one without a repository, or with the legacy server-checkout fields.
 
 github_repo is checked through the GitHub App before anything is created: when the App is not installed on the
 repository the answer is 400 with `install_url`; when the App is not configured on this server a repository
@@ -184,17 +209,25 @@ ticket-runner.yml is read (a problem there is shown on the project's GitHub pane
 
 directory, checkout_skill and cypress_directory are legacy (projects run by the server's own agent from a local
 checkout); GitHub projects leave them out."""))
-async def project_create(request: Request, db: Connection = Db, admin: dict = AdminUser):
+async def project_create(request: Request, db: Connection = Db):
     from ...services.github_sync import RepoNotInstalled, set_project_repo, set_review_threshold
     from ...services.members import add_owner
     from ...services.projects import create_project, project_by_id, set_project_auto_approve, set_project_parallel
 
+    from ...services.users import is_admin
+
+    user = user_of(request)
+    admin = is_admin(user)
     body, _ = await read_body(request)
+    if not admin:
+        _refuse_legacy(body, {})
     _check_settings(body)  # before anything is created, so a bad value leaves no half-made project
     try:
         repo, installation_id = _linked_repo(body)
     except RepoNotInstalled as e:
         return _not_installed(e)
+    if not admin:
+        _require_push(repo, installation_id, user)
     project = create_project(
         db,
         text(body, "name"),
@@ -206,7 +239,7 @@ async def project_create(request: Request, db: Connection = Db, admin: dict = Ad
         text(body, "cypress_directory"),
     )
     pid = int(project["id"])
-    add_owner(db, pid, int(admin["id"]))
+    add_owner(db, pid, int(user["id"]))
     if confirmed(body.get("auto_approve")):
         set_project_auto_approve(db, pid, True)
     if "parallel" in body:
@@ -215,12 +248,12 @@ async def project_create(request: Request, db: Connection = Db, admin: dict = Ad
         set_review_threshold(db, pid, text(body, "review_threshold"))
     if "needs_design" in body and not _flag(body.get("needs_design")):
         from ...services.design import set_design_skipped
-        set_design_skipped(db, project_by_id(db, pid) or project, True, admin)
+        set_design_skipped(db, project_by_id(db, pid) or project, True, user)
     if repo != "":
         set_project_repo(db, pid, repo, installation_id)
         _refresh_quietly(db, pid)
     request.session["project_id"] = pid
-    return ok({"project": project_out(project_by_id(db, pid) or project, "admin"), "notice": "Created " + str(project["name"]) + "."}, 201)
+    return ok({"project": project_out(project_by_id(db, pid) or project, "admin" if admin else "owner"), "notice": "Created " + str(project["name"]) + "."}, 201)
 
 
 @router.get("/{project_id}", summary="Get a project", response_model=s.ProjectDetailOut,
@@ -266,6 +299,12 @@ async def project_save(project_id: int, request: Request, db: Connection = Db):
             repo_change = _linked_repo(body)
         except RepoNotInstalled as e:
             return _not_installed(e)
+        if role != "admin":
+            if repo_change[0] == "":
+                raise ApiError(403, "Only the admin can unlink a project's GitHub repository.")
+            _require_push(repo_change[0], repo_change[1], user_of(request))
+    if role != "admin":
+        _refuse_legacy(body, project)
     update_project(
         db,
         project_id,
@@ -339,8 +378,8 @@ async def project_auto_approve_set(project_id: int, request: Request, db: Connec
 
 
 @router.put("/{project_id}/cypress-directory", summary="Set the Cypress tests directory (legacy)",
-            response_model=s.ProjectOnly, openapi_extra=json_body(s.CypressIn), deprecated=True, description=describe(OWNER))
-async def project_cypress_set(project_id: int, request: Request, db: Connection = Db):
+            response_model=s.ProjectOnly, openapi_extra=json_body(s.CypressIn), deprecated=True, description=describe(ADMIN))
+async def project_cypress_set(project_id: int, request: Request, db: Connection = Db, admin: dict = AdminUser):
     from ...services.projects import project_by_id, update_project
 
     project, role = require_project_owner(db, request, project_id)

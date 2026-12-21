@@ -294,6 +294,17 @@ class GitHubApp:
                     "size": int(e.get("size") or 0)} for e in (data.get("tree") or []) if isinstance(e, dict)]
         return {"sha": str(data.get("sha") or ""), "truncated": bool(data.get("truncated")), "entries": entries}
 
+    def user_permission(self, installation_id: int, owner: str, repo: str, login: str) -> str:
+        """The GitHub user's access to the repository: admin, write, read or none. Only needs the Metadata (read)
+        permission every App has. "none" when GitHub does not know the user (404)."""
+        from urllib.parse import quote
+
+        data = self._get_or_none(f"/repos/{owner}/{repo}/collaborators/{quote(login, safe='')}/permission",
+                                 installation_id)
+        if not isinstance(data, dict):
+            return "none"
+        return str(data.get("permission") or "none")
+
     def pull_request(self, installation_id: int, owner: str, repo: str, number: int) -> dict | None:
         """The pull request (GitHub's object), or None when there is no such pull request."""
         return self._get_or_none(f"/repos/{owner}/{repo}/pulls/{int(number)}", installation_id)

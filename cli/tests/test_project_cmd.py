@@ -82,9 +82,10 @@ def test_a_repository_needs_the_github_app(world):
     assert "Error: The GitHub App is not configured on this server" in said
 
 
-def test_only_the_admin_creates_projects(world):
+def test_a_project_without_a_repository_is_the_admins(world):
+    """Anyone may create a project, but only for a GitHub repository they can push to."""
     said = trun(world, "olga", "project", "create", "--name", "Mine", code=1)
-    assert "Error: Only the admin can do this." in said
+    assert "You need write access" in said
 
 
 def test_owner_adds_directly_and_member_proposes(world):

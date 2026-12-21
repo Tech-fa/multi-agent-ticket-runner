@@ -1,0 +1,625 @@
+"""Running one job on this machine: the workspace, the project config, the agent, the watchdog, the cleanup.
+
+`trun work` runs JobRunner.run() in a worker thread per job. `trun next` uses prepare() only and hands the
+workspace to the person's own agent session.
+
+While the agent runs:
+- a heartbeat every HEARTBEAT_SECONDS with the usage so far (404/409: the job is no longer ours -> stop);
+- the chat lines are uploaded in batches every LOG_SECONDS;
+- the watchdog: no output for quiet_seconds -> stop and release ("went quiet"); longer than max_minutes ->
+  stop and report need-help with the last log lines;
+- `trun report …` run by the agent reaches this process through the workspace's relay folder, so the report
+  carries the measured usage and the loop knows the job was reported.
+Cleanup always runs: the config's cleanup and services.down, then every process left under the workspace,
+then the workspace itself (unless --keep).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from . import adapters, config, gh, procs, projconf
+from .client import Api, ApiError
+from .workspace import GitError, Workspace, safe_filename
+
+HEARTBEAT_SECONDS = 60.0
+LOG_SECONDS = 5.0
+LOG_BATCH_BYTES = 200 * 1024
+COMMAND_TIMEOUT = 30 * 60
+CLEANUP_TIMEOUT = 120
+REPORT_GRACE_SECONDS = 120.0
+TAIL_LINES = 30
+
+# Relayed calls: what `trun report|release|heartbeat|propose` inside a job may ask the running trun to send.
+RELAY_JOB_OPS = {"report_done", "report_need_help", "report_review", "report_draft", "release", "heartbeat"}
+RELAY_OTHER_OPS = {"ticket", "ticket_form", "projects", "create_ticket", "edit_ticket", "add_requirement", "edit_requirement"}
+ENDING_OPS = {"report_done", "report_need_help", "report_review", "report_draft", "release"}
+
+
+@dataclass
+class Settings:
+    machine: str
+    agent: str = "claude"
+    agent_bin: str = ""
+    agent_flags: list[str] | None = None
+    agent_args: list[str] = field(default_factory=list)
+    quiet_seconds: float = 300.0
+    max_minutes: float = 60.0
+    keep: bool = False
+    heartbeat_seconds: float = HEARTBEAT_SECONDS
+    log_seconds: float = LOG_SECONDS
+    can: list[str] = field(default_factory=list)  # hands-on review tests this agent can do (config `can`)
+
+
+def job_key(job: dict) -> str:
+    if job.get("ticket"):
+        return str(job["ticket"]["key"])
+    if job.get("draft"):
+        return "draft-" + str(job["draft"]["id"])
+    return str(job.get("kind") or "job")
+
+
+def tail(path: Path, lines: int = TAIL_LINES) -> str:
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - 64 * 1024))
+            data = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+    return "\n".join(data.splitlines()[-lines:])
+
+
+def write_json(path: Path, value: Any) -> None:
+    tmp = path.with_name("." + path.name + "." + uuid.uuid4().hex[:6])
+    tmp.write_text(json.dumps(value), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def run_shell(command: str, cwd: Path, env: dict, log: Path, timeout: float = COMMAND_TIMEOUT,
+              pgids: list[int] | None = None, label: str = "") -> tuple[int, str]:
+    """A ticket-runner.yml command, in its own process group, output appended to agent.log."""
+    with open(log, "ab") as out:
+        out.write(f"\n$ {command}{'  # ' + label if label else ''}\n".encode())
+        out.flush()
+        proc = subprocess.Popen(command, shell=True, cwd=str(cwd), env=env, stdout=out, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
+        if pgids is not None:
+            pgids.append(proc.pid)
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            procs.kill_group(proc.pid)
+            proc.wait()
+            code = 124
+    return code, tail(log, 15)
+
+
+# --- skipping projects whose prerequisites this machine lacks -------------------------------------------------
+
+SKIP_SECONDS = 3600
+
+
+def skip_project(project_id: int, reason: str, seconds: float = SKIP_SECONDS) -> None:
+    data = read_json(config.skips_path()) or {}
+    data[str(int(project_id))] = {"until": time.time() + seconds, "reason": reason}
+    config.ensure_home()
+    write_json(config.skips_path(), data)
+
+
+def skipped_projects(now: float | None = None) -> dict[int, dict]:
+    now = time.time() if now is None else now
+    data = read_json(config.skips_path()) or {}
+    return {int(k): v for k, v in data.items() if isinstance(v, dict) and float(v.get("until") or 0) > now}
+
+
+# --- preparing the workspace (shared by `trun work` and `trun next`) --------------------------------------------
+
+class Released(Exception):
+    """The job could not start here; it was given back with this reason."""
+
+
+class Prepared:
+    def __init__(self, ws: Workspace, cfg: dict, env: dict, notes: list[str], pgids: list[int]) -> None:
+        self.ws = ws
+        self.cfg = cfg
+        self.env = env
+        self.notes = notes
+        self.pgids = pgids
+
+
+def job_env(ws: Workspace | None, job: dict, gh_token: str) -> dict:
+    env = gh.job_env(gh_token=gh_token)
+    env["TRUN_RUN_ID"] = str(job["run_id"])
+    if ws is not None:
+        env["TMPDIR"] = str(ws.tmp)
+        env["TRUN_WORKSPACE"] = str(ws.root)
+    env["TRUN_HOME"] = str(config.home())
+    return env
+
+
+def write_brief(ws: Workspace, job: dict, downloaded: list[Path]) -> str:
+    brief = str(job.get("brief") or "").replace("<clone>", str(ws.repo))
+    if downloaded:
+        brief += "\n\n## The ticket's files on this machine\n\n" + "\n".join(f"- `{p}`" for p in downloaded) + "\n"
+    ws.brief.write_text(brief, encoding="utf-8")
+    return brief
+
+
+def download_files(api: Api, ws: Workspace, job: dict) -> list[Path]:
+    out = []
+    for f in (job.get("ticket") or {}).get("files") or []:
+        try:
+            data = api.file_bytes(str(f.get("url") or ""))
+        except ApiError:
+            continue
+        path = ws.files / (str(int(f.get("id") or 0)) + "-" + safe_filename(str(f.get("filename") or "file")))
+        path.write_bytes(data)
+        out.append(path)
+    return out
+
+
+def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[str], None]) -> Prepared:
+    """Clone, check out, read the config, check `requires`, download the files, write the brief, run setup and
+    services.up. Raises Released (after releasing the job) when this machine cannot do it."""
+    kind = str(job["kind"])
+    project = job.get("project") or {}
+    repo = str(project.get("github_repo") or "")
+    base = str(project.get("base_branch") or "main")
+    env = job_env(ws, job, gh_token)
+    notes: list[str] = []
+    pgids: list[int] = []
+    try:
+        log(f"Cloning {repo} …")
+        ws.clone(repo, env)
+        if kind == "implement":
+            notes.append(ws.checkout_implement(str(job["ticket"]["key"]), base, env))
+        elif kind == "review":
+            urls = job["ticket"].get("pr_urls") or []
+            number = int(str(urls[0]).rstrip("/").rsplit("/", 1)[-1]) if urls else 0
+            notes.append(ws.checkout_pull_request(number, env))
+        else:
+            notes.append(ws.checkout_base(base, env))
+    except (GitError, gh.GhError, OSError, subprocess.SubprocessError, ValueError) as e:
+        raise _release(api, job, "Could not prepare the clone on this machine: " + str(e)) from None
+    cfg, note = projconf.read(ws.repo, job.get("config"))
+    if note:
+        notes.append(note)
+    missing = projconf.missing_requirements(cfg["requires"])
+    if missing:
+        reason = "This machine lacks: " + ", ".join(missing) + "."
+        skip_project(int(project.get("id") or 0), reason)
+        raise _release(api, job, reason)
+    downloaded = download_files(api, ws, job)
+    write_brief(ws, job, downloaded)
+    for command in cfg["setup"]:
+        code, out = run_shell(command, ws.repo, env, ws.log, pgids=pgids, label="setup")
+        if code != 0:
+            _cleanup_commands(cfg, ws, env, pgids)
+            raise _release(api, job, f"The setup command `{command}` failed here (exit {code}):\n{out}")
+    up = (cfg.get("services") or {}).get("up")
+    if up:
+        code, out = run_shell(str(up), ws.repo, env, ws.log, pgids=pgids, label="services.up")
+        if code != 0:
+            _cleanup_commands(cfg, ws, env, pgids)
+            raise _release(api, job, f"services.up `{up}` failed here (exit {code}):\n{out}")
+    return Prepared(ws, cfg, env, notes, pgids)
+
+
+def _release(api: Api, job: dict, reason: str) -> Released:
+    try:
+        api.release(str(job["run_id"]), reason)
+    except ApiError:
+        pass
+    return Released(reason)
+
+
+def _cleanup_commands(cfg: dict, ws: Workspace, env: dict, pgids: list[int]) -> None:
+    if not ws.repo.is_dir():
+        return
+    for command in cfg.get("cleanup") or []:
+        run_shell(str(command), ws.repo, env, ws.log, timeout=CLEANUP_TIMEOUT, pgids=pgids, label="cleanup")
+    down = (cfg.get("services") or {}).get("down")
+    if down:
+        run_shell(str(down), ws.repo, env, ws.log, timeout=CLEANUP_TIMEOUT, pgids=pgids, label="services.down")
+
+
+def cleanup(ws: Workspace, cfg: dict | None, env: dict | None, pgids: list[int], keep: bool = False,
+            by_cwd: bool = True) -> list[int]:
+    """The config's cleanup and services.down, every process left under the workspace, then the folder."""
+    try:
+        if cfg is not None and env is not None:
+            _cleanup_commands(cfg, ws, env, pgids)
+    finally:
+        stopped = procs.stop_leftovers(ws.root, pgids, by_cwd=by_cwd)
+        if not keep:
+            ws.remove()
+    return stopped
+
+
+# --- one job under `trun work` ---------------------------------------------------------------------------------
+
+class JobRunner:
+    def __init__(self, api: Api, job: dict, settings: Settings, stop: threading.Event,
+                 say: Callable[[str], None] = print) -> None:
+        self.api = api
+        self.job = job
+        self.settings = settings
+        self.stop = stop
+        self.say = say
+        self.run_id = str(job["run_id"])
+        self.key = job_key(job)
+        self.kind = str(job["kind"])
+        self.adapter = adapters.adapter(settings.agent)
+        self.reported = threading.Event()
+        self.lost = threading.Event()
+        self.done = threading.Event()
+        self.pending: list[str] = []
+        self.pending_lock = threading.Lock()
+        self.last_output = time.time()
+        self.ws: Workspace | None = None
+        self.prepared: Prepared | None = None
+        self.proc: subprocess.Popen | None = None
+        self.outcome = ""
+
+    def log(self, text: str) -> None:
+        self.say(f"[{self.key}] {text}")
+
+    # --- usage ----------------------------------------------------------------------------------------------
+
+    def usage(self) -> dict | None:
+        u = self.adapter.usage_so_far()
+        return u if u.get("source") == "measured" else None
+
+    def _save_usage(self) -> None:
+        if self.ws is not None and self.ws.root.is_dir():
+            try:
+                write_json(self.ws.usage, self.adapter.usage_so_far())
+            except OSError:
+                pass
+
+    # --- the run --------------------------------------------------------------------------------------------
+
+    def run(self) -> str:
+        self.log(f"{self.kind} job ({self.run_id[:12]}…)")
+        gh_token = ""
+        try:
+            gh_token = gh.token()
+            self.api.add_secret(gh_token)
+        except gh.GhError as e:
+            self._give_back(str(e))
+            return self.outcome
+        threads = [threading.Thread(target=self._heartbeats, daemon=True, name=f"beat-{self.key}")]
+        if self.kind == "merge":
+            config.put_run(self.run_id, self._run_entry(None))
+            for t in threads:
+                t.start()
+            try:
+                self._merge(gh_token)
+            finally:
+                self.done.set()
+                config.drop_run(self.run_id)
+            return self.outcome
+        self.ws = Workspace.create(self.key)
+        write_json(self.ws.root / "trun.json", {"run_id": self.run_id, "pid": os.getpid(), "mode": "work",
+                                                "server": self.api.server, "key": self.key, "kind": self.kind})
+        config.put_run(self.run_id, self._run_entry(self.ws))
+        threads.append(threading.Thread(target=self._relay, daemon=True, name=f"relay-{self.key}"))
+        for t in threads:
+            t.start()
+        try:
+            try:
+                self.prepared = prepare(self.api, self.job, self.ws, gh_token, self.log)
+            except Released as e:
+                self.outcome = "released: " + str(e).splitlines()[0]
+                self.log(self.outcome)
+                return self.outcome
+            for note in self.prepared.notes:
+                self.log(note)
+            if self.stop.is_set():
+                self._give_back("Stopped by the user")
+                return self.outcome
+            self._run_agent()
+            return self.outcome
+        except Exception as e:  # noqa: BLE001 - a trun bug must give the job back, not strand it until the lease ends
+            if not self.reported.is_set():
+                self._give_back(f"trun failed on this machine: {type(e).__name__}: {self.api.scrub(str(e))[:500]}")
+            return self.outcome
+        finally:
+            self.done.set()
+            if self.reported.is_set():
+                try:
+                    self.api.final_usage(self.run_id, self.usage())
+                except ApiError:
+                    pass
+            cfg = self.prepared.cfg if self.prepared else None
+            env = self.prepared.env if self.prepared else None
+            pgids = (self.prepared.pgids if self.prepared else []) + ([self.proc.pid] if self.proc else [])
+            stopped = cleanup(self.ws, cfg, env, pgids, keep=self.settings.keep)
+            if stopped:
+                self.log(f"stopped {len(stopped)} leftover process(es)")
+            config.drop_run(self.run_id)
+            if self.settings.keep:
+                self.log(f"workspace kept: {self.ws.root}")
+
+    def _run_entry(self, ws: Workspace | None) -> dict:
+        return {"mode": "work", "pid": os.getpid(), "server": self.api.server, "key": self.key, "kind": self.kind,
+                "workspace": str(ws.root) if ws else "", "project_id": int((self.job.get("project") or {}).get("id") or 0),
+                "started_at": time.time(), "lease_expires_at": str(self.job.get("lease_expires_at") or "")}
+
+    def _give_back(self, reason: str) -> None:
+        try:
+            self.api.release(self.run_id, reason, self.usage())
+            self.outcome = "released: " + reason.splitlines()[0]
+        except ApiError as e:
+            self.outcome = "release failed: " + e.message
+        self.log(self.outcome)
+
+    # --- the agent ------------------------------------------------------------------------------------------
+
+    def _run_agent(self) -> None:
+        assert self.ws is not None and self.prepared is not None
+        binary = self.adapter.find_bin(self.settings.agent_bin)
+        if binary is None:
+            self._give_back(f"The agent `{self.settings.agent}` is not installed on this machine.")
+            return
+        brief = self.ws.brief.read_text(encoding="utf-8")
+        argv = self.adapter.argv(binary, adapters.prompt_for(brief, str(self.ws.brief)), self.settings.agent_flags,
+                                 self.settings.agent_args)
+        env = {**self.prepared.env, **self.adapter.env()}
+        limit = self._max_seconds()
+        self.log(f"starting {self.settings.agent} (quiet limit {int(self.settings.quiet_seconds)} s, time limit {int(limit // 60)} min)")
+        with open(self.ws.log, "ab") as fh:
+            fh.write(b"\n$ " + " ".join(a if len(a) < 80 else a[:60] + "..." for a in argv).encode() + b"\n")
+        self.proc = subprocess.Popen(argv, cwd=str(self.ws.repo), env=env, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        readers = [threading.Thread(target=self._read, args=(self.proc.stdout, True), daemon=True),
+                   threading.Thread(target=self._read, args=(self.proc.stderr, False), daemon=True)]
+        for r in readers:
+            r.start()
+        started = time.time()
+        self.last_output = started
+        last_flush = started
+        reported_at = 0.0
+        why = ""
+        while True:
+            code = self.proc.poll()
+            if code is not None:
+                break
+            now = time.time()
+            if self.stop.is_set():
+                why = "stopped"
+            elif self.lost.is_set():
+                why = "lost"
+            elif self.reported.is_set():
+                reported_at = reported_at or now
+                if now - reported_at > REPORT_GRACE_SECONDS:
+                    why = "reported"
+            elif now - self.last_output > self.settings.quiet_seconds:
+                why = "quiet"
+            elif now - started > limit:
+                why = "max"
+            if why:
+                self.log({"stopped": "stopping the agent (Ctrl-C)", "lost": "the job is no longer ours; stopping the agent",
+                          "quiet": f"no output for {int(self.settings.quiet_seconds)} s; stopping the agent",
+                          "max": f"over {int(limit // 60)} minutes; stopping the agent",
+                          "reported": "reported, but the agent did not exit; stopping it"}[why])
+                procs.kill_group(self.proc.pid)
+                break
+            if now - last_flush >= self.settings.log_seconds:
+                self._flush_log()
+                last_flush = now
+            time.sleep(0.2)
+        code = self.proc.wait()
+        for r in readers:
+            r.join(timeout=5)
+        self._flush_log()
+        self._save_usage()
+        self._decide(why, code)
+
+    def _max_seconds(self) -> float:
+        own = (self.job.get("ticket") or {}).get("max_minutes")
+        minutes = float(own) if isinstance(own, (int, float)) and own > 0 else float(self.settings.max_minutes)
+        return minutes * 60
+
+    def _read(self, stream: Any, is_stdout: bool) -> None:
+        assert self.ws is not None
+        with open(self.ws.log, "ab") as log:
+            for raw in iter(stream.readline, b""):
+                self.last_output = time.time()
+                log.write(raw)
+                log.flush()
+                line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                if is_stdout:
+                    try:
+                        chat = self.adapter.feed(line)
+                    except Exception as e:  # noqa: BLE001 - a parser bug must not stop the job
+                        chat = [f"(trun could not read a line of the agent's output: {e})"]
+                    self._save_usage()
+                else:
+                    chat = [line] if line.strip() else []
+                if chat:
+                    with self.pending_lock:
+                        self.pending.extend(chat)
+        stream.close()
+
+    def _flush_log(self) -> None:
+        with self.pending_lock:
+            lines, self.pending = self.pending, []
+        batch: list[str] = []
+        size = 0
+        for line in lines:
+            line = line[:64 * 1024]
+            if batch and size + len(line) > LOG_BATCH_BYTES:
+                self._send_log(batch)
+                batch, size = [], 0
+            batch.append(line)
+            size += len(line.encode("utf-8")) + 1
+        if batch:
+            self._send_log(batch)
+
+    def _send_log(self, lines: list[str]) -> None:
+        try:
+            self.api.log(self.run_id, lines)
+        except ApiError as e:
+            if e.status in (404, 409) and not self.reported.is_set():
+                self.lost.set()
+
+    def _decide(self, why: str, code: int) -> None:
+        if self.reported.is_set() or self._reported_directly():
+            self.reported.set()
+            self.outcome = self.outcome or "reported"
+            self.log(self.outcome)
+            return
+        if why == "lost" or self.lost.is_set():
+            self.outcome = "lost: the job is no longer ours"
+        elif why == "stopped":
+            self._give_back("Stopped by the user")
+        elif why == "quiet":
+            self._give_back(f"The agent went quiet: no output for {int(self.settings.quiet_seconds)} seconds. "
+                            "Continue the existing branch and pull request.")
+        elif why == "max":
+            note = (f"The agent ran longer than {int(self._max_seconds() // 60)} minutes and was stopped. "
+                    "The last lines of its log:\n" + self.api.scrub(tail(self.ws.log) if self.ws else ""))
+            try:
+                self.api.report_need_help(self.run_id, note[-3900:], self.usage())
+                self.outcome = "need help: over the time limit"
+            except ApiError as e:
+                self.outcome = "need-help report failed: " + e.message
+            self.log(self.outcome)
+        elif code == 0:
+            self._give_back("The agent ended without reporting. Continue the existing branch and pull request.")
+        else:
+            last = self.api.scrub(tail(self.ws.log, 15) if self.ws else "")
+            self._give_back(f"The agent exited with code {code} without reporting. The last lines of its log:\n{last}")
+
+    def _reported_directly(self) -> bool:
+        return self.ws is not None and (self.ws.root / "reported.json").is_file()
+
+    # --- heartbeats and the relay ---------------------------------------------------------------------------
+
+    def _heartbeats(self) -> None:
+        while not self.done.wait(self.settings.heartbeat_seconds):
+            if self.reported.is_set():
+                return
+            try:
+                self.api.heartbeat(self.run_id, self.usage())
+            except ApiError as e:
+                if e.status in (404, 409):
+                    if not self.reported.is_set():
+                        self.lost.set()
+                    return
+
+    def _relay(self) -> None:
+        assert self.ws is not None
+        while not self.done.is_set():
+            try:
+                requests = sorted(self.ws.relay.glob("req-*.json"))
+            except OSError:
+                requests = []
+            for path in requests:
+                request = read_json(path)
+                try:
+                    path.unlink()
+                except OSError:
+                    continue
+                if isinstance(request, dict):
+                    reply = self.handle(request)
+                    write_json(self.ws.relay / ("resp-" + str(request.get("id") or "x") + ".json"), reply)
+            self.done.wait(0.1)
+
+    def handle(self, request: dict) -> dict:
+        """One relayed call from `trun …` inside this job: checked, sent with this process's client, answered."""
+        op = str(request.get("op") or "")
+        args = list(request.get("args") or [])
+        kwargs = dict(request.get("kwargs") or {})
+        if op in RELAY_JOB_OPS:
+            if not args or str(args[0]) != self.run_id:
+                return {"ok": False, "status": 403, "message": "That is not this job's run."}
+            if op == "heartbeat":
+                return {"ok": True, "result": {"run_id": self.run_id, "notice": "trun keeps the lease of this job."}}
+            measured = self.usage()
+            if measured is not None:
+                kwargs["usage"] = measured  # measured beats self-reported
+        elif op not in RELAY_OTHER_OPS:
+            return {"ok": False, "status": 400, "message": f"trun does not relay {op}."}
+        try:
+            result = getattr(self.api, op)(*args, **kwargs)
+        except ApiError as e:
+            if op in ENDING_OPS and e.status == 409:
+                self.reported.set()
+            return {"ok": False, "status": e.status, "message": e.message, "data": e.data}
+        except (TypeError, ValueError) as e:
+            return {"ok": False, "status": 400, "message": str(e)}
+        if op in ENDING_OPS:
+            self.reported.set()
+            self.outcome = ("released by the agent" if op == "release" else
+                            "reported " + op.replace("report_", "").replace("_", "-"))
+        return {"ok": True, "result": result}
+
+    # --- merge jobs: no agent -------------------------------------------------------------------------------
+
+    def _merge(self, gh_token: str) -> None:
+        env = job_env(None, self.job, gh_token)
+        method = str(self.job.get("merge_method") or "merge")
+        pulls = self.job.get("pull_requests") or [{"pr_url": self.job.get("pr_url"), "head_sha": self.job.get("head_sha")}]
+        for pull in pulls:
+            url, sha = str(pull.get("pr_url") or ""), str(pull.get("head_sha") or "")
+            self.log(f"gh pr merge {url} --{method} --match-head-commit {sha[:12]}")
+            try:
+                done = gh.run(["pr", "merge", url, "--" + method, "--match-head-commit", sha], env=env, timeout=300)
+                code, output = done.returncode, (done.stderr or done.stdout).strip()
+            except (gh.GhError, OSError, subprocess.SubprocessError) as e:
+                code, output = 1, str(e)
+            if code != 0:
+                error = self.api.scrub(output)[-1500:] or f"gh pr merge exited with {code}"
+                self._report_merge(False, error)
+                return
+        for attempt in range(3):
+            try:
+                result = self.api.report_merge(self.run_id, True)
+                self.outcome = "merged" if result.get("status") == "done" else "merge reported"
+                self.log(self.outcome)
+                return
+            except ApiError as e:
+                if e.status != 400 or attempt == 2:
+                    if e.status == 400:
+                        self._report_merge(False, "gh merged it, but GitHub does not show it merged yet: " + e.message)
+                    else:
+                        self.outcome = "merge report failed: " + e.message
+                        self.log(self.outcome)
+                    return
+                time.sleep(3)
+
+    def _report_merge(self, merged: bool, error: str) -> None:
+        try:
+            result = self.api.report_merge(self.run_id, merged, error)
+            self.outcome = "merge failed (" + str(result.get("status")) + "): " + error.splitlines()[0][:200]
+        except ApiError as e:
+            self.outcome = "merge report failed: " + e.message
+        self.log(self.outcome)
+
+
+def terminate(proc: subprocess.Popen | None) -> None:
+    if proc is not None and proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass

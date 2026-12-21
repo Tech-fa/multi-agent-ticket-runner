@@ -81,10 +81,16 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
               <span className="project-label">Create project</span>
             </Link>
           ) : user && (
-            <Link className="project-item" to="/join" aria-current={section === 'join' ? 'page' : undefined}>
-              <span className="project-mark project-mark-add" aria-hidden="true">+</span>
-              <span className="project-label">{list.length === 0 ? 'Join a project' : 'Your project'}</span>
-            </Link>
+            <>
+              <Link className="project-item" to="/join" aria-current={section === 'join' ? 'page' : undefined}>
+                <span className="project-mark project-mark-add" aria-hidden="true">+</span>
+                <span className="project-label">Join a project</span>
+              </Link>
+              <Link className="project-item" to="/projects/new" aria-current={section === 'new' ? 'page' : undefined}>
+                <span className="project-mark project-mark-add" aria-hidden="true">+</span>
+                <span className="project-label">Create project</span>
+              </Link>
+            </>
           )}
         </nav>
         <div className="sidenav-foot">

@@ -188,3 +188,42 @@ def test_session_cookie_holds_only_the_user_id(client, monkeypatch):
     payload = client.cookies.get("os_ticket_runner").split(".")[0]
     data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
     assert isinstance(data["user_id"], int) and "oauth_state" not in data and "user" not in data
+
+
+# --- the allowlist (ALLOWED_GITHUB_LOGINS) ------------------------------------------------------------------
+
+def test_without_an_allowlist_anyone_with_github_signs_in(client, monkeypatch):  # noqa: F811
+    monkeypatch.delenv("ALLOWED_GITHUB_LOGINS", raising=False)
+    r = github_login(client, monkeypatch, identity("stranger", 501))
+    assert r.status_code == 303 and r.headers["location"] == "/"
+
+
+def test_the_allowlist_keeps_everyone_else_out(client, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("ALLOWED_GITHUB_LOGINS", "Alice, @bob")
+    r = github_login(client, monkeypatch, identity("stranger", 501))
+    assert r.status_code == 303 and r.headers["location"].startswith("/login")
+    assert "allowlist" in r.headers["location"]
+    assert [u["login"] for u in users_rows() if u["github_id"] == 501] == []  # no account made
+    assert github_login(new_client(client), monkeypatch, identity("alice", 502)).headers["location"] == "/"
+    assert github_login(new_client(client), monkeypatch, identity("bob", 503)).headers["location"] == "/"
+    # The admins are always let in.
+    assert github_login(new_client(client), monkeypatch, identity(ADMIN_LOGIN, 504)).headers["location"] == "/"
+
+
+def test_taking_someone_off_the_allowlist_signs_them_out_and_stops_their_tokens(client, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("ALLOWED_GITHUB_LOGINS", "alice")
+    alice = new_client(client)
+    assert github_login(alice, monkeypatch, identity("alice", 502)).headers["location"] == "/"
+    csrf = alice.get("/api/session").json()["csrf"]
+    token = alice.post("/api/tokens", json={"machine": "laptop"}, headers={"X-CSRF-Token": csrf}).json()["token"]
+    monkeypatch.setenv("ALLOWED_GITHUB_LOGINS", "carol")
+    assert alice.get("/api/session").json()["signed_in"] is False
+    r = new_client(client).get("/api/projects", headers={"Authorization": "Bearer " + token})
+    assert r.status_code == 401 and "allowlist" in r.json()["error"]
+    monkeypatch.setenv("ALLOWED_GITHUB_LOGINS", "")  # an empty list lets everyone in again
+    assert new_client(client).get("/api/projects", headers={"Authorization": "Bearer " + token}).status_code == 200
+    # The break-glass admin login never depends on the list.
+    monkeypatch.setenv("ALLOWED_GITHUB_LOGINS", "carol")
+    admin = new_client(client)
+    sign_in(admin)
+    assert admin.get("/api/session").json()["signed_in"] is True

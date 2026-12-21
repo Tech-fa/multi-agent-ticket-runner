@@ -154,6 +154,21 @@ def test_a_stopped_project_still_gives_jobs(team, state):
     assert nxt(db, team["alice"])["ticket"]["key"] == "S-1"
 
 
+def test_no_job_without_push_access_to_the_repository(team, monkeypatch):
+    """The agent pushes with its person's own GitHub login: without write access there is nothing it could do."""
+    from ticket_runner.services import repo_access
+
+    db = team["db"]
+    ticket(db, team["pid"], "S-1")
+    level = {"alice": "read"}
+    monkeypatch.setattr(repo_access, "project_access", lambda project, login, client=None: level.get(login, "write"))
+    with pytest.raises(jobs.JobForbidden, match="alice can only read acme/shop"):
+        nxt(db, team["alice"])
+    assert row(db, "S-1")["status"] == "todo"
+    level["alice"] = "unknown"  # GitHub could not be asked: let them through
+    assert nxt(db, team["alice"])["ticket"]["key"] == "S-1"
+
+
 def test_admin_may_take_jobs_in_any_project(team):
     db = team["db"]
     boss = user(db, "boss", 99, admin=True)

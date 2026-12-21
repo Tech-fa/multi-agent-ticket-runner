@@ -104,7 +104,7 @@ def session_user(db: Connection, request: Request) -> dict | None:
     if hasattr(request.state, "user"):
         return request.state.user
     from ..services.tokens import user_for_token
-    from ..services.users import user_by_id
+    from ..services.users import NOT_ALLOWED, may_sign_in, user_by_id
 
     token = bearer_token(request)
     user = None
@@ -117,6 +117,12 @@ def session_user(db: Connection, request: Request) -> dict | None:
         user_id = request.session.get("user_id")
         if isinstance(user_id, int) and user_id > 0:
             user = user_by_id(db, user_id)
+    # Taken off the allowlist: signed out, and their trun tokens stop working.
+    if user is not None and not may_sign_in(user):
+        if token is not None:
+            raise ApiError(401, NOT_ALLOWED.format(login=str(user.get("login") or "")))
+        request.session.pop("user_id", None)
+        user = None
     request.state.user = user
     return user
 

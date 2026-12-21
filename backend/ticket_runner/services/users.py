@@ -46,8 +46,34 @@ def password_login() -> tuple[str, str] | None:
     return username, password
 
 
+def _logins(name: str) -> set[str]:
+    return {p.strip().lower().lstrip("@") for p in os.environ.get(name, "").replace("\n", ",").split(",") if p.strip() != ""}
+
+
 def admin_logins() -> set[str]:
-    return {p.strip().lower() for p in os.environ.get("ADMIN_GITHUB_LOGINS", "").split(",") if p.strip() != ""}
+    return _logins("ADMIN_GITHUB_LOGINS")
+
+
+def allowed_logins() -> set[str]:
+    """ALLOWED_GITHUB_LOGINS: the GitHub accounts that may sign in. Empty (the default): anyone with GitHub."""
+    return _logins("ALLOWED_GITHUB_LOGINS")
+
+
+def may_sign_in(user_or_login: dict | str) -> bool:
+    """Whether this person may use the server: anyone when no allowlist is set; else the listed logins and the
+    admins. The break-glass login (no GitHub id) always may."""
+    if isinstance(user_or_login, dict):
+        if int(user_or_login.get("github_id") or 0) <= 0:
+            return True
+        login = str(user_or_login.get("login") or "")
+    else:
+        login = user_or_login
+    allowed = allowed_logins()
+    login = login.strip().lower()
+    return not allowed or login in allowed or login in admin_logins()
+
+
+NOT_ALLOWED = "This server only lets in the GitHub accounts on its allowlist. Ask its admin to add {login}."
 
 
 def public_url() -> str:

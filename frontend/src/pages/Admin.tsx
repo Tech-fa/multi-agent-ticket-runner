@@ -8,6 +8,7 @@ import { Avatar, Shell } from '../components/Shell'
 import { useProjects, useSession, useTitle } from '../hooks'
 import type { JoinRequest, Member, Project } from '../types'
 import { useRun } from '../useRun'
+import { GitHubAccess } from '../components/GitHubAccess'
 
 export function AdminPage() {
   const session = useSession()
@@ -55,6 +56,10 @@ function RequestRow({ request }: { request: JoinRequest }) {
       <span className="grow">
         <strong>{request.user.login}</strong> wants to join <strong>{request.project_name}</strong>
         <span className="hint"> · {request.requested_at.slice(0, 10)}</span>
+        {' '}<GitHubAccess level={request.github_access} />
+        {(request.github_access === 'read' || request.github_access === 'none') && (
+          <><br /><span className="hint">Their agent pushes with their own GitHub login: add {request.user.login} to {request.github_repo} with write access on GitHub, or they get no work.</span></>
+        )}
         {request.note !== '' && <><br /><span className="pre-line">{request.note}</span></>}
       </span>
       <form onSubmit={(e) => { e.preventDefault(); void decide('approve') }}>
@@ -92,7 +97,7 @@ function MemberRow({ projectId, member }: { projectId: number; member: Member })
   return (
     <li>
       <Avatar user={member.user} />
-      <span className="grow"><strong>{member.user.login}</strong> <span className="chip">{member.role}</span></span>
+      <span className="grow"><strong>{member.user.login}</strong> <span className="chip">{member.role}</span> <GitHubAccess level={member.github_access} /></span>
       <button type="button" className="secondary" disabled={busy} onClick={() => void run(() => api.put(`/api/projects/${projectId}/members/${member.user.id}`, { role: other }))}>
         Make {other}
       </button>

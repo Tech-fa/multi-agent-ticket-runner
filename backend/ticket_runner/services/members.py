@@ -1,8 +1,8 @@
-"""Project membership: join requests, the admin's decision, owners and members.
+"""Project membership: join requests, the decision on them, owners and members.
 
-One row per (project, user). A user asks to join (pending); the admin approves or rejects. A user can have
-at most one pending or approved membership at a time. Leaving, cancelling a request, or being removed sets
-the row to "left"; asking again reuses the row.
+One row per (project, user). A user asks to join (pending); the instance admin or one of the project's owners
+approves or rejects. A person can be in, and ask to join, any number of projects. Leaving, cancelling a request,
+or being removed sets the row to "left"; asking again reuses the row.
 
 Roles in a project: the instance admin sees and changes everything. An owner changes the project, its
 tickets and requirements. A member reads them (and, in a later step, proposes changes).
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from ..config import now_iso
 from ..db import Connection, fetch_all, fetch_one, lock, transaction
+from .repo_access import project_access
 from .users import is_admin
 
 MEMBER_ROLES = ("owner", "member")
@@ -91,25 +92,21 @@ def add_owner(db: Connection, project_id: int, user_id: int, decided_by: int | N
 
 
 def request_join(db: Connection, user: dict, project_id: int, note: str = "") -> dict:
-    """Ask to join a project. One project at a time: refused while another request or membership is open."""
+    """Ask to join a project. Refused when already in it or already asked."""
     if is_admin(user):
         raise ValueError("The admin already sees every project.")
     note = _clean_note(note)
     user_id = int(user["id"])
     with transaction(db):
-        lock(db, "membership", user_id)  # one project at a time: one request of this person at a time
-        if fetch_one(db, "SELECT id FROM projects WHERE id = :id", {"id": project_id}) is None:
+        lock(db, "membership", user_id)  # one change to this person's memberships at a time
+        project = fetch_one(db, "SELECT id, name FROM projects WHERE id = :id", {"id": project_id})
+        if project is None:
             raise ValueError("That project does not exist.")
-        active = fetch_one(
-            db,
-            """SELECT m.status, p.name FROM project_members m JOIN projects p ON p.id = m.project_id
-               WHERE m.user_id = :u AND m.status IN ('pending', 'approved') LIMIT 1""",
-            {"u": user_id},
-        )
-        if active is not None:
-            what = "a request open for" if active["status"] == "pending" else "already in"
-            raise ValueError("One project at a time: you have " + what + " " + str(active["name"])
-                             + ". Leave it or cancel the request first.")
+        current = membership(db, project_id, user_id)
+        if current is not None and current["status"] == "approved":
+            raise ValueError("You are already in " + str(project["name"]) + ".")
+        if current is not None and current["status"] == "pending":
+            raise ValueError("You already asked to join " + str(project["name"]) + ". Its owners decide.")
         now = now_iso()
         db.execute(
             """INSERT INTO project_members (project_id, user_id, role, status, requested_at, note)
@@ -132,34 +129,33 @@ def leave_project(db: Connection, user_id: int, project_id: int) -> None:
                {"now": now_iso(), "id": int(row["id"])})
 
 
-def pending_requests(db: Connection) -> list[dict]:
+def pending_requests(db: Connection, project_id: int | None = None) -> list[dict]:
+    """Waiting join requests, oldest first: every project's, or one project's (for its owners)."""
+    only = "" if project_id is None else " AND m.project_id = :p"
     rows = fetch_all(
         db,
-        """SELECT m.*, p.name AS project_name, u.login, u.name AS user_name, u.avatar_url
+        """SELECT m.*, p.name AS project_name, p.github_repo, p.installation_id, u.login, u.name AS user_name,
+                  u.avatar_url
            FROM project_members m JOIN projects p ON p.id = m.project_id JOIN users u ON u.id = m.user_id
-           WHERE m.status = 'pending' ORDER BY m.requested_at ASC, m.id ASC""",
+           WHERE m.status = 'pending'""" + only + " ORDER BY m.requested_at ASC, m.id ASC",
+        {} if project_id is None else {"p": project_id},
     )
-    return [{**membership_out(r), "user": _user_summary(r)} for r in rows]
+    # Whether each person can push to the project's repository, so the admin knows whom to add on GitHub.
+    return [{**membership_out(r), "user": _user_summary(r), "github_repo": str(r.get("github_repo") or ""),
+             "github_access": project_access(r, str(r["login"]))} for r in rows]
 
 
-def decide_request(db: Connection, request_id: int, approve: bool, decided_by: int, note: str = "") -> dict:
-    """Approve or reject a pending request."""
+def decide_request(db: Connection, request_id: int, approve: bool, decided_by: int, note: str = "",
+                   project_id: int | None = None) -> dict:
+    """Approve or reject a pending request. project_id: only a request to join that project (an owner deciding)."""
     note = _clean_note(note)
     with transaction(db):
         row = fetch_one(db, "SELECT user_id FROM project_members WHERE id = :id", {"id": request_id})
         if row is not None:
             lock(db, "membership", int(row["user_id"]))
         row = fetch_one(db, "SELECT * FROM project_members WHERE id = :id", {"id": request_id})
-        if row is None or row["status"] != "pending":
+        if row is None or row["status"] != "pending" or (project_id is not None and int(row["project_id"]) != project_id):
             raise ValueError("That request is not pending.")
-        if approve:
-            other = fetch_one(
-                db,
-                "SELECT id FROM project_members WHERE user_id = :u AND status = 'approved' AND id != :id",
-                {"u": int(row["user_id"]), "id": request_id},
-            )
-            if other is not None:
-                raise ValueError("That person is already in another project.")
         db.execute(
             """UPDATE project_members SET status = :status, decided_by = :by, decided_at = :now, decision_note = :note
                WHERE id = :id""",
@@ -172,7 +168,9 @@ def decide_request(db: Connection, request_id: int, approve: bool, decided_by: i
 
 
 def list_members(db: Connection, project_id: int) -> list[dict]:
-    """The approved owners and members of a project, owners first."""
+    """The approved owners and members of a project, owners first, each with their GitHub access to its
+    repository (services/repo_access.py)."""
+    project = fetch_one(db, "SELECT github_repo, installation_id FROM projects WHERE id = :p", {"p": project_id})
     rows = fetch_all(
         db,
         """SELECT m.*, u.login, u.name AS user_name, u.avatar_url FROM project_members m JOIN users u ON u.id = m.user_id
@@ -180,7 +178,8 @@ def list_members(db: Connection, project_id: int) -> list[dict]:
            ORDER BY CASE m.role WHEN 'owner' THEN 0 ELSE 1 END, u.login""",
         {"p": project_id},
     )
-    return [{"user": _user_summary(r), "role": str(r["role"]), "since": str(r.get("decided_at") or "")} for r in rows]
+    return [{"user": _user_summary(r), "role": str(r["role"]), "since": str(r.get("decided_at") or ""),
+             "github_access": project_access(project, str(r["login"]))} for r in rows]
 
 
 def set_member_role(db: Connection, project_id: int, user_id: int, role: str) -> None:

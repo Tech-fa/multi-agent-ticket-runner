@@ -47,11 +47,21 @@ export function ProfilePage() {
   )
 }
 
+/** Where trun's source lives: pipx installs it straight from GitHub, no checkout needed. */
+const TRUN_FROM_GITHUB = 'pipx install "git+https://github.com/Tech-fa/multi-agent-ticket-runner.git#subdirectory=cli"'
+
 /** How to point your own coding agent (Claude Code, Cursor, Codex) at this server with the trun CLI. */
 function ConnectAgent() {
   const server = window.location.origin
+  // The trun this server carries (GET /api/cli): the exact version it expects. Missing on a source checkout.
+  const cli = useQuery({
+    queryKey: ['cli'],
+    queryFn: () => api.get<{ version: string; download: string }>('/api/cli'),
+    retry: false,
+    staleTime: 60 * 60 * 1000,
+  })
   const steps = [
-    ['pip install ./cli', 'from a checkout of ticket-runner: installs the trun command'],
+    [TRUN_FROM_GITHUB, 'installs the trun command from GitHub (Python 3.10 or newer; pip install works too). trun keeps itself up to date after that'],
     ['trun login ' + server, 'opens this site to approve the machine; the API token stays in your keychain'],
     ['trun github', 'checks that gh is signed in; your GitHub token never leaves this machine'],
     ['trun agent claude', 'or cursor, or codex: the agent trun runs for you'],
@@ -66,6 +76,9 @@ function ConnectAgent() {
           <li key={command}><span className="grow"><code>{command}</code><br /><span className="hint">{why}</span></span></li>
         ))}
       </ol>
+      {cli.data && (
+        <p className="hint">Or install the exact version this server expects (trun {cli.data.version}) straight from it: <code>pipx install {server + cli.data.download}</code></p>
+      )}
       <p className="hint">To work in your own agent session instead: <code>trun next</code> prints the brief and the clone&apos;s path, and the agent finishes with <code>trun report …</code>. See <code>docs/agents.md</code>.</p>
     </section>
   )

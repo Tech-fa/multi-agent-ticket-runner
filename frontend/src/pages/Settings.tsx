@@ -2,14 +2,15 @@
 
 import { useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, messageOf, seg } from '../api'
 import { DesignCard } from '../components/Design'
 import { Avatar, Shell } from '../components/Shell'
 import { useSession, useTitle } from '../hooks'
 import { useFlash } from '../flashContext'
-import type { ExportFile, GitHubView, Member, Project, ProjectDetail, ProjectDocument, SkillContent } from '../types'
+import type { ExportFile, GitHubView, JoinRequest, Member, Project, ProjectDetail, ProjectDocument, SkillContent } from '../types'
 import { useRun } from '../useRun'
+import { GitHubAccess } from '../components/GitHubAccess'
 import { useDesign } from '../design'
 
 export function SettingsPage() {
@@ -26,11 +27,6 @@ export function SettingsPage() {
   const canEdit = detail.data?.project.can_edit ?? false
   const isAdmin = session.data?.user?.role === 'admin'
 
-  if (isNew && session.data && !isAdmin) {
-    // Only the admin creates projects.
-    return <Navigate to="/" replace />
-  }
-
   return (
     <Shell projectId={isNew ? 0 : projectId} section={isNew ? 'new' : 'project'} ownFlash>
       <main className="page">
@@ -40,10 +36,10 @@ export function SettingsPage() {
         {detail.data && !canEdit && <p className="hint">You are a member of this project. Its owners change these settings.</p>}
         {!isNew && detail.isPending && <p className="hint">Loading…</p>}
         {!isNew && detail.isError && <p className="error" role="alert">{messageOf(detail.error)}</p>}
-        {isNew && <ProjectForm key="new" />}
+        {isNew && <ProjectForm key="new" isAdmin={isAdmin} />}
         {detail.data && (
           <>
-            <ProjectForm key={'p' + detail.data.project.id + detail.data.project.updated_at} project={detail.data.project} checkouts={detail.data.checkouts} readOnly={!canEdit} />
+            <ProjectForm key={'p' + detail.data.project.id + detail.data.project.updated_at} project={detail.data.project} checkouts={detail.data.checkouts} readOnly={!canEdit} isAdmin={isAdmin} />
             {canEdit && <MemberList projectId={projectId} isAdmin={isAdmin} />}
             <GitHubPanel projectId={projectId} canEdit={canEdit} />
             <DesignCard projectId={projectId} />
@@ -58,7 +54,7 @@ export function SettingsPage() {
   )
 }
 
-/** Owners see who is in their project. Read-only: the admin approves people and sets roles on the Admin page. */
+/** Owners see who is in their project and decide who joins it. The admin sets roles on the Admin page. */
 function MemberList({ projectId, isAdmin }: { projectId: number; isAdmin: boolean }) {
   const members = useQuery({
     queryKey: ['members', projectId],
@@ -68,6 +64,7 @@ function MemberList({ projectId, isAdmin }: { projectId: number; isAdmin: boolea
   return (
     <section className="editor" id="members">
       <h2>Members</h2>
+      <JoinRequests projectId={projectId} />
       {members.isError && <p className="error" role="alert">{messageOf(members.error)}</p>}
       {members.isSuccess && list.length === 0 && <p className="hint">No approved members yet.</p>}
       {list.length > 0 && (
@@ -77,6 +74,7 @@ function MemberList({ projectId, isAdmin }: { projectId: number; isAdmin: boolea
               <Avatar user={m.user} />
               <span className="grow"><strong>{m.user.login}</strong>{m.user.name !== '' && m.user.name !== m.user.login && <span className="hint"> · {m.user.name}</span>}</span>
               <span className="chip">{m.role}</span>
+              <GitHubAccess level={m.github_access} />
               {m.since !== '' && <span className="hint">since <time dateTime={m.since}>{m.since.slice(0, 10)}</time></span>}
             </li>
           ))}
@@ -85,9 +83,45 @@ function MemberList({ projectId, isAdmin }: { projectId: number; isAdmin: boolea
       <p className="hint">
         {isAdmin
           ? <>Approve people and change roles on the <Link to="/admin">Admin page</Link>.</>
-          : 'The admin approves people who ask to join and sets who is an owner.'}
+          : 'You approve people who ask to join. The admin sets who is an owner.'}
       </p>
     </section>
+  )
+}
+
+/** Requests to join this project, for its owners to decide. */
+function JoinRequests({ projectId }: { projectId: number }) {
+  const requests = useQuery({
+    queryKey: ['requests', projectId],
+    queryFn: () => api.get<{ requests: JoinRequest[] }>(`/api/projects/${projectId}/requests`),
+  })
+  const { run, busy } = useRun()
+  const list = requests.data?.requests ?? []
+  if (requests.isError) return <p className="error" role="alert">{messageOf(requests.error)}</p>
+  if (list.length === 0) return null
+  const decide = (id: number, verb: 'approve' | 'reject') =>
+    run(() => api.post(`/api/projects/${projectId}/requests/${id}/${verb}`, {}))
+  return (
+    <>
+      <h3>Asking to join</h3>
+      <ul className="rows member-list">
+        {list.map((r) => (
+          <li key={r.id}>
+            <Avatar user={r.user} />
+            <span className="grow">
+              <strong>{r.user.login}</strong> <GitHubAccess level={r.github_access} />
+              {(r.github_access === 'read' || r.github_access === 'none') && (
+                <><br /><span className="hint">Add {r.user.login} to {r.github_repo} with write access on GitHub, or their agent gets no work.</span></>
+              )}
+              {r.note !== '' && <><br /><span className="pre-line">{r.note}</span></>}
+            </span>
+            <button type="button" disabled={busy} onClick={() => void decide(r.id, 'approve')}>Approve</button>
+            <button type="button" className="danger" disabled={busy} onClick={() => void decide(r.id, 'reject')}>Reject</button>
+          </li>
+        ))}
+      </ul>
+      <h3>Members</h3>
+    </>
   )
 }
 
@@ -101,7 +135,7 @@ function PageFlash() {
   )
 }
 
-function ProjectForm({ project, checkouts = [], readOnly = false }: { project?: Project; checkouts?: ProjectDetail['checkouts']; readOnly?: boolean }) {
+function ProjectForm({ project, checkouts = [], readOnly = false, isAdmin = false }: { project?: Project; checkouts?: ProjectDetail['checkouts']; readOnly?: boolean; isAdmin?: boolean }) {
   const [fields, setFields] = useState({
     name: project?.name ?? '',
     key_prefix: project?.key_prefix ?? 'T',
@@ -161,7 +195,7 @@ function ProjectForm({ project, checkouts = [], readOnly = false }: { project?: 
             This project has a UI and starts with a design theme
           </label>
         </div>
-        <details className="spec" open={legacyInUse && fields.github_repo === ''}>
+        {isAdmin && <details className="spec" open={legacyInUse && fields.github_repo === ''}>
           <summary>Legacy: a checkout on the server{fields.github_repo === '' ? '' : ' (not used: this project has a GitHub repository)'}</summary>
           <p className="hint">Only for a project with no GitHub repository, run by an agent on the server itself. Projects linked to GitHub leave these empty: each person&apos;s agent works in its own checkout.</p>
           <div className="editor-grid">
@@ -183,8 +217,9 @@ function ProjectForm({ project, checkouts = [], readOnly = false }: { project?: 
           ))}
           <p className="hint">Pull requests go to the host of each checkout&apos;s origin remote, GitHub or Bitbucket, with the token that origin URL carries. Set it with <code>git remote set-url origin https://x-token-auth:TOKEN@bitbucket.org/WORKSPACE/REPO.git</code> or <code>https://x-access-token:TOKEN@github.com/OWNER/REPO.git</code>.</p>
           <p className="hint">The Cypress tests directory is a separate checkout, outside the project directory. When it is set, every ticket that can be fully tested in a browser gets Cypress specs written from its requirements, and the report runs them before the ticket can go to review.</p>
-        </details>
+        </details>}
         </fieldset>
+        {!isAdmin && <p className="hint">You need write access to the repository on GitHub: the server checks it with GitHub before it links the project. Everyone who joins needs write access too, since their agent pushes with their own GitHub login.</p>}
         <p className="hint">The GitHub repository is <code>owner/name</code>. The server reads it through its GitHub App, which must be installed on it, and never writes to it. The review threshold is how many pull requests may wait for review before agents review first.</p>
         <p className="hint">With a design theme, the first ticket is the design (a starter theme or one written from your description, under Design below), and other tickets wait until it is merged. Untick it for projects with no UI, such as an API or a library.</p>
         {!readOnly && <button type="submit" disabled={busy}>{project === undefined ? 'Create project' : 'Save'}</button>}

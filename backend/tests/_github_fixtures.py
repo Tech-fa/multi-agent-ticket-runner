@@ -50,7 +50,10 @@ def contents(path: str, text: str, sha: str = "") -> dict:
 
 class FakeGitHub:
     """routes: {"GET /path": body | (status, body) | (status, body, headers) | callable(request) -> httpx.Response}.
-    A missing route is a 404 like GitHub's. requests keeps every request seen."""
+    A missing route is a 404 like GitHub's. requests keeps every request seen.
+
+    A person's access to a repository (GET .../collaborators/{login}/permission) is permissions[login], else
+    default_permission ("write": everyone can push unless a test says otherwise)."""
 
     def __init__(self, routes: dict[str, Any] | None = None, token_ttl: str = "2099-01-01T00:00:00Z") -> None:
         self.routes: dict[str, Any] = {
@@ -58,6 +61,8 @@ class FakeGitHub:
             **(routes or {}),
         }
         self.requests: list[httpx.Request] = []
+        self.permissions: dict[str, str] = {}
+        self.default_permission = "write"
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -65,6 +70,11 @@ class FakeGitHub:
         found = self.routes.get(key + ("?" + request.url.query.decode() if request.url.query else ""))
         if found is None:
             found = self.routes.get(key)
+        if found is None and request.method == "GET" and request.url.path.endswith("/permission") \
+                and "/collaborators/" in request.url.path:
+            login = request.url.path.rsplit("/", 2)[-2]
+            return httpx.Response(200, json={"permission": self.permissions.get(login, self.default_permission),
+                                             "role_name": "write", "user": {"login": login}})
         if found is None:
             return httpx.Response(404, json={"message": "Not Found", "documentation_url": "https://docs.github.com/rest"})
         if callable(found):

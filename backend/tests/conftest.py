@@ -30,4 +30,8 @@ def app_root_in_tmp(tmp_path_factory, monkeypatch, pg_database):
     monkeypatch.setenv("TICKET_RUNNER_ROOT", str(root))
     for name in CLEARED:
         monkeypatch.delenv(name, raising=False)
+    # GitHub access answers are kept per process (services/repo_access.py): none from another test.
+    from ticket_runner.services import repo_access
+
+    repo_access.clear_cache()
     return root

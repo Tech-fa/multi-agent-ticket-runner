@@ -29,7 +29,8 @@ Organization settings → Developer settings instead.
 - **Subscribe to events:** Installation (always on), Installation repositories, Push, Pull request, Pull
   request review, Pull request review comment, Issue comment, Check suite, Check run, Status.
 - **Where can this App be installed:** "Only on this account" is enough when every project repository is
-  under one account.
+  under one account. Choose "Any account" when people create projects for their own repositories (anyone signed
+  in may create a project for a repository they can push to): each of them installs the App on that repository.
 
 After you create it, note the **App ID** and generate a **private key** (a `.pem` file).
 
@@ -81,3 +82,17 @@ ticket-runner backfill-repos
 It reads only the local git config, makes no network call, and skips projects whose origin is not on GitHub.
 Then open each project's settings and save it once with the App installed, or press **Refresh** on its GitHub
 panel.
+
+## Who can push
+
+Agents clone and push with their person's own GitHub login, so everyone who works on a project needs write access
+to its repository on GitHub. The server asks GitHub (`GET /repos/{owner}/{repo}/collaborators/{login}/permission`,
+covered by the Metadata read permission every App has) and:
+
+- lets anyone signed in create a project, or change its repository, only for a repository they can push to (the
+  instance admin is not checked);
+- shows each person's access on join requests and member lists, so the admin knows whom to add on GitHub;
+- gives no job in a project whose repository the person cannot push to (`trun` says whom to ask).
+
+The server never adds anyone on GitHub: add people as collaborators (or to a team) on GitHub yourself.
+

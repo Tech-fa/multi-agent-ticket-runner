@@ -44,14 +44,20 @@ export interface UserSummary {
   avatar_url: string
 }
 
+/** A person's access to the project's GitHub repository: write, read, none, unknown, or '' with no repository. */
+export type GitHubAccessLevel = '' | 'write' | 'read' | 'none' | 'unknown'
+
 export interface JoinRequest extends Membership {
   user: UserSummary
+  github_repo: string
+  github_access: GitHubAccessLevel
 }
 
 export interface Member {
   user: UserSummary
   role: 'owner' | 'member'
   since: string
+  github_access: GitHubAccessLevel
 }
 
 export type BudgetPeriod = 'day' | 'week' | 'month'

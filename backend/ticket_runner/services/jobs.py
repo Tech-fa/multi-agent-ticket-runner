@@ -410,9 +410,11 @@ def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = 
     blocked = budget["exceeded"] and any(k in BLOCKED_KINDS for k in wanted)
     if budget["exceeded"]:
         wanted = [k for k in wanted if k not in BLOCKED_KINDS]
+    # Asked of GitHub before the handout locks anything: projects whose repository this person cannot push to.
+    cannot_push = _projects_without_push(db, user, project_id)
     token = _HANDOUT_LEASE.set(interactive_lease_seconds() if interactive else None)
     try:
-        job = _next_job(db, user, machine, agent, wanted, project_id, now, clean_can(can))
+        job = _next_job(db, user, machine, agent, wanted, project_id, now, clean_can(can), cannot_push)
     finally:
         _HANDOUT_LEASE.reset(token)
     if job is None and blocked:
@@ -420,12 +422,32 @@ def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = 
     return job
 
 
+def _projects_without_push(db: Connection, user: dict, project_id: int | None) -> set[int]:
+    """Ids of this person's projects whose GitHub repository they cannot push to (services/repo_access.py): their
+    agent could clone or push nothing there. When that is every project they could work in, JobForbidden says
+    whom to ask. Unknown (GitHub could not be asked) lets them through."""
+    from .repo_access import NONE, READ, no_access_message, project_access
+
+    projects = [p for p in _job_projects(db, user, project_id) if to_str(p.get("github_repo") or "") != ""]
+    login = to_str(user.get("login") or "")
+    denied: dict[int, tuple[str, str]] = {}
+    for project in projects:
+        level = project_access(project, login)
+        if level in (READ, NONE):
+            denied[int(project["id"])] = (to_str(project["github_repo"]), level)
+    if projects and len(denied) == len(projects):
+        repo, level = next(iter(denied.values()))
+        raise JobForbidden(no_access_message(repo, login, level))
+    return set(denied)
+
+
 def _next_job(db: Connection, user: dict, machine: str, agent: str, wanted: list[str],
-              project_id: int | None, now: datetime, can: list[str] | None = None) -> dict | None:
+              project_id: int | None, now: datetime, can: list[str] | None = None,
+              cannot_push: set[int] | None = None) -> dict | None:
     uid = int(user["id"])
     expire_leases(db, now)  # its own transaction, before the handout takes any project lock
     with transaction(db):
-        projects = _job_projects(db, user, project_id)
+        projects = [p for p in _job_projects(db, user, project_id) if int(p["id"]) not in (cannot_push or set())]
         # One handout at a time per project: the project locks (in id order) before anything is read, so two
         # agents never get the same ticket, review, merge or draft.
         lock_project(db, *[p["id"] for p in projects if project_takes_jobs(p)])

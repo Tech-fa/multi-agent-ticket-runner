@@ -18,6 +18,7 @@ from _api_fixtures import (  # noqa: F401 (fixtures)
     sign_in,
 )
 from _core_fixtures import sample_work_items
+from _github_fixtures import app_env, repo_routes  # noqa: F401 (fixtures)
 
 OWNER_ONLY = "Only a project owner can do this."
 
@@ -83,7 +84,6 @@ def test_member_writes_become_proposals_or_are_refused_and_owner_writes_are_allo
             ("put", f"/api/projects/{pid}", {"name": "Renamed"}),
             ("put", f"/api/projects/{pid}/parallel", {"parallel": 2}),
             ("put", f"/api/projects/{pid}/auto-approve", {"auto_approve": True}),
-            ("put", f"/api/projects/{pid}/cypress-directory", {"cypress_directory": ""}),
             ("post", f"/api/projects/{pid}/start", None),
             ("post", f"/api/projects/{pid}/stop", None),
             ("post", f"/api/projects/{pid}/documents", {"role": "knowledge", "title": "T", "body": "B"}),
@@ -136,10 +136,58 @@ def test_member_writes_become_proposals_or_are_refused_and_owner_writes_are_allo
     assert bob.put(f"/api/tickets/{a_key}", json={"summary": "x"}, headers=boh).status_code == 404
 
 
-def test_only_the_admin_creates_and_deletes_projects(team):
+def test_anyone_creates_a_project_for_a_repository_they_can_push_to(team, app_env):
+    from ticket_runner.services import repo_access
+
+    app_env.routes.update(repo_routes("carol/shop"))
+    carol, cah = team["carol"]
     bob, boh = team["bob"]
-    r = bob.post("/api/projects", json={"name": "Mine"}, headers=boh)
-    assert r.status_code == 403 and r.json()["error"] == "Only the admin can do this."
+    # No repository, or a checkout on the server: the admin's call.
+    r = carol.post("/api/projects", json={"name": "Mine"}, headers=cah)
+    assert r.status_code == 400 and "write access" in r.json()["error"]
+    r = carol.post("/api/projects", json={"name": "Mine", "github_repo": "carol/shop", "directory": "/srv"}, headers=cah)
+    assert r.status_code == 403
+    # A repository they cannot push to.
+    app_env.permissions["carol"] = "read"
+    r = carol.post("/api/projects", json={"name": "Mine", "github_repo": "carol/shop"}, headers=cah)
+    assert r.status_code == 400 and "can only read carol/shop" in r.json()["error"]
+    # Bob, already in Beta, may create a project too (it fails here only on his GitHub access).
+    app_env.permissions["bob"] = "none"
+    r = bob.post("/api/projects", json={"name": "His", "github_repo": "carol/shop"}, headers=boh)
+    assert r.status_code == 400 and "bob has no access to carol/shop" in r.json()["error"]
+    # Write access: created, and Carol owns it.
+    app_env.permissions["carol"] = "write"
+    repo_access.clear_cache()
+    r = carol.post("/api/projects", json={"name": "Mine", "github_repo": "carol/shop", "key_prefix": "M"}, headers=cah)
+    assert r.status_code == 201, r.text
+    assert r.json()["project"]["role"] == "owner"
+    mine = r.json()["project"]["id"]
+    members = carol.get(f"/api/projects/{mine}/members").json()["members"]
+    assert [(m["user"]["login"], m["role"], m["github_access"]) for m in members] == [("carol", "owner", "write")]
+    # As an owner she cannot point it at a repository she cannot push to, nor set a server checkout.
+    app_env.routes.update(repo_routes("acme/secret"))
+    app_env.permissions["carol"] = "none"
+    repo_access.clear_cache()
+    r = carol.put(f"/api/projects/{mine}", json={"github_repo": "acme/secret"}, headers=cah)
+    assert r.status_code == 400 and "has no access to acme/secret" in r.json()["error"]
+    assert carol.put(f"/api/projects/{mine}", json={"directory": "/srv"}, headers=cah).status_code == 403
+    assert carol.put(f"/api/projects/{mine}/cypress-directory", json={"cypress_directory": "/x"}, headers=cah).status_code == 403
+    assert carol.put(f"/api/projects/{mine}", json={"name": "Renamed"}, headers=cah).status_code == 200
+
+
+def test_join_requests_show_github_access(team, app_env):
+    app_env.routes.update(repo_routes("acme/alpha"))
+    admin, ah = team["admin"]
+    carol, cah = team["carol"]
+    assert admin.put(f"/api/projects/{team['alpha']}", json={"github_repo": "acme/alpha"}, headers=ah).status_code == 200
+    app_env.permissions["carol"] = "read"
+    assert carol.post(f"/api/projects/{team['alpha']}/join", json={}, headers=cah).status_code == 201
+    [request] = admin.get("/api/admin/requests").json()["requests"]
+    assert request["github_repo"] == "acme/alpha" and request["github_access"] == "read"
+
+
+def test_only_the_admin_deletes_projects(team):
+    bob, boh = team["bob"]
     assert bob.delete(f"/api/projects/{team['beta']}?confirm=yes", headers=boh).status_code == 403
     admin, ah = team["admin"]
     r = admin.post("/api/projects", json={"name": "Gamma", "key_prefix": "G"}, headers=ah)
@@ -153,27 +201,51 @@ def test_only_the_admin_creates_and_deletes_projects(team):
     db.close()
 
 
-def test_one_project_at_a_time(team):
+def test_people_can_be_in_many_projects(team):
     carol, cah = team["carol"]
     alice, alh = team["alice"]
     admin, ah = team["admin"]
     alpha, beta = team["alpha"], team["beta"]
     r = carol.post(f"/api/projects/{alpha}/join", json={"note": "hi"}, headers=cah)
     assert r.status_code == 201 and r.json()["membership"]["status"] == "pending"
-    r = carol.post(f"/api/projects/{beta}/join", json={}, headers=cah)
-    assert r.status_code == 400 and r.json()["error"].startswith("One project at a time")
-    r = alice.post(f"/api/projects/{beta}/join", json={}, headers=alh)
-    assert r.status_code == 400 and "already in Alpha" in r.json()["error"]
+    assert carol.post(f"/api/projects/{beta}/join", json={}, headers=cah).status_code == 201  # a second request
+    r = carol.post(f"/api/projects/{alpha}/join", json={}, headers=cah)
+    assert r.status_code == 400 and r.json()["error"].startswith("You already asked to join Alpha")
+    # Alice is in Alpha and may join Beta too, but not Alpha again.
+    r = alice.post(f"/api/projects/{alpha}/join", json={}, headers=alh)
+    assert r.status_code == 400 and r.json()["error"] == "You are already in Alpha."
+    beta_request = alice.post(f"/api/projects/{beta}/join", json={}, headers=alh).json()["membership"]["id"]
+    assert admin.post(f"/api/admin/requests/{beta_request}/approve", json={}, headers=ah).status_code == 200
+    assert sorted(p["name"] for p in alice.get("/api/projects").json()["projects"]) == ["Alpha", "Beta"]
     assert admin.post(f"/api/projects/{beta}/join", json={}, headers=ah).json()["error"] == \
         "The admin already sees every project."
-    # Cancelling the request frees Carol to ask elsewhere.
-    assert carol.post(f"/api/projects/{alpha}/leave", headers=cah).status_code == 200
-    assert carol.post(f"/api/projects/{beta}/join", json={}, headers=cah).status_code == 201
-    # Leaving an approved project frees Alice too, and hides the project from her.
+    # Leaving one keeps the other.
     assert alice.post(f"/api/projects/{alpha}/leave", headers=alh).status_code == 200
     assert alice.get(f"/api/projects/{alpha}/board").status_code == 404
-    assert alice.get("/api/projects").json()["projects"] == []
+    assert [p["name"] for p in alice.get("/api/projects").json()["projects"]] == ["Beta"]
     assert alice.post(f"/api/projects/{alpha}/leave", headers=alh).status_code == 400
+
+
+def test_owners_decide_requests_to_join_their_project(team):
+    carol, cah = team["carol"]
+    alice, alh = team["alice"]
+    bob, boh = team["bob"]  # owner of Beta
+    alpha, beta = team["alpha"], team["beta"]
+    to_beta = carol.post(f"/api/projects/{beta}/join", json={"note": "Let me in"}, headers=cah).json()["membership"]["id"]
+    to_alpha = carol.post(f"/api/projects/{alpha}/join", json={}, headers=cah).json()["membership"]["id"]
+    # Bob sees and decides Beta's requests only; a plain member of a project decides nothing.
+    [seen] = bob.get(f"/api/projects/{beta}/requests").json()["requests"]
+    assert (seen["user"]["login"], seen["note"]) == ("carol", "Let me in")
+    assert bob.get(f"/api/projects/{alpha}/requests").status_code == 404  # not his project
+    assert alice.get(f"/api/projects/{alpha}/requests").status_code == 403
+    r = bob.post(f"/api/projects/{beta}/requests/{to_alpha}/approve", json={}, headers=boh)
+    assert r.status_code == 400 and r.json()["error"] == "That request is not pending."  # Alpha's, not Beta's
+    assert alice.post(f"/api/projects/{alpha}/requests/{to_alpha}/approve", json={}, headers=alh).status_code == 403
+    r = bob.post(f"/api/projects/{beta}/requests/{to_beta}/approve", json={}, headers=boh)
+    assert r.status_code == 200 and r.json()["notice"] == "Approved the request."
+    assert carol.get(f"/api/projects/{beta}/board").json()["role"] == "member"
+    assert bob.get(f"/api/projects/{beta}/requests").json()["requests"] == []
+    assert carol.get(f"/api/projects/{alpha}/board").status_code == 404  # still waiting there
 
 
 def test_join_approve_and_reject(team):
@@ -188,7 +260,7 @@ def test_join_approve_and_reject(team):
     assert [(m["project_name"], m["status"], m["note"]) for m in state["memberships"]] == [("Beta", "pending", "I can help.")]
     assert carol.get(f"/api/projects/{beta}/board").status_code == 404  # not before approval
 
-    # Only the admin sees and decides requests.
+    # The admin inbox is the admin's (owners decide their own project's requests elsewhere).
     assert alice.get("/api/admin/requests").status_code == 403
     assert alice.post(f"/api/admin/requests/{request_id}/approve", json={}, headers=alh).status_code == 403
     pending = admin.get("/api/admin/requests").json()["requests"]

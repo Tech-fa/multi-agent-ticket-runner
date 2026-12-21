@@ -64,7 +64,7 @@ TAGS = [
     {"name": "tokens", "description": "API tokens for scripts and `trun`."},
     {"name": "device", "description": "The device login behind `trun login`."},
     {"name": "projects", "description": "Create, read, change and delete projects."},
-    {"name": "members", "description": "Join projects; the admin decides requests and roles."},
+    {"name": "members", "description": "Join projects; owners (or the admin) decide requests, the admin sets roles."},
     {"name": "requirements", "description": "The requirement catalogue of a project, and drafting tickets from it."},
     {"name": "imports", "description": "Import and export work items and requirements files."},
     {"name": "proposals", "description": "Members' changes waiting for an owner."},

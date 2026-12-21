@@ -72,6 +72,9 @@ def github_callback(request: Request, code: str = "", state: str = "", error: st
         return _to_login("GitHub sent no code. Try again.")
     try:
         identity = users.github_identity(code, callback_url(request))
+        login = str(identity.get("login") or "")
+        if login and not users.may_sign_in(login):  # no account is made for someone not on the allowlist
+            return _to_login(users.NOT_ALLOWED.format(login=login))
         user = users.upsert_github_user(db, identity)
     except (ValueError, RuntimeError) as e:
         return _to_login(str(e))

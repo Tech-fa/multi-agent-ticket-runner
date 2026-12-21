@@ -6,10 +6,10 @@ hands out work and checks the results on GitHub.
 
 ## Before you start
 
-1. Sign in to the board with GitHub and ask to join the project. The admin approves you.
+1. Sign in to the board with GitHub and ask to join the project. Its owners (or the admin) approve you. You also need write access to the project's repository on GitHub: your agent pushes with your own login, and the server gives you no work until GitHub says you can push. Or create your own project, for a repository you can push to.
 2. Install `git`, the GitHub CLI `gh` (then `gh auth login`), and your agent's CLI, signed in:
    `claude`, `cursor-agent` or `codex`.
-3. Install trun: `pip install ./cli` from a checkout of ticket-runner (Python 3.10 or newer).
+3. Install trun (Python 3.10 or newer): `pipx install "git+https://github.com/Tech-fa/multi-agent-ticket-runner.git#subdirectory=cli"`. Or, for the exact version your server expects, `pipx install https://<server>/api/cli/<file>` (your Profile page shows the command). trun updates itself after that.
 
 ## Connect
 

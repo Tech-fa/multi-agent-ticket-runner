@@ -6,9 +6,9 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 
 from ...db import Connection
-from ..deps import SIGNED_IN, AdminUser, Db, ok, project_or_404, require_project_member, user_of
+from ..deps import SIGNED_IN, AdminUser, Db, ok, project_or_404, require_project_member, require_project_owner, user_of
 from ..forms import read_body, text
-from ..openapi import ADMIN, ANY, MEMBER, SIGNED_IN_ERRORS, describe
+from ..openapi import ADMIN, ANY, MEMBER, OWNER, SIGNED_IN_ERRORS, describe
 from .. import schemas as s
 from ..schemas import json_body
 
@@ -26,7 +26,8 @@ def project_directory(db: Connection = Db):
 
 @router.post("/projects/{project_id}/join", status_code=201, summary="Ask to join a project", response_model=s.JoinOut,
              openapi_extra=json_body(s.JoinIn, required=False),
-             description=describe(ANY, "The admin approves or rejects the request (POST /api/admin/requests/{id}/approve)."))
+             description=describe(ANY, "The project's owners (or the admin) approve or reject the request "
+                                       "(POST /api/projects/{project_id}/requests/{id}/approve)."))
 async def project_join(project_id: int, request: Request, db: Connection = Db):
     from ...services.members import membership_out, request_join
 
@@ -34,7 +35,7 @@ async def project_join(project_id: int, request: Request, db: Connection = Db):
     body, _ = await read_body(request)
     row = request_join(db, user_of(request), project_id, text(body, "note"))
     return ok({"membership": membership_out({**row, "project_name": project["name"]}),
-               "notice": "Asked to join " + str(project["name"]) + ". The admin decides."}, 201)
+               "notice": "Asked to join " + str(project["name"]) + ". Its owners decide."}, 201)
 
 
 @router.post("/projects/{project_id}/leave", summary="Leave a project", response_model=s.NoticeOut, description=describe(ANY))
@@ -78,6 +79,39 @@ def project_member_remove(project_id: int, user_id: int, db: Connection = Db, ad
     project_or_404(db, project_id)
     remove_member(db, project_id, user_id, int(admin["id"]))
     return ok({"members": list_members(db, project_id), "notice": "Removed them from the project."})
+
+
+# --- a project's own requests, decided by its owners ------------------------------------------------------
+
+@router.get("/projects/{project_id}/requests", summary="List a project's pending join requests",
+            response_model=s.JoinRequestsOut, description=describe(OWNER, "Oldest first, with each person's GitHub access."))
+def project_requests(project_id: int, request: Request, db: Connection = Db):
+    from ...services.members import pending_requests
+
+    require_project_owner(db, request, project_id)
+    return ok({"requests": pending_requests(db, project_id)})
+
+
+async def _owner_decides(project_id: int, request_id: int, approve: bool, request: Request, db: Connection):
+    from ...services.members import decide_request
+
+    require_project_owner(db, request, project_id)
+    body, _ = await read_body(request)
+    decide_request(db, request_id, approve, int(user_of(request)["id"]), text(body, "note"), project_id)
+    return ok({"id": request_id, "notice": "Approved the request." if approve else "Rejected the request."})
+
+
+@router.post("/projects/{project_id}/requests/{request_id}/approve", summary="Approve a request to join your project",
+             response_model=s.IdNotice, openapi_extra=json_body(s.NoteIn, required=False),
+             description=describe(OWNER, "The person joins as a member."))
+async def project_request_approve(project_id: int, request_id: int, request: Request, db: Connection = Db):
+    return await _owner_decides(project_id, request_id, True, request, db)
+
+
+@router.post("/projects/{project_id}/requests/{request_id}/reject", summary="Reject a request to join your project",
+             response_model=s.IdNotice, openapi_extra=json_body(s.NoteIn, required=False), description=describe(OWNER))
+async def project_request_reject(project_id: int, request_id: int, request: Request, db: Connection = Db):
+    return await _owner_decides(project_id, request_id, False, request, db)
 
 
 # --- the admin's inbox -------------------------------------------------------------------------------

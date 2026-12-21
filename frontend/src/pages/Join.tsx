@@ -1,5 +1,4 @@
-// Join a project: pick one from the directory and ask; see the request while it waits; leave or cancel.
-// One project at a time.
+// Your projects: the ones you are in or asked to join (leave or cancel), and a form to ask to join another.
 
 import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -17,30 +16,33 @@ interface Directory {
 export function JoinPage() {
   const session = useSession()
   const directory = useQuery({ queryKey: ['directory'], queryFn: () => api.get<Directory>('/api/projects/directory') })
-  useTitle('Join a project')
+  useTitle('Your projects')
   const memberships = session.data?.memberships ?? []
-  const active = memberships.find((m) => m.status === 'approved') ?? memberships.find((m) => m.status === 'pending')
-  const rejected = active === undefined ? memberships.find((m) => m.status === 'rejected') : undefined
+  const current = memberships.filter((m) => m.status === 'approved' || m.status === 'pending')
+  const taken = new Set(current.map((m) => m.project_id))
+  const rejected = memberships.filter((m) => m.status === 'rejected')
+  const open = (directory.data?.projects ?? []).filter((p) => !taken.has(p.id))
   const isAdmin = session.data?.user?.role === 'admin'
 
   return (
     <Shell section="join">
       <main className="page">
-        <h1>{active?.status === 'approved' ? 'Your project' : 'Join a project'}</h1>
+        <h1>Your projects</h1>
         {session.isPending && <p className="hint">Loading…</p>}
         {isAdmin && <p className="lede">You are the admin: you see every project already.</p>}
-        {!isAdmin && active !== undefined && <Current membership={active} />}
-        {!isAdmin && active === undefined && session.data && (
+        {!isAdmin && session.data && (
           <>
-            <p className="lede">Pick the project you want to work on. The admin approves each request. You can be in one project at a time.</p>
-            {rejected && (
-              <p className="banner" role="status">
-                Your request to join {rejected.project_name} was declined{rejected.decision_note !== '' ? ': ' + rejected.decision_note : '.'}
+            {current.map((m) => <Current key={m.project_id} membership={m} />)}
+            {rejected.map((m) => (
+              <p key={m.project_id} className="banner" role="status">
+                Your request to join {m.project_name} was declined{m.decision_note !== '' ? ': ' + m.decision_note : '.'}
               </p>
-            )}
+            ))}
+            <h2>Join a project</h2>
+            <p className="lede">Ask to join as many projects as you like. Each project&apos;s owners approve its requests. You can also <Link to="/projects/new">create a project</Link> for a GitHub repository you can push to.</p>
             {directory.isError && <p className="error" role="alert">{messageOf(directory.error)}</p>}
-            {directory.data && directory.data.projects.length === 0 && <p className="hint">There are no projects yet. Ask the admin to create one.</p>}
-            {directory.data && directory.data.projects.length > 0 && <JoinForm projects={directory.data.projects} />}
+            {directory.data && open.length === 0 && <p className="hint">There is no other project to join right now.</p>}
+            {open.length > 0 && <JoinForm key={open.map((p) => p.id).join(',')} projects={open} />}
           </>
         )}
       </main>
@@ -65,7 +67,7 @@ function JoinForm({ projects }: { projects: Directory['projects'] }) {
           {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
       </label>
-      <label htmlFor="join-note">Note for the admin <span className="hint">optional</span>
+      <label htmlFor="join-note">Note for the owners <span className="hint">optional</span>
         <textarea id="join-note" rows={3} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
       </label>
       <button type="submit" disabled={busy || projectId === ''}>Ask to join</button>
@@ -83,7 +85,7 @@ function Current({ membership }: { membership: Membership }) {
       <h2>{membership.project_name}</h2>
       {pending ? (
         <>
-          <p>Waiting for the admin to approve your request (sent {membership.requested_at.slice(0, 10)}).</p>
+          <p>Waiting for the project's owners to approve your request (sent {membership.requested_at.slice(0, 10)}).</p>
           {membership.note !== '' && <p className="hint">Your note: {membership.note}</p>}
           <button type="button" className="secondary" disabled={busy} onClick={() => void leave()}>Cancel the request</button>
         </>

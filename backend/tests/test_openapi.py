@@ -63,7 +63,7 @@ def test_every_route_has_its_own_summary_and_auth_is_documented(client):  # noqa
     assert doc["paths"]["/api/session"]["get"]["security"] == []
     assert doc["paths"]["/api/device/start"]["post"]["security"] == []
     assert "security" not in doc["paths"]["/api/projects"]["post"]  # the document's default: signed in
-    assert "admin only" in doc["paths"]["/api/projects"]["post"]["description"]
+    assert "any signed-in user" in doc["paths"]["/api/projects"]["post"]["description"]
 
 
 def test_docs_page_is_public_with_its_own_csp(client):  # noqa: F811
@@ -109,11 +109,11 @@ def test_a_bad_setting_creates_nothing_and_asks_github_nothing(client, app_env):
     assert app_env.paths() == []
 
 
-def test_only_the_admin_creates_projects(client, monkeypatch):  # noqa: F811
+def test_a_project_without_a_repository_is_the_admins(client, monkeypatch):  # noqa: F811
     other = new_client(client)
     oh = login_as(other, monkeypatch, "pat", 42)
     r = other.post("/api/projects", json={"name": "Mine"}, headers=oh)
-    assert r.status_code == 403 and r.json() == {"error": "Only the admin can do this."}
+    assert r.status_code == 400 and "write access" in r.json()["error"]
 
 
 # --- docs/getting-started.md -------------------------------------------------------------------------------------

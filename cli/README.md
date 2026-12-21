@@ -12,7 +12,8 @@ The job protocol it speaks is in `docs/agents-protocol.md`; the short teammate g
 Python 3.10 or newer, `git`, and the GitHub CLI `gh` (signed in with `gh auth login`).
 
 ```sh
-pip install ./cli            # or: pipx install ./cli
+pipx install "git+https://github.com/Tech-fa/multi-agent-ticket-runner.git#subdirectory=cli"
+# or, from a checkout: pipx install ./cli
 trun --help
 ```
 
@@ -63,7 +64,7 @@ trun work                                # take jobs until Ctrl-C
 | `trun propose ticket --title … [--body-file F] [--bug-of KEY] [--reason …]` | A new ticket. |
 | `trun propose edit KEY --field value … [--field-file F]` | Changes fields of a ticket. trun reads the ticket's form (`GET /api/tickets/KEY`), merges your fields over it, and sends it. `--description-file notes.md` reads a field from a file. |
 | `trun propose requirement --text … [--kind …] [--priority …] [--id …] [--edit ID]` | A new requirement, or a change to one. |
-| `trun project create --name … [--repo owner/name] [--base main] [--prefix T] [--parallel N] [--review-threshold N] [--json]` | Admin: creates a project (you become its first owner). The GitHub App must be installed on the repository. |
+| `trun project create --name … [--repo owner/name] [--base main] [--prefix T] [--parallel N] [--review-threshold N] [--json]` | Creates a project (you become its first owner) for a GitHub repository you can push to, with the GitHub App installed on it. Only the admin may leave out `--repo`. |
 | `trun project list [--json]` / `trun project show ID [--json]` | The projects you are in, and one project's settings and your role. |
 | `trun requirement add --project ID --kind K --text … [--priority must\|should\|could] [--area A] [--id ID] [--source …] [--reason …] [--json]` | Adds a requirement (kinds: functional, non-functional, business, constraint, interface, data, transition). An owner's is added; a member's becomes a proposal, and trun says which. |
 | `trun requirement list --project ID [--kind K] [--state S] [--json]` | The requirements with the state of the tickets that deliver them. |

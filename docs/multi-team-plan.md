@@ -19,7 +19,7 @@ GitHub credentials.
 | Where work happens | On each person's machine, in a temporary clone per ticket, removed afterwards. |
 | Project skills | Live in the repository. Agents read them from their clone and update them **in the PR**. The project tab shows them read-only, fetched from GitHub. |
 | Runner rules | The standing ticket rules (today's `docs/skill.md`) are served by the server inside every brief. |
-| Sign-in | GitHub OAuth, identity only. Users ask to join one project at a time. The admin approves. |
+| Sign-in | GitHub OAuth, identity only. Users ask to join any number of projects. The project's owners (or the admin) approve. |
 | Roles | Instance **admin**, project **owner(s)** and **member**. Owners change tickets and requirements directly. Members and their agents **propose** changes, and an owner approves them. |
 | Token usage | `trun` measures it from the agent's own output for every job, rather than asking the model to self-report, and sends it with the report. A Usage dashboard shows it per user, project, ticket and period. |
 | Project config | One `ticket-runner.yml` in the repo says how to work there: prerequisites, skills, setup, test, services, cleanup and PR rules. It is changed through PRs. |
@@ -107,8 +107,8 @@ agent's word for it.
 
 - **GitHub OAuth login.** Scope `read:user` only, which proves who you are and grants no repo access. Admins
   come from `ADMIN_GITHUB_LOGINS`.
-- **Join requests.** A signed-in user picks a project and asks to join. The admin approves or rejects on an
-  Admin page. A user has at most one approved project at a time for now.
+- **Join requests.** A signed-in user picks a project and asks to join; they may be in any number of projects.
+  The project's owners approve or reject in its Settings, and the admin can on the Admin page.
 - **`trun login`** uses a device-style flow: the CLI shows a code, you approve it in the browser, and the server
   issues an API token for that machine. Tokens are stored hashed, listed per machine, and can be revoked.
 - **The board** shows on each card the GitHub avatar and login, the agent (Claude Code, Cursor or Codex), the
