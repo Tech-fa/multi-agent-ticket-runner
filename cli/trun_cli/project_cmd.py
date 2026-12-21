@@ -8,8 +8,10 @@ only the admin creates projects; an owner's requirement is added directly and a 
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Optional
 
+import click
 import typer
 
 from .client import ApiError
@@ -52,6 +54,57 @@ def project_line(p: dict) -> str:
     if p.get("github_repo") and not p.get("installed"):
         repo += " (App not installed)"
     return f"{p.get('id')}  {p.get('name')}  {repo}  [{p.get('role') or '-'}]"
+
+
+def project_slug(name: str) -> str:
+    """The slug used in export filenames (same rules as the server)."""
+    slug = re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")
+    return slug[:60].strip("-") or "project"
+
+
+def _project_matches(projects: list[dict], hint: str) -> list[dict]:
+    hint = hint.strip()
+    if not hint:
+        return []
+    if hint.isdigit():
+        pid = int(hint)
+        return [p for p in projects if int(p.get("id") or 0) == pid]
+    low = hint.lower()
+    by_slug = [p for p in projects if project_slug(str(p.get("name") or "")).lower() == low]
+    if by_slug:
+        return by_slug
+    return [p for p in projects if str(p.get("name") or "").lower() == low]
+
+
+def _project_choices(projects: list[dict]) -> str:
+    return ", ".join(f"{project_slug(str(p.get('name') or ''))} ({p.get('name')}, id {p.get('id')})" for p in projects)
+
+
+def choose_work_project(projects: list[dict], hint: str | None) -> dict:
+    """The project for one `trun work` or `trun next` session: from --project (id, slug or name), or asked once."""
+    main = _main()
+    if not projects:
+        main.fail("You are not in any project yet. Ask to join one in the web app.")
+    if hint is not None and hint.strip():
+        matches = _project_matches(projects, hint)
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            main.fail(f"{hint!r} matches more than one project: {_project_choices(matches)}.")
+        main.fail(f"No project matches {hint!r}. Your projects: {_project_choices(projects)}.")
+    if len(projects) == 1:
+        return projects[0]
+    _say("Choose a project for this session (jobs from the others are not taken):")
+    for p in projects:
+        _say(f"  {p.get('id')}  {p.get('name')}  ({project_slug(str(p.get('name') or ''))})")
+    try:
+        answer = typer.prompt("Project (id, slug or name)", default="")
+    except click.exceptions.Abort:
+        main.fail("Cancelled.")
+    matches = _project_matches(projects, answer)
+    if len(matches) != 1:
+        main.fail(f"Choose one project. Your projects: {_project_choices(projects)}.")
+    return matches[0]
 
 
 # --- trun project -------------------------------------------------------------------------------------------------
