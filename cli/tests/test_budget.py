@@ -41,6 +41,7 @@ def ready(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(gh, "gh_bin", lambda: "/usr/bin/gh")
     monkeypatch.setenv("TRUN_TOKEN", "tr_x")
     config.update(server="https://t.example", agent="claude", accepted_unattended=True)
+    monkeypatch.setattr(Api, "projects", lambda self: [{"id": 1, "name": "Test"}])
 
 
 def fake_clock(monkeypatch):
@@ -207,6 +208,8 @@ def test_next_exit_code_3_from_the_servers_429(tmp_path, monkeypatch):
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/me/budget":
             return httpx.Response(404, json={"error": "Not found."})
+        if request.url.path == "/api/projects":
+            return httpx.Response(200, json={"projects": [{"id": 1, "name": "Test"}]})
         assert request.url.path == "/api/jobs/next"
         return httpx.Response(429, json={"error": MESSAGE, "reason": "budget", "budget": status(True)},
                               headers={"Retry-After": "60"})
