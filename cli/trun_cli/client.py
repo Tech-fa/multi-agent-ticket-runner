@@ -39,6 +39,17 @@ class BudgetReached(ApiError):
         self.budget = budget
 
 
+class UpdateRequired(Exception):
+    """The server needs a newer trun (it answered 426 {reason: "update"}). Not an ApiError on purpose: the places
+    that retry on an ApiError must not swallow it. main() installs version from download and starts again."""
+
+    def __init__(self, version: str, download: str, message: str = "", server: str = "") -> None:
+        super().__init__(message or f"This server needs trun {version}.")
+        self.version = version
+        self.download = download
+        self.server = server
+
+
 def _default_http(server: str) -> httpx.Client:
     return httpx.Client(base_url=server, timeout=httpx.Timeout(120.0, connect=15.0),
                         headers={"User-Agent": "trun/" + __version__}, follow_redirects=False)
@@ -72,6 +83,8 @@ class Api:
         self._http = http
         self._secrets: set[str] = set()
         self._lock = threading.Lock()
+        # The trun version the server expects (its X-Trun-Version header), "" until a response said it.
+        self.expected_version = ""
 
     # --- plumbing -------------------------------------------------------------------------------------------
 
@@ -127,6 +140,17 @@ class Api:
                                          files=files, data=data)
         except httpx.HTTPError as e:
             raise ApiError(0, f"Could not reach {self.server}: {e}") from None
+        expected = str(response.headers.get("x-trun-version") or "")
+        if expected:
+            self.expected_version = expected
+        if response.status_code == 426:
+            try:
+                refusal = response.json() or {}
+            except ValueError:
+                refusal = {}
+            if isinstance(refusal, dict) and refusal.get("reason") == "update":
+                raise UpdateRequired(str(refusal.get("version") or expected), str(refusal.get("download") or ""),
+                                     str(refusal.get("error") or ""), self.server)
         if raw:
             if response.status_code >= 400:
                 message = ""
@@ -164,6 +188,10 @@ class Api:
         return self._request("GET", "/api/session")
 
     # --- jobs -----------------------------------------------------------------------------------------------
+
+    def download_cli(self, path: str) -> bytes:
+        """The trun wheel the server serves (public, no token sent)."""
+        return self._request("GET", path, auth=False, raw=True)
 
     def next_job(self, machine: str, agent: str, kinds: list[str] | None = None, project_id: int | None = None,
                  interactive: bool = False, can: list[str] | None = None) -> dict | None:

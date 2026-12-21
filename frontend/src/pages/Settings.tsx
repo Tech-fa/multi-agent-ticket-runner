@@ -109,8 +109,6 @@ function ProjectForm({ project, checkouts = [], readOnly = false }: { project?: 
     base_branch: project?.base_branch ?? 'main',
     checkout_skill: project?.checkout_skill ?? '',
     cypress_directory: project?.cypress_directory ?? '',
-    parallel: String(project?.parallel ?? 1),
-    auto_approve: project?.auto_approve ?? false,
     needs_design: project?.needs_design ?? true,
     github_repo: project?.github_repo ?? '',
     review_threshold: String(project?.review_threshold ?? 3),
@@ -125,7 +123,7 @@ function ProjectForm({ project, checkouts = [], readOnly = false }: { project?: 
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    const body = { ...fields, parallel: Number(fields.parallel), review_threshold: Number(fields.review_threshold) }
+    const body = { ...fields, review_threshold: Number(fields.review_threshold) }
     if (project === undefined) {
       const result = await run(() => api.post<{ project: Project; notice: string }>('/api/projects', body))
       if (result !== undefined) {
@@ -155,15 +153,8 @@ function ProjectForm({ project, checkouts = [], readOnly = false }: { project?: 
           <label htmlFor="base">Base branch
             <input id="base" value={fields.base_branch} onChange={set('base_branch')} />
           </label>
-          <label htmlFor="parallel-limit">Tickets at a time
-            <input id="parallel-limit" type="number" min={1} max={8} required value={fields.parallel} onChange={set('parallel')} />
-          </label>
           <label htmlFor="review-threshold">Review threshold
             <input id="review-threshold" type="number" min={1} max={50} required value={fields.review_threshold} onChange={set('review_threshold')} />
-          </label>
-          <label className="check span-2" htmlFor="auto-approve">
-            <input id="auto-approve" type="checkbox" checked={fields.auto_approve} onChange={(e) => setFields((f) => ({ ...f, auto_approve: e.target.checked }))} />
-            Auto-approve finished tickets
           </label>
           <label className="check span-2" htmlFor="needs-design">
             <input id="needs-design" type="checkbox" checked={fields.needs_design} onChange={(e) => setFields((f) => ({ ...f, needs_design: e.target.checked }))} />
@@ -196,8 +187,6 @@ function ProjectForm({ project, checkouts = [], readOnly = false }: { project?: 
         </fieldset>
         <p className="hint">The GitHub repository is <code>owner/name</code>. The server reads it through its GitHub App, which must be installed on it, and never writes to it. The review threshold is how many pull requests may wait for review before agents review first.</p>
         <p className="hint">With a design theme, the first ticket is the design (a starter theme or one written from your description, under Design below), and other tickets wait until it is merged. Untick it for projects with no UI, such as an API or a library.</p>
-        <p className="hint">Auto-approve merges a ticket's pull request as soon as its checks pass, and marks the ticket done. Leave it off and the ticket waits in review until the pull request is approved.</p>
-        <p className="hint">Tickets at a time is how many of this project&apos;s tickets can be worked on together. A ticket still waits until every dependency is done.</p>
         {!readOnly && <button type="submit" disabled={busy}>{project === undefined ? 'Create project' : 'Save'}</button>}
       </form>
     </section>

@@ -17,7 +17,8 @@ import click
 import typer
 
 from . import adapters, config, gh, jobrun
-from .client import Api, ApiError, BudgetReached
+from . import selfupdate
+from .client import Api, ApiError, BudgetReached, UpdateRequired
 from .relay import RelayApi, parent_alive
 from .workspace import GitError, Workspace, git
 
@@ -457,6 +458,13 @@ def work(project: Optional[int] = typer.Option(None, "--project", help="Only thi
             thread = threading.Thread(target=runner.run, name="job-" + jobrun.job_key(job), daemon=False)
             thread.start()
             running.append(thread)
+    except UpdateRequired:
+        # No new job on this version. The running ones finish (their calls are still accepted), then main()
+        # updates trun and starts `trun work` again.
+        running = [t for t in running if t.is_alive()]
+        if running:
+            say(f"The server needs a newer trun: finishing the {len(running)} running job(s) first, then updating.")
+        raise
     finally:
         for t in running:
             t.join()
@@ -1011,7 +1019,14 @@ def config_show() -> None:
 
 
 def main() -> None:
-    app()
+    try:
+        app()
+    except UpdateRequired as e:
+        # The server needs a newer trun: install it from the server and run the same command again.
+        try:
+            selfupdate.install(Api(e.server), e.version, e.download, say)  # the download needs no token
+        except selfupdate.UpdateFailed as failed:
+            fail(str(failed))
 
 
 if __name__ == "__main__":

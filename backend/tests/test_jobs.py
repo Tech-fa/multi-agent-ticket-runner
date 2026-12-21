@@ -60,8 +60,7 @@ def in_review(db, pid, key, author, ci_state="passed", ci_since="2026-12-16T09:0
 
 def test_two_users_at_once_never_get_the_same_ticket(team, dbpath):
     db = team["db"]
-    db.execute("UPDATE projects SET parallel = 1 WHERE id = :p", {"p": team["pid"]})
-    for i in range(1, 4):
+    for i in range(1, 2):
         ticket(db, team["pid"], f"S-{i}")
     for round_ in range(3):
         db.execute("UPDATE tickets SET status = 'todo', claim_run_id = '', claim_user_id = NULL")
@@ -83,18 +82,20 @@ def test_two_users_at_once_never_get_the_same_ticket(team, dbpath):
         for t in threads:
             t.join()
         got = [r for r in results.values() if r is not None]
+        # One ticket, two agents asking at the same moment: exactly one gets it.
         assert len(got) == 1, results
         assert len(fetch_all(db, "SELECT * FROM tickets WHERE status = 'in_progress'")) == 1
 
 
-def test_parallel_limit_counts_everyone(team):
+def test_no_limit_on_tickets_at_a_time(team):
+    """The stored parallel limit (2 here) is for the legacy server runner: every agent that asks gets work."""
     db = team["db"]
     for i in range(1, 4):
         ticket(db, team["pid"], f"S-{i}")
     a = nxt(db, team["alice"])
     b = nxt(db, team["bob"])
     assert a["ticket"]["key"] == "S-1" and b["ticket"]["key"] == "S-2"
-    assert nxt(db, team["olga"]) is None  # parallel is 2
+    assert nxt(db, team["olga"])["ticket"]["key"] == "S-3"
     assert row(db, "S-1")["claim_user_id"] == team["alice"]["id"] and row(db, "S-1")["claim_machine"] == "laptop"
     assert row(db, "S-1")["claim_run_id"] == a["run_id"] and run(db, a["run_id"])["kind"] == "implement"
 
@@ -133,7 +134,7 @@ def test_not_a_member_is_refused(team):
 
 
 @pytest.mark.parametrize("change", [
-    "UPDATE projects SET runner_on = 0", "UPDATE projects SET runner_on = 2", "UPDATE projects SET installation_id = NULL",
+    "UPDATE projects SET installation_id = NULL",
     "UPDATE projects SET config_error = 'ticket-runner.yml line 1: bad'", "UPDATE projects SET github_repo = ''",
 ])
 def test_projects_not_ready_give_no_jobs(team, change):
@@ -142,6 +143,15 @@ def test_projects_not_ready_give_no_jobs(team, change):
     db.execute(change)
     assert nxt(db, team["alice"]) is None
     assert row(db, "S-1")["status"] == "todo"
+
+
+@pytest.mark.parametrize("state", [0, 2])
+def test_a_stopped_project_still_gives_jobs(team, state):
+    """There is no on/off switch for agents: the old runner_on column does not hold work back."""
+    db = team["db"]
+    ticket(db, team["pid"], "S-1")
+    db.execute("UPDATE projects SET runner_on = :s", {"s": state})
+    assert nxt(db, team["alice"])["ticket"]["key"] == "S-1"
 
 
 def test_admin_may_take_jobs_in_any_project(team):

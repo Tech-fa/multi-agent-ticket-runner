@@ -77,7 +77,9 @@ def requirements_page(project_id: int, request: Request, state: str = "", kind: 
     in_draft = set(open_draft_requirement_ids(db, project_id))
     from ...services.runner import runner_alive
 
-    runner_on = project_runner_on(project) and runner_alive()
+    # A GitHub project's drafts go to agents, which need no switch. A legacy one waits for the server's runner.
+    on_github = str(project.get("github_repo") or "").strip() != ""
+    runner_on = on_github or (project_runner_on(project) and runner_alive())
     # Something to draft from: the GitHub repository, or (legacy) a checkout on the server.
     has_directory = (str(project.get("directory") or "").strip() != ""
                      or str(project.get("github_repo") or "").strip() != "")

@@ -109,7 +109,7 @@ export function RequirementsPage() {
             {data.drafts.length > 0 && (
               <section className="drafts" aria-labelledby="drafts-title">
                 <h2 id="drafts-title">Agent drafts</h2>
-                {data.stopped_with_open_drafts && <p className="error">This project is stopped. Start it on the board; that starts the agent for queued drafts.</p>}
+                {data.stopped_with_open_drafts && <p className="error">This project has no GitHub repository, and the server's runner is stopped, so queued drafts wait.</p>}
                 {data.drafts.map((d) => <DraftView key={d.id} projectId={projectId} draft={d} canEdit={data.can_edit} />)}
               </section>
             )}

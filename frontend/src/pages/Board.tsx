@@ -1,5 +1,5 @@
-// The board (index.php): runner controls, banners, the epic bar, five columns, and the ticket, import and
-// stop dialogs. Polls every 10 s while the project runs.
+// The board: banners, the epic bar, five columns, and the ticket, import and stop dialogs. Polls every 10 s,
+// since agents pick up tickets at any time.
 
 import { useEffect, useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -9,19 +9,12 @@ import { DesignBanner } from '../components/Design'
 import { Dialog } from '../components/Dialog'
 import { Shell } from '../components/Shell'
 import { useTitle } from '../hooks'
-import type { Board, Project } from '../types'
+import type { Board } from '../types'
 import { useRun } from '../useRun'
 import { useDesign } from '../design'
 import { CardView } from './Card'
 import { ImportDialog } from './ImportDialog'
 import { TicketDialog } from './TicketDialog'
-
-const RUN_TITLE = 'This project only. Other projects start and stop on their own. Up to the number set beside this can run at once. A ticket still waits until its dependencies are done.'
-
-/** Any card held by an agent (implementing, reviewing or merging). */
-function agentsAtWork(board: Board): boolean {
-  return board.columns.some((c) => c.tickets.some((t) => Boolean(t.claim || t.reviewer || t.merging)))
-}
 
 export function BoardPage() {
   const projectId = Number(useParams().id)
@@ -39,8 +32,8 @@ export function BoardPage() {
     queryKey: ['board', projectId, epic],
     queryFn: () => api.get<Board>(`/api/projects/${projectId}/board`, { epic }),
     enabled: projectId > 0,
-    // Refresh while the server runner is on or any agent holds a job, so heartbeat ages and stale flags stay current.
-    refetchInterval: (q) => (q.state.data && (q.state.data.project.runner !== 'off' || agentsAtWork(q.state.data)) ? 10_000 : false),
+    // Agents pick up tickets at any time: refresh so the board, heartbeat ages and stale flags stay current.
+    refetchInterval: 10_000,
     placeholderData: (prev) => prev,
   })
   const data = board.data
@@ -85,13 +78,8 @@ export function BoardPage() {
   const canPropose = data?.can_propose ?? false
   const actions = project ? (
     canEdit
-      ? <RunnerControls project={project} onImport={() => setImportOpen(true)} onAdd={() => setQuery({ new: '1' })} />
-      : (
-        <>
-          <div className="runner"><p title="You are a member. The project's owners start and stop it; your ticket changes go to them for approval.">{project.runner === 'on' ? 'Running' : project.runner === 'stopping' ? 'Stopping' : 'Stopped'}</p></div>
-          {canPropose && <MemberControls onImport={() => setImportOpen(true)} onAdd={() => setQuery({ new: '1' })} />}
-        </>
-      )
+      ? <OwnerControls onImport={() => setImportOpen(true)} onAdd={() => setQuery({ new: '1' })} />
+      : canPropose ? <MemberControls onImport={() => setImportOpen(true)} onAdd={() => setQuery({ new: '1' })} /> : undefined
   ) : undefined
 
   return (
@@ -191,60 +179,10 @@ export function BoardPage() {
   )
 }
 
-function RunnerControls({ project, onImport, onAdd }: { project: Project; onImport: () => void; onAdd: () => void }) {
-  const { run, busy } = useRun()
-  const [parallel, setParallel] = useState(String(project.parallel))
-  const [parallelFor, setParallelFor] = useState(project.parallel)
-  if (parallelFor !== project.parallel) {
-    setParallelFor(project.parallel)
-    setParallel(String(project.parallel))
-  }
-  const base = `/api/projects/${project.id}`
-
-  function setLimit(event: FormEvent) {
-    event.preventDefault()
-    void run(() => api.put(`${base}/parallel`, { parallel: Number(parallel) }), 'Up to ' + parallel + ' at a time.')
-  }
-
+/** An owner's buttons: import tickets or add one. Agents pick up work on their own: there is no start or stop. */
+function OwnerControls({ onImport, onAdd }: { onImport: () => void; onAdd: () => void }) {
   return (
     <>
-      <div className="runner">
-        {project.runner === 'on' && (
-          <>
-            <p title={RUN_TITLE}>Running</p>
-            <button type="button" className="danger" disabled={busy} onClick={() => void run(() => api.post(`${base}/stop`), 'Stopping. A ticket already running will finish.')}>Stop</button>
-          </>
-        )}
-        {project.runner === 'stopping' && (
-          <>
-            <p title="The ticket already running will finish. No further ticket from this project will start.">Stopping</p>
-            <button type="button" className="secondary" disabled={busy} onClick={() => void run(() => api.post(`${base}/start`), 'Started.')}>Start</button>
-          </>
-        )}
-        {project.runner === 'off' && (
-          <>
-            <p title={RUN_TITLE}>Stopped</p>
-            <button type="button" className="secondary" disabled={busy} onClick={() => void run(() => api.post(`${base}/start`), 'Started.')}>Start</button>
-          </>
-        )}
-      </div>
-      <div className="runner">
-        {project.auto_approve
-          ? <p title="A finished ticket is merged and marked done. It does not wait for review.">Auto-approve</p>
-          : <p title="A finished ticket waits in review until the pull request is approved.">Review</p>}
-        <button
-          type="button"
-          className="secondary"
-          disabled={busy}
-          onClick={() => void run(() => api.put(`${base}/auto-approve`, { auto_approve: !project.auto_approve }), project.auto_approve ? 'Finished tickets wait for review.' : 'Finished tickets are merged when their checks pass.')}
-        >{project.auto_approve ? 'Review' : 'Auto-approve'}</button>
-      </div>
-      <form className="runner" onSubmit={setLimit}>
-        <label htmlFor="parallel" title="How many of this project's tickets can run at once. Each one works in its own worktree. A ticket still waits until every dependency is done.">At a time
-          <input id="parallel" type="number" min={1} max={8} required value={parallel} onChange={(e) => setParallel(e.target.value)} />
-        </label>
-        <button type="submit" className="secondary" disabled={busy}>Set</button>
-      </form>
       <button type="button" className="secondary" onClick={onImport}>Import</button>
       <button type="button" className="create-btn" aria-label="Add ticket" title="Add ticket" onClick={onAdd}>
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" /></svg>

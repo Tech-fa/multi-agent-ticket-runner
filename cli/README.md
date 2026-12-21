@@ -18,6 +18,20 @@ trun --help
 
 Dependencies: httpx, typer, tomli-w, PyYAML and keyring. trun does not import the backend package.
 
+Or install the exact trun your server expects, straight from it:
+`pipx install https://tickets.example.com/api/cli/trun-<version>-py3-none-any.whl` (`GET /api/cli` names the file).
+
+### Updates
+
+The server's image carries the trun built from the same commit, and every response says that version in the
+`X-Trun-Version` header. A trun older than that is refused with 426 before it can take new work. trun then
+downloads the new version from the server (`/api/cli/…`), installs it into the Python it runs on, and starts the
+same command again: `trun work` finishes the jobs it is running first, then updates and goes on. A job already
+running can always report, beat and release on the old version, so nothing in flight is lost.
+
+trun does not update itself when it runs from a source checkout (pull and `pip install -e ./cli` instead), or with
+`TRUN_NO_AUTO_UPDATE=1`, where it prints the command to run.
+
 ## Getting started
 
 ```sh

@@ -89,7 +89,8 @@ def claim_next_ticket(db: Connection, project_ids: list[int] | None = None, user
     """Claim the next ready to-do ticket.
 
     None claims any project (bin/run.php). A list claims only those projects. Empty claims none.
-    A project claims another ticket only while it has fewer in progress than its limit. Dependencies still apply.
+    Without user_id (the legacy server runner) a project claims another ticket only while it has fewer in progress
+    than its limit. Dependencies still apply.
     While a project's design ticket is open (design.design_gates), it is the only one of that project claimed.
 
     user_id (the jobs API): tickets assigned to that user come first and tickets assigned to someone else are
@@ -100,7 +101,7 @@ def claim_next_ticket(db: Connection, project_ids: list[int] | None = None, user
         return None
     # The projects' handout locks are taken before anything is read (lock_project).
     with transaction(db):
-        # Two agents never get the same ticket, and a project's parallel limit holds: the projects' handout
+        # Two agents never get the same ticket (and the legacy runner's limit holds): the projects' handout
         # locks first, then everything is read (READ COMMITTED reads what the last holder committed).
         if project_ids is None:
             lock_project(db, *[r["project_id"] for r in fetch_all(db, "SELECT DISTINCT project_id FROM tickets WHERE status = 'todo'")])
@@ -139,10 +140,12 @@ def claim_next_ticket(db: Connection, project_ids: list[int] | None = None, user
         open_rows = []
         for candidate in todos:
             pid = to_int(get(candidate, "project_id", 0))
-            if pid not in limits:
-                limits[pid] = project_parallel(db, pid)
-            if used.get(pid, 0) >= limits[pid]:
-                continue
+            # The jobs API (user_id set) has no limit: each agent that asks takes a ticket.
+            if user_id is None:
+                if pid not in limits:
+                    limits[pid] = project_parallel(db, pid)
+                if used.get(pid, 0) >= limits[pid]:
+                    continue
             open_rows.append(candidate)
         # A project whose design ticket is open hands out only that ticket (services/design.py).
         from .design import design_gates

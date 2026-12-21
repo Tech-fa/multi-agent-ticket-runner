@@ -73,8 +73,6 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
             >
               <span className="project-mark" data-hue={item.hue}>{item.initials}</span>
               <span className="project-label">{item.name}</span>
-              {item.runner === 'on' && <span className="project-run" title="Running"></span>}
-              {item.runner === 'stopping' && <span className="project-run project-run-stopping" title="Stopping"></span>}
             </Link>
           ))}
           {isAdmin ? (

@@ -166,12 +166,12 @@ def project_config(project: dict) -> dict:
 
 
 def project_takes_jobs(project: dict) -> bool:
-    """Jobs are handed out for a running GitHub project with the App installed and a valid config."""
+    """Jobs are handed out for a GitHub project with the App installed and a valid config. There is no on/off
+    switch: an agent that asks for work gets it."""
     return (
         to_str(project.get("github_repo") or "") != ""
         and to_int(project.get("installation_id") or 0) > 0
         and to_str(project.get("config_error") or "") == ""
-        and to_int(project.get("runner_on") or 0) == 1
     )
 
 
@@ -427,7 +427,7 @@ def _next_job(db: Connection, user: dict, machine: str, agent: str, wanted: list
     with transaction(db):
         projects = _job_projects(db, user, project_id)
         # One handout at a time per project: the project locks (in id order) before anything is read, so two
-        # agents never get the same ticket, review, merge or draft, and the parallel limit holds.
+        # agents never get the same ticket, review, merge or draft.
         lock_project(db, *[p["id"] for p in projects if project_takes_jobs(p)])
         for project in projects:
             if not project_takes_jobs(project):

@@ -5,8 +5,10 @@ Run: .venv/bin/uvicorn ticket_runner.api.app:app --port 8000
 
 from __future__ import annotations
 
+import json
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import psycopg
 from fastapi import FastAPI, Request
@@ -16,6 +18,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .. import cliversion
 from ..config import boot
 from ..db import Connection, close_pools
 from ..version import app_version
@@ -51,6 +54,48 @@ class SecurityHeaders:
                 headers.setdefault("Content-Security-Policy", SPA_CSP)
                 if is_api:
                     headers.setdefault("Cache-Control", "no-store")
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
+class TrunVersion:
+    """Says the app's and the expected trun's version on every response, and answers an older trun 426 before it
+    reaches a route (cliversion.py). Outermost, so even a refused request carries the headers."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        expected = cliversion.expected_cli_version()
+        stamp = [(b"x-ticket-runner-version", app_version().encode())]
+        if expected:
+            stamp.append((b"x-trun-version", expected.encode()))
+        agent = ""
+        for name, value in scope.get("headers") or []:
+            if name == b"user-agent":
+                agent = value.decode("latin-1")
+        version = cliversion.update_required(scope.get("path", ""), agent)
+        if version:
+            body = json.dumps({
+                "error": f"This server needs trun {version}; this is trun {cliversion.trun_version_of(agent)}. "
+                         "trun updates itself from the server.",
+                "reason": "update", "version": version, "download": "/api/cli/" + (cliversion.cli_wheel() or Path("")).name,
+            }).encode()
+            await send({"type": "http.response.start", "status": 426, "headers": [
+                (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
+                (b"cache-control", b"no-store"), *stamp]})
+            await send({"type": "http.response.body", "body": body})
+            return
+
+        async def send_wrapper(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                for name, value in stamp:
+                    headers[name.decode()] = value.decode()
             await send(message)
 
         await self.app(scope, receive, send_wrapper)
@@ -118,6 +163,22 @@ def create_app() -> FastAPI:
         db.execute("SELECT 1").fetchone()
         return ok({"ok": True, "version": app_version()})
 
+    @app.get("/api/cli", include_in_schema=False)
+    def cli_info():
+        """Public: the trun version this server expects, and where to download it."""
+        wheel = cliversion.cli_wheel()
+        if wheel is None:
+            raise ApiError(404, "This server does not carry trun.")
+        return ok({"version": cliversion.expected_cli_version(), "download": "/api/cli/" + wheel.name})
+
+    @app.get("/api/cli/{name}", include_in_schema=False)
+    def cli_download(name: str):
+        """Public: the trun wheel, by its exact file name."""
+        wheel = cliversion.cli_wheel()
+        if wheel is None or name != wheel.name:
+            raise ApiError(404, "Not found.")
+        return FileResponse(wheel, media_type="application/octet-stream", filename=wheel.name)
+
     openapi.install_openapi(app)
     openapi.add_docs_route(app)  # public, like /api/openapi.json (see openapi.py)
 
@@ -140,6 +201,7 @@ def create_app() -> FastAPI:
 
     app.add_middleware(SessionMiddleware, key=secret_key)
     app.add_middleware(SecurityHeaders)
+    app.add_middleware(TrunVersion)
     return app
 
 

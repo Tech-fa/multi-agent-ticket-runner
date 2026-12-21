@@ -20,5 +20,6 @@ data
 **/htmlcov
 .DS_Store
 internal-audit-agent-work-items.json
-cli
+cli/tests
+cli/README.md
 backend/tests

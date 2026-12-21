@@ -12,6 +12,11 @@ RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
+# The trun CLI from the same commit: the server serves it at /api/cli and expects this version (cliversion.py).
+FROM python:3.12-slim AS cli
+COPY cli/ /src/cli/
+RUN pip wheel --no-deps --no-cache-dir --wheel-dir /dist /src/cli
+
 FROM python:3.12-slim
 
 RUN apt-get update \
@@ -34,6 +39,7 @@ RUN pip install /tmp/backend && rm -rf /tmp/backend
 COPY docs/ /app/docs/
 COPY templates/ /app/templates/
 COPY --from=frontend /src/frontend/dist/ /app/frontend/dist/
+COPY --from=cli /dist/ /app/cli-dist/
 
 RUN useradd --uid 10001 --user-group --home-dir /data --no-create-home ticket-runner \
   && mkdir -p /data \

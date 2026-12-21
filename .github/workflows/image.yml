@@ -9,6 +9,7 @@ on:
       - docs/**
       - templates/**
       - deploy/**
+      - cli/**
       - .dockerignore
       - .github/workflows/image.yml
   workflow_dispatch:

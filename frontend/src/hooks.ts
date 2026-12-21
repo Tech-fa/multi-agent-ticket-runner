@@ -12,8 +12,6 @@ export function useProjects() {
   return useQuery({
     queryKey: ['projects'],
     queryFn: () => api.get<ProjectList>('/api/projects'),
-    // Keep the running dots honest while something runs.
-    refetchInterval: (q) => (q.state.data?.projects.some((p) => p.runner !== 'off') ? 10_000 : false),
   })
 }
 
