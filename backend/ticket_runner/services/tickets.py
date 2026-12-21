@@ -254,11 +254,13 @@ def report_ticket(db: Connection, key: str, status: str, pr_urls: list, note: st
     # until that pull request is approved. Auto-approve merges first and stores done.
     # need_help keeps any saved review comments.
     if status == "done":
+        row = load_ticket(db, key)
+        next_status = "done" if merged else ("human_approval" if ticket_wants_human_approval(db, row) else "in_review")
         cur = db.execute(
             """UPDATE tickets SET status = :status, help_note = '', pr_urls = :prs, evidence = :evidence,
                 claim_boost = 0, queue_order = NULL, review_epoch = :epoch, quiet_returns = 0, help_attempts = 0, updated_at = :now
              WHERE ticket_key = :key AND status = 'in_progress'""",
-            {"status": "done" if merged else "in_review", "prs": "\n".join(urls), "evidence": evidence, "epoch": now, "now": now, "key": key},
+            {"status": next_status, "prs": "\n".join(urls), "evidence": evidence, "epoch": now, "now": now, "key": key},
         )
     else:
         cur = db.execute(
@@ -355,9 +357,41 @@ def ticket_columns() -> dict[str, str]:
         "todo": "To do",
         "in_progress": "In progress",
         "in_review": "In review",
+        "human_approval": "Human approval",
         "need_help": "Blocked / need help",
         "done": "Done",
     }
+
+
+def ticket_human_approval_flag(ticket: dict) -> bool:
+    return to_int(get(ticket, "human_approval", 0)) == 1
+
+
+def ticket_wants_human_approval(db: Connection, ticket: dict) -> bool:
+    """True when the ticket or its epic asks for a person to approve before review."""
+    if ticket_human_approval_flag(ticket):
+        return True
+    epic = trim(to_str(get(ticket, "epic", "")))
+    if epic == "":
+        return False
+    from .workitems import epic_human_approval
+
+    return epic_human_approval(db, to_int(get(ticket, "project_id", 0)), epic)
+
+
+def approve_human_ticket(db: Connection, key: str) -> None:
+    """A person accepted the work: the ticket moves on to agent review and CI."""
+    row = load_ticket(db, key)
+    if row["status"] != "human_approval":
+        raise ValueError("Only a ticket in Human approval can be approved.")
+    now = now_iso()
+    cur = db.execute(
+        """UPDATE tickets SET status = 'in_review', ci_state = 'pending', ci_since = :now, updated_at = :now
+         WHERE ticket_key = :key AND status = 'human_approval'""",
+        {"now": now, "key": key},
+    )
+    if cur.rowcount != 1:
+        raise ValueError("Only a ticket in Human approval can be approved.")
 
 
 def ticket_prefix_ok(prefix: str) -> bool:
@@ -648,6 +682,7 @@ def ticket_input_from_post(post: dict) -> dict:
         # Only when posted: a form without them (a draft, an old client) keeps the ticket's values.
         **({"test_needs": get(post, "test_needs")} if "test_needs" in post else {}),
         **({"test_instructions": to_str(get(post, "test_instructions", ""))} if "test_instructions" in post else {}),
+        **({"human_approval": get(post, "human_approval")} if "human_approval" in post else {}),
     }
 
 
@@ -721,6 +756,7 @@ def ticket_input_from_row(ticket: dict) -> dict:
         "requirements": "\n".join(item_requirement_ids(spec)),
         "criteria": criteria,
         "metrics": metrics,
+        "human_approval": ticket_human_approval_flag(ticket),
     }
 
 
@@ -771,7 +807,8 @@ def create_ticket_from_form(db: Connection, input: dict, prefix: str, project_id
 
 def new_ticket_row(project_id: int) -> dict:
     """The row a new ticket's form is checked against."""
-    return {"ticket_key": "", "project_id": project_id, "epic": "", "priority": "", "depends_on": "", "summary": ""}
+    return {"ticket_key": "", "project_id": project_id, "epic": "", "priority": "", "depends_on": "", "summary": "",
+            "human_approval": 0}
 
 
 def insert_parsed_ticket(db: Connection, parsed: dict, prefix: str, project_id: int) -> str:
@@ -796,7 +833,7 @@ def apply_ticket_edit(db: Connection, key: str, row: dict, parsed: dict) -> None
     db.execute(
         """UPDATE tickets SET summary = :summary, description = :description, epic = :epic, phase = :phase,
             priority = :priority, estimate_days = :estimate, max_minutes = :max_minutes, bug_of = :bug_of, depends_on = :depends,
-            test_needs = :test_needs, test_instructions = :test_instructions, updated_at = :now
+            test_needs = :test_needs, test_instructions = :test_instructions, human_approval = :human_approval, updated_at = :now
          WHERE ticket_key = :key AND status != 'in_progress'""",
         {
             "summary": parsed["summary"],
@@ -810,6 +847,7 @@ def apply_ticket_edit(db: Connection, key: str, row: dict, parsed: dict) -> None
             "depends": ",".join(parsed["depends_on"]),
             "test_needs": ",".join(parsed.get("test_needs") or []),
             "test_instructions": to_str(parsed.get("test_instructions", "")),
+            "human_approval": 1 if parsed.get("human_approval") else 0,
             "now": now_iso(),
             "key": key,
         },
@@ -851,6 +889,11 @@ def parse_ticket_form(db: Connection, row: dict, input: dict) -> dict:
         test_instructions = bounded_text(trim(to_str(input["test_instructions"])), 4000, "How to test it")
     else:
         test_instructions = to_str(get(row, "test_instructions", ""))
+    if "human_approval" in input:
+        flag = input.get("human_approval")
+        human_approval = flag is True or flag in (1, "1", "true", "yes", "on")
+    else:
+        human_approval = ticket_human_approval_flag(row)
     original = ticket_spec(row) or {}
     requirements = clean_requirement_ids(db, to_str(get(input, "requirements", "")), item_requirement_ids(original), project_id)
     criteria = clean_criteria(get(input, "criteria", []), requirements)
@@ -884,6 +927,7 @@ def parse_ticket_form(db: Connection, row: dict, input: dict) -> dict:
         "requirements": requirements,
         "criteria": criteria,
         "metrics": metrics,
+        "human_approval": human_approval,
     }
 
 

@@ -36,7 +36,7 @@ from .config import env_value
 Row = dict[str, Any]
 
 # The schema version migrate() leaves in schema_version. Raise it with a schema change.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 # --- types: make Postgres values look like the SQLite ones the services were written for ----------------
@@ -460,7 +460,8 @@ TABLES: dict[str, str] = {
         merge_failures INTEGER NOT NULL DEFAULT 0,
         kind TEXT NOT NULL DEFAULT '',
         test_needs TEXT NOT NULL DEFAULT '',
-        test_instructions TEXT NOT NULL DEFAULT ''
+        test_instructions TEXT NOT NULL DEFAULT '',
+        human_approval INTEGER NOT NULL DEFAULT 0
     )""",
     "ticket_seq": """(
         id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -481,6 +482,7 @@ TABLES: dict[str, str] = {
         name TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
         sort_order INTEGER NOT NULL DEFAULT 0,
+        human_approval INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (project_id, epic_id)
     )""",
     "work_item_meta": """(
@@ -512,7 +514,9 @@ TABLES: dict[str, str] = {
         config_warnings TEXT NOT NULL DEFAULT '',
         config_checked_at TEXT NOT NULL DEFAULT '',
         design_skipped INTEGER NOT NULL DEFAULT 0,
-        design_request TEXT NOT NULL DEFAULT ''
+        design_request TEXT NOT NULL DEFAULT '',
+        human_interview INTEGER NOT NULL DEFAULT 0,
+        testing_branch TEXT NOT NULL DEFAULT ''
     )""",
     "project_documents": f"""(
         id {ID},

@@ -35,7 +35,7 @@ router = APIRouter(prefix="/api/projects", tags=["projects"], dependencies=SIGNE
 
 def project_out(project: dict, role: str | None = None) -> dict:
     """A project as the API shows it. role: the caller's role in it (admin, owner, member)."""
-    from ...services.projects import project_auto_approve, project_parallel_limit
+    from ...services.projects import project_auto_approve, project_human_interview, project_parallel_limit, project_testing_branch
 
     return {
         "id": int(project["id"]),
@@ -52,6 +52,8 @@ def project_out(project: dict, role: str | None = None) -> dict:
         "review_threshold": int(project.get("review_threshold") or 3),
         # False for projects with no UI: no design theme is asked for, and implement tickets never wait for one.
         "needs_design": int(project.get("design_skipped") or 0) == 0,
+        "human_interview": project_human_interview(project),
+        "testing_branch": project_testing_branch(project),
         "runner": runner_label(project),
         "hue": chrome_hue(str(project["name"])),
         "initials": chrome_initials(str(project["name"])),
@@ -287,7 +289,8 @@ async def project_save(project_id: int, request: Request, db: Connection = Db):
     github_repo, review_threshold)."""
     from ...services.github_app import clean_github_repo
     from ...services.github_sync import RepoNotInstalled, set_project_repo, set_review_threshold
-    from ...services.projects import project_by_id, set_project_auto_approve, set_project_parallel, update_project
+    from ...services.projects import (project_by_id, project_human_interview, project_testing_branch,
+                                      set_project_auto_approve, set_project_human_interview, set_project_parallel, update_project)
 
     project, role = require_project_owner(db, request, project_id)
     body, _ = await read_body(request)
@@ -326,6 +329,13 @@ async def project_save(project_id: int, request: Request, db: Connection = Db):
         if needs != (int(project.get("design_skipped") or 0) == 0):
             from ...services.design import set_design_skipped
             set_design_skipped(db, project_by_id(db, project_id) or project, not needs, user_of(request))
+    if "human_interview" in body:
+        on = _flag(body.get("human_interview"))
+        branch = text(body, "testing_branch") if "testing_branch" in body else str(project.get("testing_branch") or "")
+        if on != project_human_interview(project) or (on and branch != project_testing_branch(project)):
+            set_project_human_interview(db, project_id, on, branch if on else project_testing_branch(project))
+    elif "testing_branch" in body and project_human_interview(project):
+        set_project_human_interview(db, project_id, True, text(body, "testing_branch"))
     if repo_change is not None:
         set_project_repo(db, project_id, repo_change[0], repo_change[1])
     saved = project_by_id(db, project_id) or project

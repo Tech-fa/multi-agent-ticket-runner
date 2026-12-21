@@ -236,6 +236,14 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
           <button type="button" className="danger" onClick={() => onStop(card.key)}>Stop and return to to do</button>
         </div>
       )}
+      {canEdit && card.status === 'human_approval' && (
+        <div className="requeue">
+          <button type="button" disabled={busy} onClick={() => void run(() => api.post(`/api/tickets/${seg(card.key)}/human-approve`, {}))}>Approve for review</button>
+        </div>
+      )}
+      {card.needs_human_approval && card.status !== 'human_approval' && card.status !== 'done' && (
+        <p className="deps">Waits for human approval before review when the agent reports done.</p>
+      )}
       {card.status === 'need_help' && (card.can_answer ?? canEdit) && (
         <form className="requeue" onSubmit={(e) => { e.preventDefault(); void requeue() }}>
           <textarea

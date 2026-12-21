@@ -20,7 +20,7 @@ def map_data(project_id: int, request: Request, db: Connection = Db):
 
     require_project_member(db, request, project_id, remember=True)
     data = map_view_data(db, project_id)
-    counts = {"todo": 0, "in_progress": 0, "in_review": 0, "need_help": 0, "done": 0}
+    counts = {"todo": 0, "in_progress": 0, "in_review": 0, "human_approval": 0, "need_help": 0, "done": 0}
     days = 0.0
     for item in data["items"]:
         counts[item["st"]] = counts.get(item["st"], 0) + 1

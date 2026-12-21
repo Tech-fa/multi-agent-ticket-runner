@@ -139,7 +139,7 @@ def test_project_and_ticket_lifecycle(client):
     assert form_new["input"]["bug_of"] == first and form_new["input"]["summary"] == "Bug in A-1: "
 
     board = client.get(f"/api/projects/{pid}/board").json()
-    assert [c["status"] for c in board["columns"]] == ["todo", "in_progress", "in_review", "need_help", "done"]
+    assert [c["status"] for c in board["columns"]] == ["todo", "in_progress", "in_review", "human_approval", "need_help", "done"]
     todo = board["columns"][0]["tickets"]
     assert [t["key"] for t in todo] == [first, second]
     assert todo[1]["blockers"] == [{"key": first, "status": "todo"}]
@@ -193,7 +193,8 @@ def test_need_help_ticket_is_requeued_with_the_details_under_a_name(client, env)
     db.execute("UPDATE tickets SET status = 'need_help', help_note = 'Which DB?' WHERE ticket_key = :k", {"k": key})
     db.close()
     board = client.get(f"/api/projects/{pid}/board").json()
-    assert board["columns"][3]["tickets"][0]["help_note"] == "Which DB?"
+    need_help_col = next(c for c in board["columns"] if c["status"] == "need_help")
+    assert need_help_col["tickets"][0]["help_note"] == "Which DB?"
     assert client.post(f"/api/tickets/{key}/requeue", json={"answer": "SQLite."}, headers=h).status_code == 200
     got = client.get(f"/api/tickets/{key}").json()["ticket"]
     assert got["status"] == "todo" and got["help_note"] == "Which DB?\n\nDetails from u: SQLite."

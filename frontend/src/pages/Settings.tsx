@@ -144,6 +144,8 @@ function ProjectForm({ project, checkouts = [], readOnly = false, isAdmin = fals
     checkout_skill: project?.checkout_skill ?? '',
     cypress_directory: project?.cypress_directory ?? '',
     needs_design: project?.needs_design ?? true,
+    human_interview: project?.human_interview ?? false,
+    testing_branch: project?.testing_branch ?? '',
     github_repo: project?.github_repo ?? '',
     review_threshold: String(project?.review_threshold ?? 3),
   })
@@ -194,6 +196,16 @@ function ProjectForm({ project, checkouts = [], readOnly = false, isAdmin = fals
             <input id="needs-design" type="checkbox" checked={fields.needs_design} onChange={(e) => setFields((f) => ({ ...f, needs_design: e.target.checked }))} />
             This project has a UI and starts with a design theme
           </label>
+          <label className="check span-2" htmlFor="human-interview">
+            <input id="human-interview" type="checkbox" checked={fields.human_interview}
+              onChange={(e) => setFields((f) => ({ ...f, human_interview: e.target.checked }))} />
+            Allow human interview: agents open pull requests against a testing branch before merging to the base branch
+          </label>
+          {fields.human_interview && (
+            <label className="span-2" htmlFor="testing-branch">Testing branch
+              <input id="testing-branch" required value={fields.testing_branch} onChange={set('testing_branch')} placeholder="testing" />
+            </label>
+          )}
         </div>
         {isAdmin && <details className="spec" open={legacyInUse && fields.github_repo === ''}>
           <summary>Legacy: a checkout on the server{fields.github_repo === '' ? '' : ' (not used: this project has a GitHub repository)'}</summary>

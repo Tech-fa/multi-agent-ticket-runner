@@ -118,6 +118,12 @@ def glossary(db: Connection, project_id: int) -> dict[str, str]:
     return out
 
 
+def _needs_human(ticket: dict, epic_row: dict | None) -> bool:
+    if coerce.to_int(ticket.get("human_approval") or 0) == 1:
+        return True
+    return epic_row is not None and coerce.to_int(epic_row.get("human_approval") or 0) == 1
+
+
 def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict], epics: dict,
                req_text: dict[str, str], board: bool = False) -> dict:
     """Everything a card shows. The spec is decoded; links between tickets are keys."""
@@ -167,6 +173,8 @@ def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict]
         "prs": pr_links(str(ticket.get("pr_urls") or "")),
         "pr_comments": pr_comments(str(ticket.get("pr_comments") or "")),
         "review_first": status == "todo" and coerce.to_int(ticket.get("claim_boost") or 0) > 0,
+        "human_approval": coerce.to_int(ticket.get("human_approval") or 0) == 1,
+        "needs_human_approval": _needs_human(ticket, epic_row),
         "depends_on": ticket_dependencies(ticket),
         "blockers": [{"key": k, "status": v} for k, v in blockers.items()],
         "spec": spec,
@@ -546,6 +554,29 @@ async def ticket_requeue(key: str, request: Request, db: Connection = Db):
     requeue_ticket(db, key, text(body, "answer"), str(user_of(request).get("login") or ""))
     _log(db, request, coerce.to_int(ticket.get("project_id") or 0), key, "ticket_requeued", {"answer": text(body, "answer").strip()})
     return ok({"key": key})
+
+
+@router.post("/tickets/{key}/human-approve", summary="Approve human-in-the-loop gate", description=describe(OWNER,
+            "Moves a ticket from Human approval to In review so CI and agent review can run."))
+def ticket_human_approve(key: str, request: Request, db: Connection = Db):
+    from ...services.jobs import on_pr_state_changed
+    from ...services.review import ticket_pr_list
+    from ...services.github_sync import pr_state_row
+    from ...services.tickets import approve_human_ticket, load_ticket
+
+    ticket, role = _ticket_for(db, request, key, write=True)
+    project = _project_of(db, ticket)
+    approve_human_ticket(db, key)
+    repo = str(project.get("github_repo") or "")
+    for url in ticket_pr_list(to_str(ticket.get("pr_urls") or "")):
+        parsed = re.match(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)", url.strip(), re.I)
+        if parsed and repo.lower() == parsed.group(1).lower():
+            row = pr_state_row(db, repo, int(parsed.group(2)))
+            if row is not None:
+                on_pr_state_changed(db, row)
+    saved = load_ticket(db, key)
+    _log(db, request, coerce.to_int(ticket.get("project_id") or 0), key, "human_approved", {})
+    return ok({"key": key, "status": str(saved["status"]), "notice": key + " is in review, waiting for CI."})
 
 
 @router.post("/tickets/{key}/stop", summary="Stop a running ticket (legacy)", description=describe(OWNER))

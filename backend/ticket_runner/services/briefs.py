@@ -129,8 +129,10 @@ def rules_block(key: str, base: str, config: dict, ticket: dict | None = None) -
 def implement_brief(db: Connection, project: dict, ticket: dict, config: dict) -> str:
     from .design import implement_design_line
 
+    from .projects import pull_request_base_branch
+
     key = to_str(ticket.get("ticket_key"))
-    base = to_str(project.get("base_branch") or "main")
+    base = pull_request_base_branch(project)
     description, blocks = _blocks(db, ticket)
     return _render("implement", {
         "key": key, "summary": to_str(ticket.get("summary")), "project": to_str(project.get("name")),

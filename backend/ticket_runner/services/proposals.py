@@ -56,12 +56,12 @@ MAX_FILES = 10
 
 # The ticket columns whose change makes an edit proposal stale (not queue_order: reordering is not an edit).
 TICKET_VERSION_FIELDS = ("status", "summary", "description", "epic", "phase", "priority", "estimate_days", "max_minutes",
-                         "bug_of", "depends_on", "spec", "help_note")
+                         "bug_of", "depends_on", "spec", "help_note", "human_approval")
 
 TICKET_FIELDS = (
     ("summary", "Title"), ("description", "Details"), ("bug_of", "Bug in"), ("epic", "Epic"), ("phase", "Phase"),
     ("priority", "Priority"), ("estimate", "Estimate, days"), ("max_minutes", "Time limit, minutes"),
-    ("depends_on", "Dependencies"), ("goal", "Goal"), ("short_name", "Short name"), ("why", "Why it exists"),
+    ("depends_on", "Dependencies"), ("human_approval", "Human approval"), ("goal", "Goal"), ("short_name", "Short name"), ("why", "Why it exists"),
     ("provides", "What it provides"), ("terms", "Terms"), ("scope_in", "In scope"), ("scope_out", "Out of scope"),
     ("deliverables", "Deliverables"), ("tools", "Tools"), ("entities", "Persisted entities"),
     ("decisions", "Decisions already made"), ("looks", "What done looks like"), ("checks", "Human checks"),

@@ -1,4 +1,4 @@
-// The board: banners, the epic bar, five columns, and the ticket, import and stop dialogs. Polls every 10 s,
+// The board: banners, the epic bar, columns (including Human approval), and the ticket, import and stop dialogs. Polls every 10 s,
 // since agents pick up tickets at any time.
 
 import { useEffect, useState, type FormEvent } from 'react'
