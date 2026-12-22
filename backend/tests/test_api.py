@@ -213,7 +213,8 @@ def test_blocked_card_shows_a_short_note_but_the_log_page_keeps_the_full_one(cli
     db.execute("UPDATE tickets SET status = 'need_help', help_note = :n WHERE ticket_key = :k", {"n": long, "k": key})
     db.close()
     board = client.get(f"/api/projects/{pid}/board").json()
-    shown = board["columns"][3]["tickets"][0]["help_note"]
+    need_help_col = next(c for c in board["columns"] if c["status"] == "need_help")
+    shown = need_help_col["tickets"][0]["help_note"]
     assert len(shown) < 300 and "The agent's last output" not in shown
     assert client.get(f"/api/tickets/{key}/log").json()["ticket"]["help_note"] == long
 
