@@ -219,18 +219,19 @@ CLIs change.
 
 ### Token budgets
 
-Each user can cap what their own agents spend: **max tokens per day, week or month**, set on their Profile page
-(`PUT /api/me/budget`), in their timezone (calendar periods; weeks start Monday 00:00). Only the user sets it; the
-admin can read it (`GET /api/users/{id}/budget`), not override it. No budget means no limit.
+Each user can cap what their own agents spend **on each project**: **max tokens per day, week or month**, set on
+that project's settings page (`PUT /api/projects/{id}/budget`), in their timezone (calendar periods; weeks start
+Monday 00:00). Only the user sets it; the admin can read it on a project
+(`GET /api/projects/{id}/users/{user_id}/budget`), not override it. No budget means no limit.
 
-- **What counts:** the dashboard's total (input + output + cache read + cache write) over every run of that user,
-  on any machine or project, that started in the period, open runs with their last heartbeat's totals, and
-  self-reported usage too.
-- **Soft:** `trun work` reads `GET /api/me/budget` before every job; once `used >= max_tokens` it takes only
-  merge jobs (no agent, no tokens), prints "Token budget reached: 2.1M of 2.0M this week; resets Mon 00:00
-  Europe/Berlin. Only merges until then." once, and looks again every five minutes until the reset (or until the
-  budget is raised). `trun next` refuses with exit code 3. A job
-  already running always finishes.
+- **What counts:** the dashboard's total (input + output + cache read + cache write) over every run of that user
+  **on that project**, on any machine, that started in the period, open runs with their last heartbeat's totals,
+  and self-reported usage too.
+- **Soft:** `trun work` reads `GET /api/projects/{id}/budget` before every job on that project; once
+  `used >= max_tokens` there it takes only merge jobs on that project (no agent, no tokens), prints "Token budget
+  reached: … Only merges until then." once, and looks again every 15 minutes until the reset (or until the budget
+  is raised). `trun next` refuses with exit code 3 when that project's budget is reached. A job already running
+  always finishes. Other projects are unaffected.
 - **Server backstop:** `next_job` applies the same rule: `POST /api/jobs/next` answers 429 `{reason: "budget",
   budget}` (with `Retry-After`) instead of an implement, review or draft job. Merge jobs need no LLM and stay
   allowed. Older clients see an error and back off.

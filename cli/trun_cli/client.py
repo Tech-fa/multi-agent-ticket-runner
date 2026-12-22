@@ -32,7 +32,7 @@ class ApiError(Exception):
 
 class BudgetReached(ApiError):
     """POST /api/jobs/next answered 429 {reason: "budget"}: the user's token budget for this period is reached.
-    budget is the server's budget status (GET /api/me/budget)."""
+    budget is the server's budget status (GET /api/projects/{id}/budget)."""
 
     def __init__(self, message: str, budget: dict) -> None:
         super().__init__(429, message, {"reason": "budget", "budget": budget})
