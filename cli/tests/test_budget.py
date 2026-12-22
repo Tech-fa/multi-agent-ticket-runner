@@ -55,7 +55,7 @@ def test_work_takes_only_merges_until_the_reset(tmp_path, monkeypatch):
     ready(tmp_path, monkeypatch)
     clock = fake_clock(monkeypatch)
     asked = []  # (time, kinds) of each request for a job
-    monkeypatch.setattr(Api, "budget", lambda self: status(clock["t"] < RESET.timestamp()))
+    monkeypatch.setattr(Api, "budget", lambda self, project_id: status(clock["t"] < RESET.timestamp()))
 
     def next_job(self, machine, agent, kinds=None, project_id=None, **kw):
         asked.append((clock["t"], kinds))
@@ -81,7 +81,7 @@ def test_work_takes_only_merges_until_the_reset(tmp_path, monkeypatch):
 
 def test_work_runs_a_merge_while_over_the_budget(tmp_path, monkeypatch):
     ready(tmp_path, monkeypatch)
-    monkeypatch.setattr(Api, "budget", lambda self: status(True))
+    monkeypatch.setattr(Api, "budget", lambda self, project_id: status(True))
     asked, ran = [], []
     merge = {"run_id": "run_m", "kind": "merge", "ticket": {"key": "S-1"}}
     monkeypatch.setattr(Api, "next_job", lambda self, m, a, kinds=None, project_id=None, **kw: asked.append(kinds) or merge)
@@ -101,7 +101,7 @@ def test_work_resumes_as_soon_as_the_budget_is_raised(tmp_path, monkeypatch):
     ready(tmp_path, monkeypatch)
     clock = fake_clock(monkeypatch)
     answers = [status(True), status(False, "2.1M of 5.0M this week; resets Mon 00:00 Europe/Berlin")]
-    monkeypatch.setattr(Api, "budget", lambda self: answers.pop(0) if len(answers) > 1 else answers[0])
+    monkeypatch.setattr(Api, "budget", lambda self, project_id: answers.pop(0) if len(answers) > 1 else answers[0])
     asked = []  # (time, kinds)
     monkeypatch.setattr(Api, "next_job",
                         lambda self, m, a, kinds=None, project_id=None, **kw: asked.append((clock["t"], kinds)))
@@ -123,7 +123,7 @@ def test_work_resumes_as_soon_as_the_budget_is_raised(tmp_path, monkeypatch):
 
 def test_work_once_with_the_budget_reached_takes_nothing(tmp_path, monkeypatch):
     ready(tmp_path, monkeypatch)
-    monkeypatch.setattr(Api, "budget", lambda self: status(True))
+    monkeypatch.setattr(Api, "budget", lambda self, project_id: status(True))
     asked = []
     monkeypatch.setattr(Api, "next_job", lambda self, m, a, kinds=None, project_id=None, **kw: asked.append(kinds))
     out = run("work", "--once")
@@ -135,7 +135,7 @@ def test_work_handles_the_servers_429(tmp_path, monkeypatch):
     """The budget looked fine, but the server says it is reached (another machine spent the rest)."""
     ready(tmp_path, monkeypatch)
     clock = fake_clock(monkeypatch)
-    monkeypatch.setattr(Api, "budget", lambda self: status(False))
+    monkeypatch.setattr(Api, "budget", lambda self, project_id: status(False))
 
     def next_job(self, *a, **kw):
         raise BudgetReached(MESSAGE, status(True))
@@ -184,7 +184,7 @@ def test_a_running_job_finishes_when_the_budget_is_crossed(tmp_path, monkeypatch
         return stop.is_set()
 
     monkeypatch.setattr(jobrun, "JobRunner", Runner)
-    monkeypatch.setattr(Api, "budget", lambda self: status(state["exceeded"]))
+    monkeypatch.setattr(Api, "budget", lambda self, project_id: status(state["exceeded"]))
     monkeypatch.setattr(Api, "next_job", next_job)
     monkeypatch.setattr(main, "_wait", wait)
     out = run("work", "--at-a-time", "2")
@@ -195,7 +195,7 @@ def test_a_running_job_finishes_when_the_budget_is_crossed(tmp_path, monkeypatch
 
 def test_next_refuses_with_exit_code_3(tmp_path, monkeypatch):
     ready(tmp_path, monkeypatch)
-    monkeypatch.setattr(Api, "budget", lambda self: status(True))
+    monkeypatch.setattr(Api, "budget", lambda self, project_id: status(True))
     monkeypatch.setattr(Api, "next_job", lambda self, *a, **kw: (_ for _ in ()).throw(AssertionError("claimed")))
     out = run("next")
     assert out.exit_code == 3 and MESSAGE in out.output
@@ -206,7 +206,7 @@ def test_next_exit_code_3_from_the_servers_429(tmp_path, monkeypatch):
     ready(tmp_path, monkeypatch)
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/me/budget":
+        if request.url.path == "/api/projects/1/budget":
             return httpx.Response(404, json={"error": "Not found."})
         if request.url.path == "/api/projects":
             return httpx.Response(200, json={"projects": [{"id": 1, "name": "Test"}]})
@@ -221,13 +221,12 @@ def test_next_exit_code_3_from_the_servers_429(tmp_path, monkeypatch):
 
 def test_status_shows_the_budget(tmp_path, monkeypatch):
     ready(tmp_path, monkeypatch)
-    monkeypatch.setattr(Api, "my_runs", lambda self: [])
-    monkeypatch.setattr(Api, "budget", lambda self: status(False, "1.2M of 2.0M this week; resets Mon 00:00 Europe/Berlin"))
+    monkeypatch.setattr(Api, "my_runs", lambda self: [{"run_id": "r1", "project_id": 1}])
+    monkeypatch.setattr(Api, "budget", lambda self, project_id: status(False, "1.2M of 2.0M this week; resets Mon 00:00 Europe/Berlin"))
     out = run("status")
     assert out.exit_code == 0
-    assert "Token budget: 1.2M of 2.0M this week; resets Mon 00:00 Europe/Berlin" in out.output
-    assert "No open runs." in out.output
-    monkeypatch.setattr(Api, "budget", lambda self: status(True))
+    assert "Token budget: 1.2M of 2.0M this week; resets Mon 00:00 Europe/Berlin (project 1)" in out.output
+    monkeypatch.setattr(Api, "budget", lambda self, project_id: status(True))
     assert MESSAGE in run("status").output
 
 

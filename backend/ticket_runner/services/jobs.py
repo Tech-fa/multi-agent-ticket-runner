@@ -395,35 +395,49 @@ def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = 
     - A draft only when there is neither.
     - A merge before all of them: it is cheap and needs no agent.
 
-    When the user's token budget is reached (services/budgets.py), only merge jobs are handed out; with none,
-    BudgetExceeded instead of None (when the caller asked for any other kind)."""
-    from .budgets import BLOCKED_KINDS, budget_status
+    When the user's token budget for a project is reached (services/budgets.py), only merge jobs are handed out
+    there; with none, BudgetExceeded instead of None (when the caller asked for any other kind)."""
+    from .budgets import BLOCKED_KINDS, budget_status, token_jobs_blocked
 
     now = _utc(now)
     machine = _clean_label(machine, "machine")
     agent = _clean_label(agent, "agent", 40)
-    wanted = list(KINDS) if kinds is None else [to_str(k) for k in kinds]
-    for kind in wanted:
+    uid = int(user["id"])
+    wanted_all = list(KINDS) if kinds is None else [to_str(k) for k in kinds]
+    for kind in wanted_all:
         if kind not in KINDS:
             raise ValueError("kinds must be implement, review, draft or merge.")
-    budget = budget_status(db, int(user["id"]), now)
-    blocked = budget["exceeded"] and any(k in BLOCKED_KINDS for k in wanted)
-    if budget["exceeded"]:
-        wanted = [k for k in wanted if k not in BLOCKED_KINDS]
+    wanted = list(wanted_all)
+    budget = None
+    blocked = False
+    if project_id is not None:
+        budget = budget_status(db, uid, int(project_id), now)
+        blocked = budget["exceeded"] and any(k in BLOCKED_KINDS for k in wanted)
+        if budget["exceeded"]:
+            wanted = [k for k in wanted if k not in BLOCKED_KINDS]
     # Asked of GitHub before the handout locks anything: projects whose repository this person cannot push to.
     cannot_push = _projects_without_push(db, user, project_id)
     if not interactive:
         from .presence import BUDGET, READY, seen
 
-        seen(db, int(user["id"]), machine, agent, now, project_id=project_id,
-             state=BUDGET if budget["exceeded"] else READY)
+        over = budget["exceeded"] if budget is not None else False
+        if project_id is None and any(k in BLOCKED_KINDS for k in wanted_all):
+            projects = [p for p in _job_projects(db, user, None) if int(p["id"]) not in cannot_push]
+            working = [p for p in projects if project_takes_jobs(p)]
+            over = bool(working) and all(token_jobs_blocked(db, uid, int(p["id"]), now) for p in working)
+        seen(db, uid, machine, agent, now, project_id=project_id, state=BUDGET if over else READY)
     token = _HANDOUT_LEASE.set(interactive_lease_seconds() if interactive else None)
     try:
         job = _next_job(db, user, machine, agent, wanted, project_id, now, clean_can(can), cannot_push)
     finally:
         _HANDOUT_LEASE.reset(token)
-    if job is None and blocked:
+    if job is None and blocked and budget is not None:
         raise BudgetExceeded(budget)
+    if job is None and project_id is None and any(k in BLOCKED_KINDS for k in wanted_all):
+        projects = [p for p in _job_projects(db, user, None) if int(p["id"]) not in cannot_push]
+        working = [p for p in projects if project_takes_jobs(p)]
+        if working and all(token_jobs_blocked(db, uid, int(p["id"]), now) for p in working):
+            raise BudgetExceeded(budget_status(db, uid, int(working[0]["id"]), now))
     return job
 
 
@@ -464,6 +478,10 @@ def _next_job(db: Connection, user: dict, machine: str, agent: str, wanted: list
                 job = _claim_merge(db, user, project, machine, agent, now)
                 if job is not None:
                     return job
+            from .budgets import BLOCKED_KINDS, token_jobs_blocked
+
+            if any(k in BLOCKED_KINDS for k in wanted) and token_jobs_blocked(db, uid, pid, now):
+                continue
             solo = single_member(db, pid)
             # The author's own agent reviews when no other member's agent is connected to take it.
             alone = solo

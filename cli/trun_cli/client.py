@@ -211,10 +211,10 @@ class Api:
                 raise BudgetReached(e.message, dict(e.data.get("budget") or {})) from None
             raise
 
-    def budget(self) -> dict | None:
-        """The user's token budget and this period's usage. None from a server without budgets (404)."""
+    def budget(self, project_id: int) -> dict | None:
+        """The user's token budget for one project and this period's usage. None from a server without budgets (404)."""
         try:
-            return self._request("GET", "/api/me/budget")
+            return self._request("GET", f"/api/projects/{int(project_id)}/budget")
         except ApiError as e:
             if e.status == 404:
                 return None

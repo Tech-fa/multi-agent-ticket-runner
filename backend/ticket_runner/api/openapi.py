@@ -70,7 +70,7 @@ TAGS = [
     {"name": "proposals", "description": "Members' changes waiting for an owner."},
     {"name": "tickets", "description": "The board and its tickets."},
     {"name": "jobs", "description": "How `trun` takes work, keeps its lease and reports. See docs/agents-protocol.md."},
-    {"name": "budgets", "description": "Per-user token budgets (a soft limit per day, week or month)."},
+    {"name": "budgets", "description": "Per-user, per-project token budgets (a soft limit per day, week or month)."},
     {"name": "usage", "description": "Token usage of job runs."},
     {"name": "github", "description": "The GitHub App: the webhook, a project's repository link, config and skills."},
     {"name": "style", "description": "A project's style guide (legacy)."},

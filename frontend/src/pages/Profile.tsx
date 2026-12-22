@@ -1,9 +1,8 @@
-// Profile: who you are, your token budget, and your API tokens for the trun CLI (create one, shown once; revoke).
+// Profile: who you are and your API tokens for the trun CLI (create one, shown once; revoke).
 
 import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api, messageOf } from '../api'
-import { BudgetCard } from '../components/Budget'
 import { Avatar, Shell } from '../components/Shell'
 import { useSession, useTitle } from '../hooks'
 import type { ApiToken } from '../types'
@@ -28,7 +27,6 @@ export function ProfilePage() {
             <p className="hint">{user.role === 'admin' ? 'Admin: you see and change every project.' : 'Signed in with GitHub. The server only knows who you are; it has no access to your repositories.'}</p>
           </section>
         )}
-        <BudgetCard />
         <ConnectAgent />
         <section className="panel">
           <h2>API tokens</h2>

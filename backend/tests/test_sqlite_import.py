@@ -44,7 +44,7 @@ def _sqlite_file(path: Path) -> None:
                   VALUES ('Acme/Shop', 5, 'abc', 'open', :now, '{}', '{}')""", {"now": NOW})
     db.execute("INSERT INTO events (id, project_id, ticket_key, kind, detail, created_at) VALUES (30, 3, 'S-1', 'x', '{}', :now)",
                {"now": NOW})
-    db.execute("INSERT INTO user_budgets (user_id, max_tokens, period) VALUES (4, 5000000, 'day')")
+    db.execute("INSERT INTO user_budgets (user_id, project_id, max_tokens, period) VALUES (4, 3, 5000000, 'day')")
     db.execute("INSERT INTO epics (project_id, epic_id, name) VALUES (3, 'E1', 'Epic')")
     db.close()
 

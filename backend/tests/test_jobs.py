@@ -203,7 +203,7 @@ def test_an_agent_over_its_budget_does_not_count_as_a_reviewer(team):
 
     db = team["db"]
     in_review(db, team["pid"], "S-1", team["alice"])
-    set_budget(db, team["bob"]["id"], 1, "week", "UTC", now=at(0))
+    set_budget(db, team["bob"]["id"], team["pid"], 1, "week", "UTC", now=at(0))
     db.execute("""INSERT INTO job_runs (id, kind, project_id, user_id, started_at, ended_at, input_tokens)
                   VALUES ('run_spent', 'implement', :p, :u, :t, :t, 50)""",
                {"p": team["pid"], "u": team["bob"]["id"], "t": at(-1).isoformat(timespec="seconds")})
