@@ -2,6 +2,7 @@ name: CLI
 
 on:
   push:
+    branches: [main]  # pull requests run these tests in pr.yml
     paths:
       - cli/**
       - .github/workflows/cli.yml

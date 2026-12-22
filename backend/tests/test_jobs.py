@@ -544,6 +544,39 @@ def test_ci_gate_no_checks_blocks_after_the_timeout(team):
     assert t["status"] == "need_help" and t["help_note"] == jobs.NO_CI_NOTE
 
 
+def test_a_reviewers_push_restarts_the_no_checks_wait(team):
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"], ci_state="pending")  # in review since 09:00
+    gate(db, checks={"test": "success"}, now=at(0))
+    db.execute("UPDATE tickets SET reviewer_user_id = :u, review_run_id = 'r1' WHERE ticket_key = 'S-1'",
+               {"u": int(team["bob"]["id"])})
+
+    def push(sha, now):
+        pr = pr_obj()
+        pr["head"]["sha"] = sha
+        github_sync.upsert_pr(db, REPO, pr)
+        jobs.on_pr_state_changed(db, github_sync.pr_state_row(db, REPO, 5), now)
+
+    push("f" * 40, at(5))
+    t = row(db, "S-1")
+    assert (t["status"], t["ci_state"], t["review_run_id"]) == ("in_review", "pending", "r1")
+    push("e" * 40, at(25))  # each commit gets the full wait
+    jobs.ci_tick(db, at(50))
+    assert row(db, "S-1")["status"] == "in_review"
+    # Its checks arrive and pass: the review goes on.
+    github_sync._save_json(db, REPO, 5, "checks", github_sync.summarize_checks({"test": "success"}, {}))
+    jobs.ci_tick(db, at(51))
+    t = row(db, "S-1")
+    assert (t["status"], t["ci_state"], t["review_run_id"]) == ("in_review", "passed", "r1")
+    # A commit whose checks never come is still blocked, 30 minutes after it.
+    push("d" * 40, at(52))
+    jobs.ci_tick(db, at(81))
+    assert row(db, "S-1")["status"] == "in_review"
+    jobs.ci_tick(db, at(83))
+    t = row(db, "S-1")
+    assert t["status"] == "need_help" and jobs.NO_CI_NOTE in t["help_note"]
+
+
 def test_ci_gate_merged_is_done_and_closed_needs_help(team):
     db = team["db"]
     in_review(db, team["pid"], "S-1", team["alice"])
