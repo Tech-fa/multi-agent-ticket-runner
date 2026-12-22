@@ -777,7 +777,10 @@ def append_log(db: Connection, user: dict, run_id: str, lines: Any, now: datetim
         raise JobEnded("This job has ended (" + (to_str(run["outcome"]) or "closed") + "). Ask for the next job.")
     if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
         raise ValueError("lines must be a list of strings.")
-    text = "".join(line.rstrip("\r\n") + "\n" for line in lines)
+    from .log_scrub import scrub_host_paths
+
+    scrubbed = [scrub_host_paths(line.rstrip("\r\n")) for line in lines]
+    text = "".join(line + "\n" for line in scrubbed)
     size = len(text.encode("utf-8"))
     if size > LOG_MAX_BYTES:
         raise ValueError(f"Send at most {LOG_MAX_BYTES // 1024} KB of log a call.")
@@ -828,7 +831,9 @@ def last_agent_output(key: str, entries: int = 6, limit: int = 1500) -> str:
             continue
         if text:
             lines.append(("$ " if entry["role"] == "tool" else "") + (text if len(text) <= 400 else text[:400] + "…"))
-    out = "\n".join(lines[-entries:])
+    from .log_scrub import scrub_host_paths
+
+    out = scrub_host_paths("\n".join(lines[-entries:]))
     return out if len(out) <= limit else "…" + out[-limit:]
 
 
