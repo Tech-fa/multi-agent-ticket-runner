@@ -578,7 +578,7 @@ class JobOut(_Doc):
 
 class BudgetReachedOut(ErrorOut):
     reason: Literal["budget"]
-    budget: dict[str, Any] = Field(description="The budget status, as GET /api/me/budget.")
+    budget: dict[str, Any] = Field(description="The budget status, as GET /api/projects/{id}/budget.")
 
 
 class UsageBody(BaseModel):

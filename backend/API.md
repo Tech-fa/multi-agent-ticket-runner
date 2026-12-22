@@ -600,25 +600,27 @@ on a subscription are not billed per token, so tokens are the main measure.
 
 ## Token budgets
 
-The most tokens a user wants their own agents to spend per day, week or month. Soft: `trun` asks for no job once
-it is reached and `POST /api/jobs/next` refuses implement, review and draft jobs (429 above); running jobs finish.
-Only the user sets their own; the admin can read anyone's, not change it.
+The most tokens a user wants their own agents to spend **on one project** per day, week or month. Soft: `trun`
+asks for no job on that project once it is reached and `POST /api/jobs/next` refuses implement, review and draft
+jobs there (429 above); running jobs finish. Only the user sets their own; the admin can read anyone's on a
+project, not change it.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/me/budget` | | `BudgetStatus` |
-| PUT | `/api/me/budget` | `{max_tokens: int\|null, period?: "day"\|"week"\|"month", timezone?: IANA name}` | `BudgetStatus + {notice}`. `max_tokens` 1..10^12, or null for no limit (required). A missing period or timezone keeps the current one. 400 for a bad value |
-| GET | `/api/users/{id}/budget` | | `BudgetStatus`. The admin (anyone), or the user themself; else 403. 404 for no such user |
+| GET | `/api/projects/{id}/budget` | | `BudgetStatus`. Approved members only |
+| PUT | `/api/projects/{id}/budget` | `{max_tokens: int\|null, period?: "day"\|"week"\|"month", timezone?: IANA name}` | `BudgetStatus + {notice}`. `max_tokens` 1..10^12, or null for no limit (required). A missing period or timezone keeps the current one. 400 for a bad value |
+| GET | `/api/projects/{id}/users/{user_id}/budget` | | `BudgetStatus`. The admin, or the user themself; else 403. 404 for no such user |
 
 ```
 BudgetStatus = {
+  project_id,
   max_tokens: int|null,          // null: no limit (the default)
   period: "day"|"week"|"month",  // default week
   timezone,                      // IANA, default "UTC"
   window_start, resets_at,       // the current calendar period in that timezone (weeks from Monday 00:00), as UTC ISO stamps
   resets_at_local,               // resets_at in the user's timezone, e.g. 2026-12-21T00:00:00+01:00
-  used,                          // input + output + cache read + cache write over the user's runs started in the window
-                                 // (every machine and project; open runs with their last heartbeat's totals; self-reported too)
+  used,                          // input + output + cache read + cache write over the user's runs on this project started in the window
+                                 // (every machine; open runs with their last heartbeat's totals; self-reported too)
   remaining: int|null, exceeded: bool,   // exceeded: used >= max_tokens; false without a limit
   runs, breakdown: {input, output, cache_read, cache_write},
   summary                        // "2.1M of 2.0M this week; resets Mon 00:00 Europe/Berlin"

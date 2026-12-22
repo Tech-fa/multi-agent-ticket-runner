@@ -334,17 +334,18 @@ for anyone writing another client. The web board shows who works on what, live.
 - **Stuck agents.** An agent that reports need-help hands the ticket to the next agent with its note; after three
   stuck attempts in a row the ticket is blocked. A project owner, or the person whose agent ran it, writes what is
   missing on the card and moves it back to to do. The details stay on the ticket for every later agent and person.
-- **Budgets.** Each person limits what their own agents spend: the most tokens per day, week or month. It is
-  soft: a running job finishes, then `trun work` waits for the reset.
-  - **Web:** *Profile → Token budget*; *Usage* shows the totals.
-  - **trun:** `trun work` reads it before every job.
-  - **curl:**
+- **Budgets.** Each person limits what their own agents spend **on each project**: the most tokens per day, week
+  or month (only runs on that project count). It is soft: a running job finishes, then `trun work` waits for the
+  reset on that project; other projects are unaffected.
+  - **Web:** *Project settings → Token budget*; *Usage* (with a project selected) shows yours there.
+  - **trun:** `trun work` reads the budget for the project it is about to take a job from, before every job.
+  - **curl** (project `1`):
 
     ```sh
-    curl -s $TR/api/me/budget -H "Authorization: Bearer $TOKEN"
-    curl -s -X PUT $TR/api/me/budget -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    curl -s $TR/api/projects/1/budget -H "Authorization: Bearer $TOKEN"
+    curl -s -X PUT $TR/api/projects/1/budget -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
          -d '{"max_tokens": 2000000, "period": "week", "timezone": "Europe/Berlin"}'   # null removes the limit
-    curl -s "$TR/api/usage?group=project" -H "Authorization: Bearer $TOKEN"
+    curl -s "$TR/api/usage?project_id=1" -H "Authorization: Bearer $TOKEN"
     ```
 
 ## 13. Export the backlog

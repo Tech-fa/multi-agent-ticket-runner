@@ -1,5 +1,5 @@
-// The token budget: the most tokens you want your own agents to spend per day, week or month. Soft: trun takes no
-// new job once it is reached (merges still run, they use no tokens), and a job already running finishes.
+// The token budget for one project: the most tokens you want your own agents to spend there per day, week or month.
+// Soft: trun takes no new job once it is reached (merges still run, they use no tokens), and a job already running finishes.
 
 import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -62,8 +62,12 @@ function zones(current: string): string[] {
   return Array.from(new Set(['UTC', current, browserZone(), ...all])).sort((a, b) => (a === 'UTC' ? -1 : b === 'UTC' ? 1 : a.localeCompare(b)))
 }
 
-function useBudget() {
-  return useQuery({ queryKey: ['budget'], queryFn: () => api.get<TokenBudget>('/api/me/budget') })
+function useBudget(projectId: number) {
+  return useQuery({
+    queryKey: ['budget', projectId],
+    queryFn: () => api.get<TokenBudget>(`/api/projects/${projectId}/budget`),
+    enabled: projectId > 0,
+  })
 }
 
 /** used / max as an SVG bar (no inline styles: the CSP). Full and red once the budget is reached. */
@@ -79,50 +83,57 @@ function BudgetBar({ budget }: { budget: TokenBudget }) {
   )
 }
 
-/** One line for the top of the Usage page. */
-export function BudgetLine() {
-  const budget = useBudget()
+/** One line for the top of the Usage page when a project is selected. */
+export function BudgetLine({ projectId }: { projectId: number }) {
+  const budget = useBudget(projectId)
   const b = budget.data
-  if (!b) {
+  if (projectId <= 0 || !b) {
     return null
   }
   if (b.max_tokens === null) {
     return (
       <p className="hint budget-line">
-        Your agents used <strong>{compactTokens(b.used)}</strong> tokens {PERIOD_WORDS[b.period]}. No token budget is set (Profile).
+        Your agents used <strong>{compactTokens(b.used)}</strong> tokens {PERIOD_WORDS[b.period]} in this project.
+        No token budget is set (Project settings).
       </p>
     )
   }
   return (
     <div className={b.exceeded ? 'budget-line reached' : 'budget-line'}>
       <p>
-        {b.exceeded ? 'Token budget reached: ' : 'Your token budget: '}
+        {b.exceeded ? 'Token budget reached for this project: ' : 'Your token budget for this project: '}
         <strong>{compactTokens(b.used)}</strong> of {compactTokens(b.max_tokens)} {PERIOD_WORDS[b.period]}
-        {b.exceeded ? '; trun takes no new jobs until ' : '; resets '}{resetText(b)}.
+        {b.exceeded ? '; trun takes no new jobs here until ' : '; resets '}{resetText(b)}.
       </p>
       <BudgetBar budget={b} />
     </div>
   )
 }
 
-/** The Profile card: set, change or remove your budget, and see this period's use. */
-export function BudgetCard() {
-  const budget = useBudget()
+/** Project settings: set, change or remove your budget for this project, and see this period's use. */
+export function BudgetCard({ projectId }: { projectId: number }) {
+  const budget = useBudget(projectId)
   return (
     <section className="panel" aria-labelledby="budget-title">
       <h2 id="budget-title">Token budget</h2>
       <p className="hint">
-        The most tokens you want your own agents to use. It is soft: once it is reached, <code>trun</code> takes no new
-        implement, review or draft job until the period resets (merges still run; they use no tokens), and a job already
-        running finishes. It counts every run of yours, on every machine and in every project.
+        The most tokens you want your own agents to use on <em>this project</em>. It is soft: once it is reached,{' '}
+        <code>trun work</code> takes no new implement, review or draft job for this project until the period resets (merges
+        still run; they use no tokens), and a job already running finishes. Other projects use their own limits.
       </p>
       {budget.isError && <p className="error" role="alert">{messageOf(budget.error)}</p>}
-      {budget.data && <BudgetForm key={JSON.stringify([budget.data.max_tokens, budget.data.period, budget.data.timezone])} budget={budget.data} />}
+      {budget.data && (
+        <BudgetForm
+          key={JSON.stringify([budget.data.max_tokens, budget.data.period, budget.data.timezone])}
+          projectId={projectId}
+          budget={budget.data}
+        />
+      )}
     </section>
   )
 }
 
-function BudgetForm({ budget }: { budget: TokenBudget }) {
+function BudgetForm({ projectId, budget }: { projectId: number; budget: TokenBudget }) {
   const { run, busy } = useRun()
   const [amount, setAmount] = useState(budget.max_tokens === null ? '' : compactTokens(budget.max_tokens))
   const [period, setPeriod] = useState<BudgetPeriod>(budget.period)
@@ -130,13 +141,14 @@ function BudgetForm({ budget }: { budget: TokenBudget }) {
   const parsed = parseTokens(amount)
   const invalid = amount.trim() !== '' && parsed === null
   const b = budget.breakdown
+  const base = `/api/projects/${projectId}/budget`
 
   async function save(event: FormEvent) {
     event.preventDefault()
     if (parsed === null) {
       return
     }
-    await run(() => api.put<TokenBudget>('/api/me/budget', { max_tokens: parsed, period, timezone: zone }))
+    await run(() => api.put<TokenBudget>(base, { max_tokens: parsed, period, timezone: zone }))
   }
 
   return (
@@ -152,7 +164,7 @@ function BudgetForm({ budget }: { budget: TokenBudget }) {
         </div>
       )}
       {budget.max_tokens === null && (
-        <p className="hint">No limit. Your agents used {compactTokens(budget.used)} tokens {PERIOD_WORDS[budget.period]}.</p>
+        <p className="hint">No limit. Your agents used {compactTokens(budget.used)} tokens {PERIOD_WORDS[budget.period]} on this project.</p>
       )}
       <dl className="budget-breakdown">
         <div><dt>Input</dt><dd>{b.input.toLocaleString('en-US')}</dd></div>
@@ -182,7 +194,7 @@ function BudgetForm({ budget }: { budget: TokenBudget }) {
           <button type="submit" disabled={busy || parsed === null}>Save</button>
           {budget.max_tokens !== null && (
             <button type="button" className="secondary" disabled={busy}
-                    onClick={() => void run(() => api.put<TokenBudget>('/api/me/budget', { max_tokens: null, period, timezone: zone }))}>
+                    onClick={() => void run(() => api.put<TokenBudget>(base, { max_tokens: null, period, timezone: zone }))}>
               Remove limit
             </button>
           )}

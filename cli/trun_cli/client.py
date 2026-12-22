@@ -32,7 +32,7 @@ class ApiError(Exception):
 
 class BudgetReached(ApiError):
     """POST /api/jobs/next answered 429 {reason: "budget"}: the user's token budget for this period is reached.
-    budget is the server's budget status (GET /api/me/budget)."""
+    budget is the server's budget status (GET /api/projects/{id}/budget)."""
 
     def __init__(self, message: str, budget: dict) -> None:
         super().__init__(429, message, {"reason": "budget", "budget": budget})
@@ -211,10 +211,10 @@ class Api:
                 raise BudgetReached(e.message, dict(e.data.get("budget") or {})) from None
             raise
 
-    def budget(self) -> dict | None:
-        """The user's token budget and this period's usage. None from a server without budgets (404)."""
+    def budget(self, project_id: int) -> dict | None:
+        """The user's token budget for one project and this period's usage. None from a server without budgets (404)."""
         try:
-            return self._request("GET", "/api/me/budget")
+            return self._request("GET", f"/api/projects/{int(project_id)}/budget")
         except ApiError as e:
             if e.status == 404:
                 return None

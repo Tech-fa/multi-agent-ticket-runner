@@ -101,20 +101,20 @@ It asks `POST /api/jobs/next` with this machine's name and the agent. Nothing to
 longer each time, up to 5 minutes. It runs up to `--at-a-time` jobs at once (default 1), each in its own thread.
 Ctrl-C stops taking jobs, stops the running agents, gives their jobs back ("Stopped by the user") and cleans up.
 
-**Token budget.** Before it asks for each job, `trun work` reads `GET /api/me/budget` (you set the budget on your
-Profile page: a number of tokens per day, week or month, in your timezone). When it is reached, trun takes nothing,
-prints once
+**Token budget.** Before it asks for each job on a project, `trun work` reads `GET /api/projects/{id}/budget` (you set
+the budget on that project's settings page: a number of tokens per day, week or month, in your timezone). When it is
+reached on that project, trun takes no job there that runs an agent, prints once
 
 ```
 Token budget reached: 2.1M of 2.0M this week; resets Mon 00:00 Europe/Berlin
 ```
 
-and sleeps until the reset, looking again every 15 minutes in case you raise the budget. The budget is soft: a job
-that is already running always finishes, so a period can end a little over it. The server applies the same rule
-(`POST /api/jobs/next` answers 429 with `reason: "budget"`), so a second machine stops too. Tokens are counted as on
-the Usage page: input + output + cache read + cache write, every run of yours on every machine and project. Merge
-jobs run no agent and use no tokens, so over the budget `trun work` still takes them: it asks for merges only, every
-five minutes, until the reset.
+and sleeps until the reset, looking again every 15 minutes in case you raise the budget. Other projects are
+unaffected. The budget is soft: a job that is already running always finishes, so a period can end a little over it.
+The server applies the same rule per project (`POST /api/jobs/next` answers 429 with `reason: "budget"`), so a second
+machine stops on that project too. Tokens are counted as on the Usage page: input + output + cache read + cache
+write, every run of yours on that project and machine. Merge jobs run no agent and use no tokens, so over the budget
+`trun work` still takes them on that project: it asks for merges only until the reset.
 
 Each job:
 

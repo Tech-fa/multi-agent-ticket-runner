@@ -62,8 +62,9 @@ export interface Member {
 
 export type BudgetPeriod = 'day' | 'week' | 'month'
 
-/** GET /api/me/budget: the user's own token budget and what the current period has used. */
+/** GET /api/projects/{id}/budget: the user's own token budget for one project and what the current period has used. */
 export interface TokenBudget {
+  project_id?: number
   max_tokens: number | null
   period: BudgetPeriod
   timezone: string

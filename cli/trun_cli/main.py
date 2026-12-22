@@ -114,11 +114,11 @@ def budget_pause(budget: dict, now: float) -> float:
     return max(1.0, min(BUDGET_RECHECK, reset - now))
 
 
-def read_budget(api: Any) -> dict | None:
-    """GET /api/me/budget. None when the server has no budgets or could not be asked (it checks again itself
+def read_budget(api: Any, project_id: int) -> dict | None:
+    """GET /api/projects/{id}/budget. None when the server has no budgets or could not be asked (it checks again
     when trun asks for a job). A signed-out token stops trun."""
     try:
-        return api.budget()
+        return api.budget(project_id)
     except ApiError as e:
         if e.status in (401, 403):
             fail(e.message)
@@ -420,7 +420,7 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
             # The token budget, before every job: once it is reached, take no job that runs an agent until it
             # resets (or is raised). Merge jobs use no tokens, so they still run. Running jobs are not touched:
             # the budget is soft.
-            budget = read_budget(api)
+            budget = read_budget(api, project_id)
             over = bool(budget and budget.get("exceeded"))
             if over and not budget_said:
                 say(budget_message(budget or {}) + ". Only merges until then.")
@@ -500,9 +500,10 @@ def next_job(project: Optional[str] = typer.Option(None, "--project", help="Only
     api = api_from_config(cfg)
     settings = _settings(cfg, keep=True)
     project_id = _work_project_id(api, project)
-    budget = read_budget(api)
-    if budget and budget.get("exceeded"):
-        fail(budget_message(budget), EXIT_BUDGET)
+    if project_id is not None:
+        budget = read_budget(api, project_id)
+        if budget and budget.get("exceeded"):
+            fail(budget_message(budget), EXIT_BUDGET)
     try:
         job = api.next_job(settings.machine, settings.agent, _kinds(tickets_only, reviews_only), project_id, interactive=True,
                            can=settings.can)
@@ -756,10 +757,14 @@ def status() -> None:
     if cfg.get("server") and config.read_token(str(cfg["server"])):
         api = api_from_config(cfg)
         try:
-            server_runs = {r["run_id"]: r for r in api.my_runs()}
-            budget = api.budget()
-            if budget:
-                say(("Token budget reached: " if budget.get("exceeded") else "Token budget: ") + budget_summary(budget))
+            runs_list = api.my_runs()
+            server_runs = {r["run_id"]: r for r in runs_list}
+            project_ids = {int(r.get("project_id") or 0) for r in runs_list if int(r.get("project_id") or 0) > 0}
+            for pid in sorted(project_ids):
+                budget = api.budget(pid)
+                if budget:
+                    say(("Token budget reached: " if budget.get("exceeded") else "Token budget: ")
+                        + budget_summary(budget) + f" (project {pid})")
         except ApiError as e:
             say(f"(could not read the server's view: {e.message})")
     if not runs and not server_runs:
