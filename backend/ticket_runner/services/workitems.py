@@ -328,15 +328,19 @@ def import_work_items(db: Connection, doc: dict, project_id: int = 0) -> dict:
     with transaction(db):
         lock_project(db, project_id)
         for n, epic in enumerate(values(get(doc, "epics", []))):
+            human = _human_approval_flag(get(epic, "human_approval", 0))
             db.execute(
-                """INSERT INTO epics (project_id, epic_id, name, description, sort_order) VALUES (:project, :id, :name, :description, :sort)
-                 ON CONFLICT(project_id, epic_id) DO UPDATE SET name = excluded.name, description = excluded.description, sort_order = excluded.sort_order""",
+                """INSERT INTO epics (project_id, epic_id, name, description, sort_order, human_approval)
+                 VALUES (:project, :id, :name, :description, :sort, :human)
+                 ON CONFLICT(project_id, epic_id) DO UPDATE SET name = excluded.name, description = excluded.description,
+                 sort_order = excluded.sort_order, human_approval = excluded.human_approval""",
                 {
                     "project": project_id,
                     "id": to_str(epic["id"]),
                     "name": trim(to_str(epic["name"])),
                     "description": trim(to_str(get(epic, "description", ""))),
                     "sort": n,
+                    "human": human,
                 },
             )
             result["epics"] += 1
@@ -381,6 +385,7 @@ def import_work_items(db: Connection, doc: dict, project_id: int = 0) -> dict:
                 "sort": n,
                 "spec": spec,
                 "project": project_id,
+                "human_approval": _human_approval_flag(get(item, "human_approval", 0)),
             }
             if fetch_one(db, "SELECT project_id FROM tickets WHERE ticket_key = :key AND project_id != :project",
                          {"key": key, "project": project_id}):
@@ -394,17 +399,17 @@ def import_work_items(db: Connection, doc: dict, project_id: int = 0) -> dict:
                 db.execute(
                     """INSERT INTO tickets (
                         ticket_key, summary, description, status, help_note, pr_urls, evidence, created_at, updated_at, project_id,
-                        work_item_id, epic, phase, priority, estimate_days, depends_on, sort_order, spec
+                        work_item_id, epic, phase, priority, estimate_days, depends_on, sort_order, spec, human_approval
                     ) VALUES (
                         :key, :summary, :description, 'todo', '', '', '', :now, :now, :project,
-                        :key, :epic, :phase, :priority, :estimate, :depends, :sort, :spec
+                        :key, :epic, :phase, :priority, :estimate, :depends, :sort, :spec, :human_approval
                     )""",
                     fields,
                 )
                 result["created"].append(key)
                 continue
             status = to_str(existing["status"])
-            if status != "todo" and status != "need_help":
+            if status not in ("todo", "need_help"):
                 result["skipped"][key] = status
                 continue
             if existing["spec"] == spec and existing["summary"] == fields["summary"] and existing["description"] == fields["description"]:
@@ -413,7 +418,7 @@ def import_work_items(db: Connection, doc: dict, project_id: int = 0) -> dict:
             db.execute(
                 """UPDATE tickets SET summary = :summary, description = :description, updated_at = :now,
                     work_item_id = :key, epic = :epic, phase = :phase, priority = :priority, estimate_days = :estimate,
-                    depends_on = :depends, sort_order = :sort, spec = :spec
+                    depends_on = :depends, sort_order = :sort, spec = :spec, human_approval = :human_approval
                  WHERE ticket_key = :key AND project_id = :project AND status IN ('todo', 'need_help')""",
                 fields,
             )
@@ -560,9 +565,24 @@ def ticket_status_map(db: Connection) -> dict[str, str]:
 
 
 def list_epics(db: Connection, project_id: int = 0) -> dict[str, dict]:
-    rows = fetch_all(db, "SELECT epic_id, name, description FROM epics WHERE project_id = :project ORDER BY sort_order ASC, epic_id ASC",
+    rows = fetch_all(db, """SELECT epic_id, name, description, human_approval FROM epics
+                            WHERE project_id = :project ORDER BY sort_order ASC, epic_id ASC""",
                      {"project": project_id})
     return {to_str(r["epic_id"]): r for r in rows}
+
+
+def epic_human_approval(db: Connection, project_id: int, epic_id: str) -> bool:
+    if epic_id == "":
+        return False
+    row = fetch_one(db, "SELECT human_approval FROM epics WHERE project_id = :p AND epic_id = :id",
+                    {"p": project_id, "id": epic_id})
+    return row is not None and coerce.to_int(row.get("human_approval") or 0) == 1
+
+
+def _human_approval_flag(value: Any) -> int:
+    if value is True or value in (1, "1", "true", "yes", "on"):
+        return 1
+    return 0
 
 
 def work_item_meta(db: Connection, project_id: int = 0) -> dict[str, str]:
@@ -782,10 +802,10 @@ def requirement_coverage(catalogue: dict, tickets: list[dict]) -> dict[str, dict
         state = "todo"
         if done == len(statuses):
             state = "done"
-        elif any(s not in ("done", "in_review", "todo") for s in statuses) or done > 0:
+        elif any(s not in ("done", "in_review", "todo", "human_approval") for s in statuses) or done > 0:
             state = "in_progress"
-        elif "in_review" in statuses:
-            state = "in_review" if not any(s == "todo" for s in statuses) else "in_progress"
+        elif "in_review" in statuses or "human_approval" in statuses:
+            state = "in_review" if not any(s in ("todo", "human_approval") for s in statuses) else "in_progress"
         row["state"] = state
     return out
 

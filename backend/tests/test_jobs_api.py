@@ -116,12 +116,15 @@ def test_a_blocked_ticket_is_answered_by_an_owner_or_whose_agent_ran_it(client, 
     job = client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude"}, headers=a).json()
     r = client.post(f"/api/jobs/{job['run_id']}/report", json={"kind": "need_help", "note": "Which DB?"}, headers=a)
     assert r.status_code == 200, r.text
-    card = client.get(f"/api/projects/{shop['pid']}/board", headers=b).json()["columns"][3]["tickets"][0]
+    def need_help_card(board):
+        return next(c for c in board["columns"] if c["status"] == "need_help")["tickets"][0]
+
+    card = need_help_card(client.get(f"/api/projects/{shop['pid']}/board", headers=b).json())
     assert card["key"] == "S-1" and card["blocked_for"]["login"] == "alice" and card["can_answer"] is False
     assert card["has_log"] is True
     r = client.post("/api/tickets/S-1/requeue", json={"answer": "Postgres."}, headers=b)
     assert r.status_code == 403 and r.json()["error"] == "Only a project owner or alice, whose agent ran it, can answer it."
-    mine = client.get(f"/api/projects/{shop['pid']}/board", headers=a).json()["columns"][3]["tickets"][0]
+    mine = need_help_card(client.get(f"/api/projects/{shop['pid']}/board", headers=a).json())
     assert mine["can_answer"] is True
     r = client.post("/api/tickets/S-1/requeue", json={"answer": "Postgres."}, headers=a)
     assert r.status_code == 200, r.text

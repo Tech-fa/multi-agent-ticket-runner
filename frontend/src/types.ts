@@ -1,6 +1,6 @@
 // Shapes of the JSON API (backend/API.md).
 
-export type Status = 'todo' | 'in_progress' | 'in_review' | 'need_help' | 'done'
+export type Status = 'todo' | 'in_progress' | 'in_review' | 'human_approval' | 'need_help' | 'done'
 export type RunnerState = 'on' | 'stopping' | 'off'
 
 export type Role = 'admin' | 'owner' | 'member'
@@ -105,6 +105,8 @@ export interface Project {
   auto_approve: boolean
   /** false: no UI, so no design theme is asked for and tickets never wait for one. */
   needs_design: boolean
+  human_interview: boolean
+  testing_branch: string
   parallel: number
   github_repo: string
   installed: boolean
@@ -253,6 +255,8 @@ export interface Card {
   prs: { url: string | null; number: number | null; label: string; host: string }[]
   pr_comments: { author: string; body: string; url: string | null }[]
   review_first: boolean
+  human_approval: boolean
+  needs_human_approval: boolean
   depends_on: string[]
   blockers: { key: string; status: string }[]
   spec: Spec | null
@@ -386,6 +390,7 @@ export interface TicketInput {
   priority: string
   estimate: string
   max_minutes: string
+  human_approval?: boolean
   bug_of: string
   depends_on: string[]
   /** Optional; left out, the saved values stay. */

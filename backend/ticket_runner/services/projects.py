@@ -111,6 +111,52 @@ def set_project_auto_approve(db: Connection, project_id: int, on: bool) -> None:
                {"on": 1 if on else 0, "now": now_iso(), "id": project_id})
 
 
+def project_human_interview(project: dict) -> bool:
+    return to_int(get(project, "human_interview", 0)) == 1
+
+
+def project_testing_branch(project: dict) -> str:
+    return trim(to_str(get(project, "testing_branch", "")))
+
+
+def pull_request_base_branch(project: dict) -> str:
+    """The branch pull requests for implement jobs should target."""
+    testing = project_testing_branch(project)
+    if project_human_interview(project) and testing != "":
+        return testing
+    return trim(to_str(get(project, "base_branch", ""))) or "main"
+
+
+def clean_testing_branch(name: str) -> str:
+    name = trim(name)
+    if name == "":
+        return ""
+    if re.fullmatch(r"[A-Za-z0-9._/-]{1,100}", name) is None:
+        raise ValueError("The testing branch must be a branch name.")
+    return name
+
+
+def set_project_human_interview(db: Connection, project_id: int, on: bool, testing_branch: str) -> None:
+    project = project_by_id(db, project_id)
+    if project is None:
+        raise ValueError("That project does not exist.")
+    branch = clean_testing_branch(testing_branch) if on else project_testing_branch(project)
+    if on and branch == "":
+        raise ValueError("Set a testing branch when human interview is allowed.")
+    db.execute("""UPDATE projects SET human_interview = :on, testing_branch = :branch, updated_at = :now
+                  WHERE id = :id""", {"on": 1 if on else 0, "branch": branch, "now": now_iso(), "id": project_id})
+
+
+def merge_to_base_allowed(project: dict, pr_base_ref: str) -> bool:
+    """When human interview is on, a pull request must not merge straight into the production base branch."""
+    if not project_human_interview(project):
+        return True
+    base = trim(to_str(get(project, "base_branch", ""))) or "main"
+    if pr_base_ref != base:
+        return True
+    return False
+
+
 def project_parallel_limit(project: dict) -> int:
     n = to_int(get(project, "parallel", 1))
     if n < 1:

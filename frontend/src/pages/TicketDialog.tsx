@@ -305,6 +305,11 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
               <input id="edit-max-minutes" inputMode="numeric" maxLength={4} placeholder={String(options.max_minutes_default)} {...text('max_minutes')} />
             </label>
           </div>
+          <label className="check span-2" htmlFor="edit-human-approval">
+            <input id="edit-human-approval" type="checkbox" checked={input.human_approval ?? false}
+              onChange={(e) => set('human_approval', e.target.checked)} />
+            Needs human approval before review (or inherited from the epic on import)
+          </label>
           <label className="span-2" htmlFor="edit-description">Details
             <textarea id="edit-description" rows={6} maxLength={8000} {...text('description')} />
           </label>

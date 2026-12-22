@@ -104,6 +104,8 @@ class ProjectUpdateIn(BaseModel):
     review_threshold: Optional[int] = REVIEW_THRESHOLD
     auto_approve: Optional[bool] = None
     needs_design: Optional[bool] = Field(None, description="See ProjectCreateIn. Turning it off releases tickets waiting for the design.")
+    human_interview: Optional[bool] = Field(None, description="When on, pull requests target the testing branch before merging to the base branch.")
+    testing_branch: Optional[str] = Field(None, description="Required when human_interview is on.")
     directory: Optional[str] = Field(None, deprecated=True, description=LEGACY.strip())
     checkout_skill: Optional[str] = Field(None, deprecated=True, description=LEGACY.strip())
     cypress_directory: Optional[str] = Field(None, deprecated=True, description=LEGACY.strip())
@@ -120,6 +122,8 @@ class ProjectOut(BaseModel):
     review_threshold: int
     auto_approve: bool
     needs_design: bool = Field(description="false: no design theme is asked for and implement tickets never wait for one.")
+    human_interview: bool = Field(description="When on, agents open pull requests against the testing branch.")
+    testing_branch: str = Field(description="The branch human interview uses; empty when human_interview is off.")
     runner: Literal["on", "stopping", "off"] = Field(description="The server's own runner (legacy projects).")
     hue: int
     initials: str

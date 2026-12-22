@@ -139,7 +139,7 @@ def test_project_and_ticket_lifecycle(client):
     assert form_new["input"]["bug_of"] == first and form_new["input"]["summary"] == "Bug in A-1: "
 
     board = client.get(f"/api/projects/{pid}/board").json()
-    assert [c["status"] for c in board["columns"]] == ["todo", "in_progress", "in_review", "need_help", "done"]
+    assert [c["status"] for c in board["columns"]] == ["todo", "in_progress", "in_review", "human_approval", "need_help", "done"]
     todo = board["columns"][0]["tickets"]
     assert [t["key"] for t in todo] == [first, second]
     assert todo[1]["blockers"] == [{"key": first, "status": "todo"}]
@@ -193,7 +193,8 @@ def test_need_help_ticket_is_requeued_with_the_details_under_a_name(client, env)
     db.execute("UPDATE tickets SET status = 'need_help', help_note = 'Which DB?' WHERE ticket_key = :k", {"k": key})
     db.close()
     board = client.get(f"/api/projects/{pid}/board").json()
-    assert board["columns"][3]["tickets"][0]["help_note"] == "Which DB?"
+    need_help_col = next(c for c in board["columns"] if c["status"] == "need_help")
+    assert need_help_col["tickets"][0]["help_note"] == "Which DB?"
     assert client.post(f"/api/tickets/{key}/requeue", json={"answer": "SQLite."}, headers=h).status_code == 200
     got = client.get(f"/api/tickets/{key}").json()["ticket"]
     assert got["status"] == "todo" and got["help_note"] == "Which DB?\n\nDetails from u: SQLite."
@@ -212,7 +213,8 @@ def test_blocked_card_shows_a_short_note_but_the_log_page_keeps_the_full_one(cli
     db.execute("UPDATE tickets SET status = 'need_help', help_note = :n WHERE ticket_key = :k", {"n": long, "k": key})
     db.close()
     board = client.get(f"/api/projects/{pid}/board").json()
-    shown = board["columns"][3]["tickets"][0]["help_note"]
+    need_help_col = next(c for c in board["columns"] if c["status"] == "need_help")
+    shown = need_help_col["tickets"][0]["help_note"]
     assert len(shown) < 300 and "The agent's last output" not in shown
     assert client.get(f"/api/tickets/{key}/log").json()["ticket"]["help_note"] == long
 
@@ -482,3 +484,20 @@ def test_runner_controls_stop_and_chat_use_the_runner(client, env):
     board = client.get(f"/api/projects/{pid}/board").json()
     assert board["project"]["runner"] == "off" and board["runner_error"] == ""
     assert client.post("/api/projects/999/stop", headers=h).status_code == 404
+
+
+def test_human_approve_endpoint(client):
+    """Owners can move a ticket from Human approval to In review (POST /human-approve)."""
+    h = sign_in(client)
+    pid = make_project(client, h, needs_design=False)
+    key = client.post(f"/api/projects/{pid}/tickets", json={"summary": "Gate", "human_approval": True}, headers=h).json()["key"]
+    db = open_database()
+    db.execute(
+        "UPDATE tickets SET status = 'human_approval', pr_urls = 'https://github.com/acme/shop/pull/9' WHERE ticket_key = :key",
+        {"key": key},
+    )
+    db.close()
+    r = client.post(f"/api/tickets/{key}/human-approve", json={}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "in_review"
+    assert client.get(f"/api/tickets/{key}").json()["ticket"]["status"] == "in_review"

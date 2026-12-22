@@ -1069,6 +1069,19 @@ def pull_request_check(client: Any, project: dict, ticket: dict, urls: list[str]
         head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
         if str(head.get("ref") or "") != key:
             problems.append(url + " is from branch " + (str(head.get("ref") or "") or "?") + "; the branch must be " + key + ".")
+        from .projects import merge_to_base_allowed, project_human_interview, project_testing_branch, pull_request_base_branch
+
+        base = pr.get("base") if isinstance(pr.get("base"), dict) else {}
+        base_ref = str(base.get("ref") or "")
+        wanted = pull_request_base_branch(project)
+        if base_ref != wanted:
+            problems.append(url + " targets branch " + (base_ref or "?") + "; it must target " + wanted + ".")
+        if project_human_interview(project) and project_testing_branch(project) == "":
+            problems.append("This project allows human interview but has no testing branch configured.")
+        elif not merge_to_base_allowed(project, base_ref):
+            main = str(project.get("base_branch") or "main")
+            problems.append(url + " targets " + main + " directly; merge to the testing branch ("
+                            + project_testing_branch(project) + ") first.")
         records[url] = {"state": "OPEN" if state == "OPEN" else "CLOSED", "body": str(pr.get("body") or "")}
         prs.append(pr)
         for f in files:
@@ -1157,20 +1170,23 @@ def report_done(db: Connection, user: dict, run_id: str, pr_urls: Any, test_cmd:
                     if len(raw) > TEST_OUTPUT_MAX_BYTES:
                         output = "[truncated]\n" + raw[-TEST_OUTPUT_MAX_BYTES:].decode("utf-8", "ignore")
                     evidence = EVIDENCE_LABEL + "\nCommand: " + test_cmd + "\nOutput:\n" + output
+                    from .tickets import ticket_wants_human_approval
+
+                    next_status = "human_approval" if ticket_wants_human_approval(db, ticket) else "in_review"
                     cur = db.execute(
-                        f"""UPDATE tickets SET status = 'in_review', ci_state = 'pending', ci_since = :now,
+                        f"""UPDATE tickets SET status = :st, ci_state = 'pending', ci_since = :now,
                                author_user_id = :u, pr_urls = :prs, head_sha = :sha, evidence = :evidence, help_note = '',
                                claim_boost = 0, queue_order = NULL, review_epoch = :now, quiet_returns = 0,
                                help_attempts = 0, merge_failures = 0, {CLEAR_CLAIM}, {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, updated_at = :now
                             WHERE id = :id AND status = 'in_progress' AND claim_run_id = :run""",
-                        {"now": _stamp(now), "u": int(user["id"]), "prs": "\n".join(urls), "sha": head_sha,
+                        {"now": _stamp(now), "st": next_status, "u": int(user["id"]), "prs": "\n".join(urls), "sha": head_sha,
                          "evidence": evidence, "id": int(ticket["id"]), "run": run_id},
                     )
                     if cur.rowcount != 1:
                         raise JobEnded("This job is no longer yours: the ticket moved on.")
                     _close_run(db, run_id, "done", now)
                     log_event(db, int(project["id"]), str(ticket["ticket_key"]), user, "job_done",
-                              {"run_id": run_id, "pr_urls": urls, "test_cmd": test_cmd})
+                              {"run_id": run_id, "pr_urls": urls, "test_cmd": test_cmd, "status": next_status})
                     repo, _, _, _ = _project_repo(project)
                     for pr in prs:
                         upsert_pr(db, repo, pr)
@@ -1190,8 +1206,11 @@ def report_done(db: Connection, user: dict, run_id: str, pr_urls: Any, test_cmd:
         row = pr_state_row(db, repo, int(pr["number"]))
         if row is not None:
             on_pr_state_changed(db, row, now)
-    return {"run_id": run_id, "key": str(ticket["ticket_key"]), "status": "in_review", "ci_state": _ci_state(db, str(ticket["ticket_key"])),
-            "notice": str(ticket["ticket_key"]) + " is in review, waiting for CI."}
+    stored = to_str(fetch_value(db, "SELECT status FROM tickets WHERE ticket_key = :k", {"k": str(ticket["ticket_key"])}))
+    notice = str(ticket["ticket_key"]) + (" waits for human approval." if stored == "human_approval"
+                                          else " is in review, waiting for CI.")
+    return {"run_id": run_id, "key": str(ticket["ticket_key"]), "status": stored,
+            "ci_state": _ci_state(db, str(ticket["ticket_key"])), "notice": notice}
 
 
 def _ci_state(db: Connection, key: str) -> str:
