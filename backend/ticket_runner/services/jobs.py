@@ -1777,6 +1777,13 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
                 return "passed"
             return "approval_void" if voided else ""
         if "none" in states and states <= {"none", "passed"}:
+            known = to_str(ticket.get("head_sha") or "")
+            if known != "" and known != sha:
+                # A new commit (often a reviewer's fix) has no checks for its first moments: its CI gets the full
+                # wait, not what is left of the previous commit's. Pending, so ci_tick keeps the clock on it.
+                db.execute("UPDATE tickets SET ci_state = 'pending', ci_since = :now, head_sha = :sha, updated_at = :now WHERE id = :id",
+                           {"sha": sha, "now": stamp, "id": int(ticket["id"])})
+                return "pending"
             since = _unix(to_str(ticket.get("ci_since") or "")) or now.timestamp()
             if now.timestamp() - since > ci_none_minutes() * 60:
                 db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, ci_state = 'none', {CLEAR_REVIEWER},
