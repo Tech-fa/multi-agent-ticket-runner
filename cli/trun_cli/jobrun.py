@@ -29,6 +29,7 @@ from typing import Any, Callable
 
 from . import adapters, config, gh, procs, projconf
 from .client import Api, ApiError
+from .log_scrub import scrub_host_paths
 from .workspace import GitError, Workspace, safe_filename
 
 HEARTBEAT_SECONDS = 60.0
@@ -477,7 +478,7 @@ class JobRunner:
 
     def _send_log(self, lines: list[str]) -> None:
         try:
-            self.api.log(self.run_id, lines)
+            self.api.log(self.run_id, [self.api.scrub(scrub_host_paths(line)) for line in lines])
         except ApiError as e:
             if e.status in (404, 409) and not self.reported.is_set():
                 self.lost.set()

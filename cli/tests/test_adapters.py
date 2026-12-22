@@ -52,7 +52,7 @@ def test_claude_documented_session_usage_and_chat():
     events = [json.loads(c) for c in chat]
     assert events[0] == {"type": "assistant", "message": {"content": [{"type": "text", "text": "I will read the cart code first."}]}}
     assert {"type": "tool_call", "tool_call": {"BashToolCall": {"args": {"command": "npm test"}}}} in events
-    assert {"type": "tool_call", "tool_call": {"EditToolCall": {"args": {"path": "/home/dev/.trun/work/S-1-a1b2c3/repo/src/cart.ts"}}}} in events
+    assert {"type": "tool_call", "tool_call": {"EditToolCall": {"args": {"path": "src/cart.ts"}}}} in events
     assert events[-1] == {"type": "result", "result": "Done: the empty cart shows a message."}
     assert not any("tool_result" in c for c in chat)
 
@@ -81,7 +81,7 @@ def test_cursor_real_recordings():
     assert [json.loads(c)["type"] for c in chat] == ["assistant", "result"]  # no thinking deltas, no echoed prompt
     chat, usage = feed(adapters.adapter("cursor"), "cursor_real_tool.jsonl")
     events = [json.loads(c) for c in chat]
-    assert events[0] == {"type": "tool_call", "tool_call": {"readToolCall": {"args": {"path": "/home/dev/.trun/work/S-1-a1b2c3/repo/a.txt"}}}}
+    assert events[0] == {"type": "tool_call", "tool_call": {"readToolCall": {"args": {"path": "a.txt"}}}}
     assert usage["output_tokens"] == 125 and usage["cache_read_tokens"] == 17024
 
 
