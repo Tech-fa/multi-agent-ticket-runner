@@ -1,6 +1,6 @@
 [project]
 name = "ticket-runner"
-version = "0.1.6"
+version = "0.1.7"
 description = "Ticket board that hands work to coding agents (server-side or each teammate's own)."
 requires-python = ">=3.11"
 dependencies = [
