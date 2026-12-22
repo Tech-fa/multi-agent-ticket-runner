@@ -225,6 +225,24 @@ def test_need_help_ticket_is_requeued_with_the_details_under_a_name(client, env)
     assert got["status"] == "todo" and got["help_note"] == "Which DB?\n\nDetails from u: SQLite."
 
 
+def test_blocked_card_shows_a_short_note_but_the_log_page_keeps_the_full_one(client, env):
+    h = sign_in(client)
+    pid = make_project(client, h)
+    key = client.post(f"/api/projects/{pid}/tickets", json={"summary": "Stuck"}, headers=h).json()["key"]
+    long = (
+        "The job lease expired 2 times: no heartbeat from the agent for 5 minutes. "
+        "It needs a person to look: open the ticket's Log.\n\n"
+        "The agent's last output:\n" + ("x" * 5000)
+    )
+    db = open_database()
+    db.execute("UPDATE tickets SET status = 'need_help', help_note = :n WHERE ticket_key = :k", {"n": long, "k": key})
+    db.close()
+    board = client.get(f"/api/projects/{pid}/board").json()
+    shown = board["columns"][3]["tickets"][0]["help_note"]
+    assert len(shown) < 300 and "The agent's last output" not in shown
+    assert client.get(f"/api/tickets/{key}/log").json()["ticket"]["help_note"] == long
+
+
 def test_import_work_items_check_only_and_real(client):
     h = sign_in(client)
     pid = make_project(client, h)

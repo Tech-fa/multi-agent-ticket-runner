@@ -19,6 +19,8 @@ import json
 import shutil
 from typing import Any
 
+from .log_scrub import scrub_host_paths
+
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
 MAX_ARG_PROMPT = 100_000  # longer briefs are passed as "read brief.md" (argv limits)
 
@@ -62,7 +64,8 @@ def _short_args(args: Any) -> dict:
         if isinstance(value, list):
             value = " ".join(str(v) for v in value)
         if isinstance(value, str) and value:
-            return {"command" if key in ("command", "cmd") else "path": value[:500]}
+            cleaned = scrub_host_paths(value)
+            return {"command" if key in ("command", "cmd") else "path": cleaned[:500]}
     return {}
 
 

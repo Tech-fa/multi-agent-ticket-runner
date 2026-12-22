@@ -346,6 +346,8 @@ def _decode_array(line: str) -> Any:
 
 
 def ticket_chat_entries(raw: str) -> list[dict[str, str]]:
+    from .log_scrub import scrub_host_paths
+
     entries: list[dict[str, str]] = []
     for line in _NEWLINE.split(raw):
         line = trim(line)
@@ -377,6 +379,8 @@ def ticket_chat_entries(raw: str) -> list[dict[str, str]]:
     if len(entries) > 400:
         entries = entries[-400:]
         entries.insert(0, {"role": "note", "text": "Earlier messages are still in the log file. Showing the latest 400."})
+    for entry in entries:
+        entry["text"] = scrub_host_paths(entry["text"])
     return entries
 
 
@@ -430,6 +434,9 @@ def chat_tool_label(event: dict) -> str:
                 if isinstance(value, str) and value != "":
                     hint = value
                     break
+        from .log_scrub import scrub_host_paths
+
+        hint = scrub_host_paths(hint)
         if len(hint.encode()) > 180:
             hint = hint.encode()[:180].decode("utf-8", errors="ignore") + "..."
         return label if hint == "" else label + " " + hint

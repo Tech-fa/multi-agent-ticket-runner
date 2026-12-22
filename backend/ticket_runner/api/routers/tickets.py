@@ -124,8 +124,9 @@ def glossary(db: Connection, project_id: int) -> dict[str, str]:
 
 
 def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict], epics: dict,
-               req_text: dict[str, str]) -> dict:
+               req_text: dict[str, str], board: bool = False) -> dict:
     """Everything a card shows. The spec is decoded; links between tickets are keys."""
+    from ...services.log_scrub import board_help_note
     from ...services.tickets import estimate_input
     from ...services.workitems import criterion_covers, dependency_blockers, item_requirement_ids, ticket_dependencies, ticket_spec
 
@@ -165,7 +166,7 @@ def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict]
         "bug_of": str(ticket.get("bug_of") or ""),
         "test_needs": ticket_test_needs(ticket),
         "test_instructions": str(ticket.get("test_instructions") or ""),
-        "help_note": str(ticket.get("help_note") or ""),
+        "help_note": board_help_note(str(ticket.get("help_note") or ""), status) if board else str(ticket.get("help_note") or ""),
         "evidence": str(ticket.get("evidence") or ""),
         "pr_urls": [u.strip() for u in re.split(r"\r\n|\n|\r", str(ticket.get("pr_urls") or "")) if u.strip() != ""],
         "prs": pr_links(str(ticket.get("pr_urls") or "")),
@@ -288,7 +289,7 @@ def board(project_id: int, request: Request, epic: str = "", db: Connection = Db
         out_cards = []
         for i, t in enumerate(cards):
             card = ticket_out(t, status_by_key=status_by_key, files=files.get(str(t["ticket_key"]), []), epics=epics,
-                              req_text=req_text)
+                              req_text=req_text, board=True)
             card.update(job_fields.get(str(t["ticket_key"]), {}))
             card["has_log"] = card["has_log"] or str(t["ticket_key"]) in with_runs
             if status == "in_review":
