@@ -245,12 +245,25 @@ def test_threshold_puts_reviews_first(team):
     assert job["kind"] == "review" and job["ticket"]["key"] == "S-2"  # the oldest green CI
 
 
+def test_the_only_connected_agent_reviews_before_starting_a_new_ticket(team):
+    db = team["db"]
+    ticket(db, team["pid"], "S-1")
+    in_review(db, team["pid"], "S-7", team["alice"], number=7)
+    job = nxt(db, team["bob"])  # bob's trun alone: nothing else is connected via seen()
+    assert job["kind"] == "review" and job["ticket"]["key"] == "S-7"
+
+
 def test_alternation_after_implement_and_after_review(team):
+    from ticket_runner.services.presence import seen
+
     db = team["db"]
     ticket(db, team["pid"], "S-1")
     ticket(db, team["pid"], "S-2")
     in_review(db, team["pid"], "S-7", team["alice"], number=7)
     in_review(db, team["pid"], "S-8", team["alice"], number=8)
+    # Two members' agents connected: alternation applies, not drain-all-reviews-first.
+    seen(db, int(team["bob"]["id"]), "laptop", "claude", at(0), project_id=team["pid"])
+    seen(db, int(team["alice"]["id"]), "desktop", "claude", at(0), project_id=team["pid"])
     first = nxt(db, team["bob"])
     assert first["kind"] == "implement"  # no history: implement
     jobs.release(db, team["bob"], first["run_id"], "testing", now=at(1))
