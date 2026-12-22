@@ -171,6 +171,32 @@ def test_project_and_ticket_lifecycle(client):
     assert client.get("/api/projects").json()["projects"] == []
 
 
+def test_epics_can_be_added_on_the_board_and_linked_from_tickets(client):
+    h = sign_in(client)
+    pid = make_project(client, h)
+    bad = client.post(f"/api/projects/{pid}/epics", json={"name": ""}, headers=h)
+    assert bad.status_code == 400 and "name" in bad.json()["error"].lower()
+    epic = client.post(f"/api/projects/{pid}/epics", json={"name": "Checkout", "description": "Pay flow."}, headers=h)
+    assert epic.status_code == 201
+    eid = epic.json()["id"]
+    assert eid == "E01" and epic.json()["notice"] == "Added E01."
+    form = client.get(f"/api/projects/{pid}/ticket-form").json()
+    assert form["options"]["epics"] == [{"id": "E01", "name": "Checkout", "description": "Pay flow."}]
+    first = client.post(f"/api/projects/{pid}/tickets", json={"summary": "Payment UI"}, headers=h).json()["key"]
+    second = client.post(
+        f"/api/projects/{pid}/tickets",
+        json={"summary": "Tax line", "epic": eid, "depends_on": [first]},
+        headers=h,
+    )
+    assert second.status_code == 201
+    saved = client.get(f"/api/tickets/{second.json()['key']}").json()["input"]
+    assert saved["epic"] == "E01" and saved["depends_on"] == [first]
+    unknown = client.post(f"/api/projects/{pid}/tickets", json={"summary": "Orphan", "epic": "E99"}, headers=h)
+    assert unknown.status_code == 400 and "Unknown epic" in unknown.json()["error"]
+    board = client.get(f"/api/projects/{pid}/board").json()
+    assert board["epics"] == [{"id": "E01", "name": "Checkout", "description": "Pay flow.", "hue": 0, "done": 0, "total": 1}]
+
+
 def test_a_github_project_needs_no_directory(client, env):
     h = sign_in(client)
     pid = make_project(client, h)

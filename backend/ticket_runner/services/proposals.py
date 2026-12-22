@@ -27,6 +27,7 @@ from .events import log_event
 KINDS = (
     "ticket_create", "ticket_edit", "ticket_delete", "ticket_requeue",
     "requirement_add", "requirement_edit", "requirement_delete",
+    "epic_add",
     "import", "draft_queue", "design_set",
 )
 KIND_LABELS = {
@@ -37,6 +38,7 @@ KIND_LABELS = {
     "requirement_add": "New requirement",
     "requirement_edit": "Edit requirement",
     "requirement_delete": "Delete requirement",
+    "epic_add": "New epic",
     "import": "Import work items",
     "draft_queue": "Queue a requirement draft",
     "design_set": "Set up the design theme",
@@ -70,6 +72,7 @@ TICKET_FIELDS = (
 )
 REQUIREMENT_FIELDS = (("id", "Id"), ("area", "Area"), ("kind", "Type"), ("priority", "Priority"), ("text", "Text"),
                       ("source", "Source"))
+EPIC_FIELDS = (("id", "Id"), ("name", "Name"), ("description", "Description"))
 
 
 class StaleProposal(Exception):
@@ -120,6 +123,8 @@ def normalize_payload(kind: str, payload: Any) -> dict:
         return {"answer": to_str(get(payload, "answer", ""))}
     if kind == "requirement_add":
         return {k: _text(payload, k) for k in ("id", "area", "kind", "priority", "text", "source")}
+    if kind == "epic_add":
+        return {k: _text(payload, k) for k in ("id", "name", "description")}
     if kind == "requirement_edit":
         return {k: _text(payload, k) for k in ("kind", "priority", "text", "source")}
     if kind == "import":
@@ -167,6 +172,7 @@ def apply_change(db: Connection, project: dict, kind: str, target: str, payload:
     """Run the change with the same service call the owner's direct path makes. Returns what it made.
     The caller holds the transaction."""
     from .drafts import queue_draft
+    from .epics import add_epic
     from .reqcatalog import add_requirement, delete_requirement, update_requirement
     from .tickets import create_ticket_from_form, delete_ticket, requeue_ticket, save_ticket_edit
     from .workitems import import_work_items, parse_work_items_json
@@ -185,6 +191,8 @@ def apply_change(db: Connection, project: dict, kind: str, target: str, payload:
         return {"key": target}
     if kind == "requirement_add":
         return {"id": add_requirement(db, project_id, payload)}
+    if kind == "epic_add":
+        return {"id": add_epic(db, project_id, payload)}
     if kind == "requirement_edit":
         update_requirement(db, project_id, target, payload)
         return {"id": target}
@@ -460,7 +468,7 @@ def proposal_out(db: Connection, row: dict) -> dict:
         "current": current,
         "diff": proposal_diff(kind, current, payload) if pending else [],
         "fields": proposal_fields(kind, payload),
-        "editable": pending and kind in ("ticket_create", "ticket_edit", "ticket_requeue", "requirement_add", "requirement_edit"),
+        "editable": pending and kind in ("ticket_create", "ticket_edit", "ticket_requeue", "requirement_add", "requirement_edit", "epic_add"),
     }
 
 
@@ -521,6 +529,8 @@ def proposal_fields(kind: str, payload: Any) -> list[dict]:
         labels: tuple = TICKET_FIELDS
     elif kind == "requirement_add":
         labels = REQUIREMENT_FIELDS
+    elif kind == "epic_add":
+        labels = EPIC_FIELDS
     elif kind == "ticket_requeue":
         labels = (("answer", "Answer"),)
     elif kind == "draft_queue":
@@ -569,7 +579,7 @@ def _decide(db: Connection, id: int, status: str, user: dict, note: str, result:
 CHANGE_EVENTS = {
     "ticket_create": "ticket_created", "ticket_edit": "ticket_edited", "ticket_delete": "ticket_deleted",
     "ticket_requeue": "ticket_requeued", "requirement_add": "requirement_added", "requirement_edit": "requirement_edited",
-    "requirement_delete": "requirement_deleted", "import": "import", "draft_queue": "draft_queued",
+    "requirement_delete": "requirement_deleted", "epic_add": "epic_added", "import": "import", "draft_queue": "draft_queued",
     "design_set": "design_requested",
 }
 

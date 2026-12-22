@@ -294,6 +294,21 @@ class RequirementSaved(BaseModel):
     notice: str
 
 
+class EpicIn(WhyFields):
+    name: str = Field(min_length=1, max_length=250, description="1 to 250 characters.")
+    description: Optional[str] = Field(None, max_length=8000, description="Optional, up to 8000 characters.")
+    id: Optional[str] = Field(
+        None,
+        description="A letter then letters, digits, _ or - (E01). Empty: the next free E01-style id.",
+        examples=["E04"],
+    )
+
+
+class EpicSaved(BaseModel):
+    id: str = Field(examples=["E01"])
+    notice: str
+
+
 class DraftQueueIn(WhyFields):
     ids: list[str] = Field(description="The requirement ids to draft tickets for.", examples=[["FR-01", "FR-02"]])
     note: Optional[str] = Field(None, description="Anything the drafting agent should know.")
@@ -317,7 +332,7 @@ class DraftNotice(BaseModel):
 
 # --- proposals --------------------------------------------------------------------------------------------
 
-ProposalKind = Literal["ticket_create", "ticket_edit", "ticket_delete", "ticket_requeue", "requirement_add",
+ProposalKind = Literal["ticket_create", "ticket_edit", "ticket_delete", "ticket_requeue", "requirement_add", "epic_add",
                        "requirement_edit", "requirement_delete", "import", "draft_queue", "design_set"]
 
 

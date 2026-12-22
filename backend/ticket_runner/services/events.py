@@ -22,6 +22,7 @@ EVENT_LABELS = {
     "ticket_deleted": "Deleted the ticket",
     "ticket_requeued": "Added details and moved it to to do",
     "requirement_added": "Added a requirement",
+    "epic_added": "Added an epic",
     "requirement_edited": "Edited a requirement",
     "requirement_deleted": "Deleted a requirement",
     "import": "Imported a work items file",

@@ -920,7 +920,7 @@ def clean_epic(db: Connection, epic: str, current: str, project_id: int = 0) -> 
     if not epic_id_ok(epic):
         raise ValueError("Epic id must start with a letter and use only letters, digits, _ or -.")
     epics = list_epics(db, project_id)
-    if epics and epic not in epics and epic != current:
+    if epic != "" and epic not in epics and epic != current:
         raise ValueError("Unknown epic " + epic + ".")
     return epic
 
