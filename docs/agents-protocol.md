@@ -147,7 +147,8 @@ the proof:
 - a check fails: back to to-do, ahead of the queue, with the failed checks and their links. While a reviewer
   holds the ticket the failure stays with the reviewer instead (`ci_state: failed`): the reviewer fixes it. If
   the review ends without a result while CI is red, the ticket goes back to to-do;
-- no checks for 30 minutes: blocked ("This repository has no CI checks on the pull request.");
+- no checks for 30 minutes after the latest commit: blocked ("This repository has no CI checks on the pull
+  request."). Each new commit, a reviewer's included, restarts the wait;
 - conflicts with the base branch: back to to-do with a "rebase" note.
 
 ### need_help
