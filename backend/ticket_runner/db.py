@@ -36,7 +36,7 @@ from .config import env_value
 Row = dict[str, Any]
 
 # The schema version migrate() leaves in schema_version. Raise it with a schema change.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 # --- types: make Postgres values look like the SQLite ones the services were written for ----------------
@@ -461,7 +461,8 @@ TABLES: dict[str, str] = {
         kind TEXT NOT NULL DEFAULT '',
         test_needs TEXT NOT NULL DEFAULT '',
         test_instructions TEXT NOT NULL DEFAULT '',
-        human_approval INTEGER NOT NULL DEFAULT 0
+        human_approval INTEGER NOT NULL DEFAULT 0,
+        blocked_from TEXT NOT NULL DEFAULT ''
     )""",
     "ticket_seq": """(
         id INTEGER PRIMARY KEY CHECK (id = 1),

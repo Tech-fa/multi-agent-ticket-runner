@@ -938,8 +938,9 @@ def expire_leases(db: Connection, now: datetime | None = None) -> str:
                         tail = last_agent_output(to_str(run["ticket_key"]))
                         if tail:
                             note += "\n\nThe agent's last output:\n" + tail
-                        db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, {CLEAR_CLAIM},
-                                       queue_order = NULL, updated_at = :now WHERE id = :id AND status = 'in_progress'""",
+                        db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, blocked_from = 'in_progress',
+                                       {CLEAR_CLAIM}, queue_order = NULL, updated_at = :now
+                                       WHERE id = :id AND status = 'in_progress'""",
                                    {"note": _note_with(ticket.get("help_note"), note), "now": stamp, "id": int(ticket["id"])})
                         notes.append(str(ticket["ticket_key"]) + " need_help (lease)")
                     else:
@@ -1258,9 +1259,11 @@ def report_need_help(db: Connection, user: dict, run_id: str, note: str, usage: 
                 tried = f"{limit} agents in a row could not" if limit > 1 else "The agent could not"
                 line += (f"\n\n{tried} get past this. It needs a person: one of the project's "
                          f"owners, or {login}, adds the details that are missing and moves it to to do.")
-                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, help_attempts = 0, {clear},
-                               queue_order = NULL, updated_at = :now WHERE id = :id""",
-                           {"note": _note_with(ticket.get("help_note"), line), "now": _stamp(now), "id": int(ticket["id"])})
+                blocked = "in_progress" if kind == "implement" else "in_review"
+                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, help_attempts = 0,
+                               blocked_from = :blocked, {clear}, queue_order = NULL, updated_at = :now WHERE id = :id""",
+                           {"note": _note_with(ticket.get("help_note"), line), "blocked": blocked,
+                            "now": _stamp(now), "id": int(ticket["id"])})
         else:
             cur = db.execute("""UPDATE drafts SET status = 'failed', pid = 0, error = :e, updated_at = :now
                                 WHERE id = :id AND status = 'running'""",
@@ -1470,8 +1473,8 @@ def report_merge(db: Connection, user: dict, run_id: str, merged: bool, error: s
             line = "Merging failed on " + (login or "an agent") + "'s machine: " + (error or "no reason given") + "."
             if failures >= MERGE_RETRIES:
                 note = line + f" It failed {failures} times in a row; it needs a person to look."
-                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, {CLEAR_APPROVAL}, merge_failures = 0,
-                               queue_order = NULL, updated_at = :now WHERE id = :id""",
+                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, blocked_from = 'in_review',
+                               {CLEAR_APPROVAL}, merge_failures = 0, queue_order = NULL, updated_at = :now WHERE id = :id""",
                            {"note": _note_with(ticket.get("help_note"), note), "now": stamp, "id": int(ticket["id"])})
                 status = "need_help"
             else:
@@ -1713,8 +1716,9 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
             log_event(db, pid, key, None, "merged", {"pr": [r["number"] for r in rows]})
             return "done"
         if any(str(r.get("state") or "") == "closed" and not r.get("merged") for r in rows):
-            db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, {CLEAR_REVIEWER}, {CLEAR_APPROVAL},
-                           queue_order = NULL, claim_boost = 0, updated_at = :now WHERE id = :id""",
+            db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, blocked_from = 'in_review',
+                           {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, queue_order = NULL, claim_boost = 0, updated_at = :now
+                           WHERE id = :id""",
                        {"note": _note_with(ticket.get("help_note"), CLOSED_NOTE), "now": stamp, "id": int(ticket["id"])})
             _close_review_run(db, ticket, "pr_closed", now)
             log_event(db, pid, key, None, "pr_closed", {})
@@ -1810,8 +1814,9 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
                 return "pending"
             since = _unix(to_str(ticket.get("ci_since") or "")) or now.timestamp()
             if now.timestamp() - since > ci_none_minutes() * 60:
-                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, ci_state = 'none', {CLEAR_REVIEWER},
-                               {CLEAR_APPROVAL}, queue_order = NULL, updated_at = :now WHERE id = :id""",
+                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, blocked_from = 'in_review',
+                               ci_state = 'none', {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, queue_order = NULL, updated_at = :now
+                               WHERE id = :id""",
                            {"note": _note_with(ticket.get("help_note"), NO_CI_NOTE), "now": stamp, "id": int(ticket["id"])})
                 _close_review_run(db, ticket, "ci_none", now)
                 log_event(db, pid, key, None, "ci_none", {})

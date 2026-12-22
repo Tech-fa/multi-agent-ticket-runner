@@ -200,6 +200,21 @@ def test_need_help_ticket_is_requeued_with_the_details_under_a_name(client, env)
     assert got["status"] == "todo" and got["help_note"] == "Which DB?\n\nDetails from u: SQLite."
 
 
+def test_blocked_card_shows_where_it_was_blocked_from(client, env):
+    h = sign_in(client)
+    pid = make_project(client, h)
+    key = client.post(f"/api/projects/{pid}/tickets", json={"summary": "Stuck"}, headers=h).json()["key"]
+    db = open_database()
+    db.execute(
+        "UPDATE tickets SET status = 'need_help', help_note = 'Which DB?', blocked_from = 'in_progress' WHERE ticket_key = :k",
+        {"k": key},
+    )
+    db.close()
+    board = client.get(f"/api/projects/{pid}/board").json()
+    card = next(c for c in board["columns"] if c["status"] == "need_help")["tickets"][0]
+    assert card["blocked_from"] == "in_progress" and card["blocked_from_label"] == "In progress"
+
+
 def test_blocked_card_shows_a_short_note_but_the_log_page_keeps_the_full_one(client, env):
     h = sign_in(client)
     pid = make_project(client, h)
