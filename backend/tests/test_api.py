@@ -484,3 +484,20 @@ def test_runner_controls_stop_and_chat_use_the_runner(client, env):
     board = client.get(f"/api/projects/{pid}/board").json()
     assert board["project"]["runner"] == "off" and board["runner_error"] == ""
     assert client.post("/api/projects/999/stop", headers=h).status_code == 404
+
+
+def test_human_approve_endpoint(client):
+    """Owners can move a ticket from Human approval to In review (POST /human-approve)."""
+    h = sign_in(client)
+    pid = make_project(client, h, needs_design=False)
+    key = client.post(f"/api/projects/{pid}/tickets", json={"summary": "Gate", "human_approval": True}, headers=h).json()["key"]
+    db = open_database()
+    db.execute(
+        "UPDATE tickets SET status = 'human_approval', pr_urls = 'https://github.com/acme/shop/pull/9' WHERE ticket_key = :key",
+        {"key": key},
+    )
+    db.close()
+    r = client.post(f"/api/tickets/{key}/human-approve", json={}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "in_review"
+    assert client.get(f"/api/tickets/{key}").json()["ticket"]["status"] == "in_review"

@@ -568,7 +568,7 @@ def ticket_human_approve(key: str, request: Request, db: Connection = Db):
     project = _project_of(db, ticket)
     approve_human_ticket(db, key)
     repo = str(project.get("github_repo") or "")
-    for url in ticket_pr_list(to_str(ticket.get("pr_urls") or "")):
+    for url in ticket_pr_list(str(ticket.get("pr_urls") or "")):
         parsed = re.match(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)", url.strip(), re.I)
         if parsed and repo.lower() == parsed.group(1).lower():
             row = pr_state_row(db, repo, int(parsed.group(2)))
