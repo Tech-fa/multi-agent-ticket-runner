@@ -48,6 +48,7 @@ export function BoardPage() {
   // do not pull the viewport back to that card (:target anchoring while the hash stays in the URL).
   const hash = location.hash
   const loaded = data !== undefined
+  const cardAnchorBoard = (data?.columns ?? []).flatMap((col) => col.tickets.map((t) => t.key)).join('\0')
   const scrolledToHash = useRef('')
   useEffect(() => {
     if (!hash.startsWith('#card-')) {
@@ -64,7 +65,7 @@ export function BoardPage() {
     scrolledToHash.current = hash
     el.scrollIntoView({ block: 'center' })
     navigate({ pathname: location.pathname, search: location.search, hash: '' }, { replace: true })
-  }, [hash, loaded, location.pathname, location.search, navigate])
+  }, [hash, loaded, cardAnchorBoard, location.pathname, location.search, navigate])
 
   function setQuery(next: Record<string, string>, hashKey = '') {
     const q = new URLSearchParams()
