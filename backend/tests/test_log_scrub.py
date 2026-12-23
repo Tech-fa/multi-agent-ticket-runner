@@ -41,6 +41,17 @@ def test_scrub_host_paths_strips_trun_workspaces():
     host = "/home/dev/.trun/work/S-1-a1b2c3/repo/src/cart.ts"
     assert scrub_host_paths(host) == "src/cart.ts"
     assert ".trun/work" not in scrub_host_paths("/Users/alice/.trun/work/RUN-4-x/repo/pkg/mod.ts")
+    assert scrub_host_paths(r"C:\Users\bob\.trun\work\RUN-1-abc\repo\src\a.ts") == r"src\a.ts"
+
+
+def test_scrub_host_paths_masks_other_home_and_tooling_paths():
+    assert "alice" not in scrub_host_paths("/Users/alice/projects/myapp/src/main.py")
+    assert scrub_host_paths("/Users/alice/projects/myapp/src/main.py") == "[home]/projects/myapp/src/main.py"
+    assert scrub_host_paths("~/.trun/mirrors/Tech-fa__repo.git") == "[trun]"
+    assert "alice" not in scrub_host_paths("/Users/alice/.cursor/projects/Users-alice-code/agent-transcripts/x.jsonl")
+    assert scrub_host_paths("listed /home/dev/Downloads/pkg.tar and ~/secrets/key.pem") == (
+        "listed [home]/Downloads/pkg.tar and [home]"
+    )
 
 
 def test_board_help_note_drops_appended_agent_output():
