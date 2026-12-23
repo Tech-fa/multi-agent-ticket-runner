@@ -85,7 +85,8 @@ def project_agents(db: Connection, project_id: int, now: datetime | None = None)
 
 
 def other_reviewer_connected(db: Connection, project_id: int, user_id: int, now: datetime) -> bool:
-    """Is an agent of another member connected to the project and able to take a review (not over budget)?
-    When none is, the author's own agent reviews its pull request."""
+    """Is an agent of another member connected to the project? A connected agent over its token budget still
+    counts: the author should not review its own pull request while a teammate is on the board. When none is,
+    the author's own agent reviews it."""
     info = project_agents(db, project_id, now)
-    return any(a["user_id"] != int(user_id) and a["state"] != "limited" for a in info["agents"])
+    return any(a["user_id"] != int(user_id) for a in info["agents"])
