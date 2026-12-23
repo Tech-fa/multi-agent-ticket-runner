@@ -601,7 +601,7 @@ function TicketForm({ projectId, editKey, initial, options, neededBy, onClose, o
               ? 'Nothing changes on the board until a project owner approves this.'
               : isNew
                 ? 'The ticket goes to To do and runs once its dependencies are done. Everything here is what the agent reads.'
-                : 'Files already on the card can be removed there. Saving changes what the agent reads the next time this ticket runs. Importing the work items file again replaces a to-do or blocked work item.'}
+                : 'Files already on the ticket can be removed there. Saving changes what the agent reads the next time this ticket runs. Importing the work items file again replaces a to-do or blocked work item.'}
           </p>
         </form>
         {epicOpen && (

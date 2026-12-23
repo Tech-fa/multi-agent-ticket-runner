@@ -64,8 +64,47 @@ dialog.modal .modal-body > p { margin: 0; }
 .epic-bar a[aria-current="page"] { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
 .epic-bar .epic-link { padding: 0 0.3rem; font-size: 0.72rem; }
 
-/* Up/Down sit in a plain div now, not a form. */
-.card-actions .move { display: flex; align-items: center; gap: 0.25rem; }
+/* The card's "..." menu: move, assign, add files. */
+.card-menu { position: relative; flex: none; }
+.card-menu-btn {
+    margin: 0;
+    padding: 0 0.3rem;
+    min-width: 1.5rem;
+    background: transparent;
+    color: var(--muted);
+    font-size: 1.1rem;
+    line-height: 1.2;
+    font-weight: 700;
+}
+.card-menu-btn:hover, .card-menu-btn[aria-expanded="true"] { background: var(--column); color: var(--ink); }
+.card-menu-list {
+    position: absolute;
+    z-index: 30;
+    top: 100%;
+    right: 0;
+    display: grid;
+    min-width: 9.5rem;
+    margin-top: 0.15rem;
+    padding: 0.25rem 0;
+    border: 1px solid var(--line);
+    border-radius: 0.25rem;
+    background: var(--paper);
+    box-shadow: 0 0.25rem 0.75rem rgba(0, 0, 0, 0.08);
+}
+.card-menu-list button.text {
+    display: block;
+    width: 100%;
+    padding: 0.35rem 0.6rem;
+    text-align: left;
+    font-size: 0.8125rem;
+    border-radius: 0;
+}
+.card-menu-assign { display: grid; padding: 0.15rem 0 0.15rem 0.4rem; border-top: 1px solid var(--line); }
+.card-menu-assign button.current { font-weight: 700; }
+.ticket-view { gap: 0.55rem; }
+.ticket-view .issue-summary { margin: 0; font-size: 1.05rem; font-weight: 650; }
+.ticket-view-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.ticket-view .prs { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0; }
 
 /* "Add files" on a card: a label that looks like a text button and opens the file picker. */
 .text-button {
