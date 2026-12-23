@@ -251,6 +251,9 @@ export interface Card {
   test_needs: string[]
   test_instructions: string
   help_note: string
+  /** need_help only: the column it was in when it blocked (in_progress or in_review). */
+  blocked_from?: string
+  blocked_from_label?: string
   evidence: string
   pr_urls: string[]
   prs: { url: string | null; number: number | null; label: string; host: string }[]

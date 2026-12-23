@@ -133,7 +133,7 @@ def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict]
                req_text: dict[str, str], board: bool = False) -> dict:
     """Everything a card shows. The spec is decoded; links between tickets are keys."""
     from ...services.log_scrub import board_help_note
-    from ...services.tickets import estimate_input
+    from ...services.tickets import blocked_from_label, estimate_input
     from ...services.workitems import criterion_covers, dependency_blockers, item_requirement_ids, ticket_dependencies, ticket_spec
 
     key = str(ticket["ticket_key"])
@@ -173,6 +173,9 @@ def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict]
         "test_needs": ticket_test_needs(ticket),
         "test_instructions": str(ticket.get("test_instructions") or ""),
         "help_note": board_help_note(str(ticket.get("help_note") or ""), status) if board else str(ticket.get("help_note") or ""),
+        "blocked_from": str(ticket.get("blocked_from") or "") if status == "need_help" else "",
+        "blocked_from_label": blocked_from_label(str(ticket.get("blocked_from") or ""))
+        if status == "need_help" and str(ticket.get("blocked_from") or "") != "" else "",
         "evidence": str(ticket.get("evidence") or ""),
         "pr_urls": [u.strip() for u in re.split(r"\r\n|\n|\r", str(ticket.get("pr_urls") or "")) if u.strip() != ""],
         "prs": pr_links(str(ticket.get("pr_urls") or "")),

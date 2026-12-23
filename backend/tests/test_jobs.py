@@ -476,7 +476,7 @@ def test_a_stuck_agent_hands_over_twice_then_the_ticket_is_blocked(team):
     out = jobs.report_need_help(db, team["alice"], third["run_id"], "Both own a total.", now=at(8))
     t = row(db, "S-1")
     assert "blocked until a person answers" in out["notice"]
-    assert t["status"] == "need_help" and t["help_attempts"] == 0
+    assert t["status"] == "need_help" and t["help_attempts"] == 0 and t["blocked_from"] == "in_progress"
     assert "attempt 1 of 3 (alice)" in t["help_note"] and "attempt 2 of 3 (bob)" in t["help_note"]
     assert "3 agents in a row could not get past this" in t["help_note"] and "or alice," in t["help_note"]
     assert nxt(db, team["bob"], now=at(9)) is None
@@ -489,6 +489,18 @@ def test_one_help_attempt_blocks_at_once(team, monkeypatch):
     jobs.report_need_help(db, team["alice"], job["run_id"], "Which service owns this?", now=at(3))
     t = row(db, "S-1")
     assert t["status"] == "need_help" and t["help_note"].startswith("Implementation stuck, attempt 1 of 1 (alice)")
+    assert t["blocked_from"] == "in_progress"
+
+
+def test_a_stuck_reviewer_blocks_with_in_review(team, monkeypatch):
+    monkeypatch.setenv("AGENT_HELP_ATTEMPTS", "1")
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"], ci_state="passed")
+    job = nxt(db, team["bob"], kinds=["review"], now=at(3))
+    jobs.report_need_help(db, team["bob"], job["run_id"], "Cannot verify mobile layout.", now=at(4))
+    t = row(db, "S-1")
+    assert t["status"] == "need_help" and t["blocked_from"] == "in_review"
+    assert t["help_note"].startswith("Review stuck, attempt 1 of 1 (bob):")
 
 
 # --- the CI gate -----------------------------------------------------------------------------------------------

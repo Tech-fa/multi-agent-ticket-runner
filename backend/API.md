@@ -284,7 +284,9 @@ It returns:
 
 ```
 {key, id, project_id, status, summary, description, epic, epic_name, epic_description, epic_hue,
- phase, priority, estimate_days, estimate_label, max_minutes, bug_of, help_note, evidence,
+ phase, priority, estimate_days, estimate_label, max_minutes, bug_of, help_note,
+ blocked_from: ""|"in_progress"|"in_review", blocked_from_label: string,   // need_help only: the column it blocked from
+ evidence,
  pr_urls: [], prs: [{url|null, number|null, label, host}], pr_comments: [{author, body, url|null}],
  review_first: bool, depends_on: [keys], blockers: [{key, status}],   // blockers only on to-do cards
  spec: object|null, criteria: [{id, criterion, verification, threshold, covers: []}],

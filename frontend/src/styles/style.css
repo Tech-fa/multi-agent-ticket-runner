@@ -681,6 +681,7 @@ a.epic-link:hover { text-decoration: underline; }
 
 .card .note-text { margin: 0; }
 .card .note-title { margin: 0 0 0.2rem; font-weight: 700; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; }
+.card .blocked-from { margin: 0 0 0.35rem; font-size: 0.8125rem; font-weight: 600; color: var(--danger); }
 .card .note-blocked { max-height: 14rem; overflow: auto; }
 .card .note {
     margin: 0;

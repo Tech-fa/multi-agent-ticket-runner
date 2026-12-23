@@ -129,6 +129,11 @@ def migrate(db: sqlite3.Connection) -> None:
     _migrate_jobs(db)
     _migrate_budgets(db)
     _migrate_human_loop(db)
+    _migrate_blocked_from(db)
+
+
+def _migrate_blocked_from(db: sqlite3.Connection) -> None:
+    add_missing_columns(db, "tickets", {"blocked_from": "TEXT NOT NULL DEFAULT ''"})
 
 
 def _migrate_human_loop(db: sqlite3.Connection) -> None:
