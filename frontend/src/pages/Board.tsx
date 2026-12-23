@@ -1,7 +1,7 @@
 // The board: banners, the epic bar, columns (including Human approval), and the ticket, import and stop dialogs. Polls every 10 s,
 // since agents pick up tickets at any time.
 
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, messageOf, seg } from '../api'
@@ -46,16 +46,28 @@ export function BoardPage() {
   const epicRow = data && data.epic_filter !== '' ? data.epics.find((e) => e.id === data.epic_filter) : undefined
   useTitle(project ? (editKey !== '' ? editKey + ' · ' : isNew ? 'New ticket · ' : epicRow ? epicRow.name + ' · ' : '') + project.name : '')
 
-  // Scroll to #card-KEY once the card is on the page.
+  // Scroll to #card-KEY once the card is on the page, then drop the fragment so later board updates
+  // do not pull the viewport back to that card (:target anchoring while the hash stays in the URL).
   const hash = location.hash
   const loaded = data !== undefined
+  const cardAnchorBoard = (data?.columns ?? []).flatMap((col) => col.tickets.map((t) => t.key)).join('\0')
+  const scrolledToHash = useRef('')
   useEffect(() => {
-    if (!loaded || !hash.startsWith('#card-')) {
+    if (!hash.startsWith('#card-')) {
+      scrolledToHash.current = ''
+      return
+    }
+    if (!loaded || scrolledToHash.current === hash) {
       return
     }
     const el = document.getElementById(decodeURIComponent(hash.slice(1)))
-    el?.scrollIntoView({ block: 'center' })
-  }, [hash, loaded])
+    if (!el) {
+      return
+    }
+    scrolledToHash.current = hash
+    el.scrollIntoView({ block: 'center' })
+    navigate({ pathname: location.pathname, search: location.search, hash: '' }, { replace: true })
+  }, [hash, loaded, cardAnchorBoard, location.pathname, location.search, navigate])
 
   function setQuery(next: Record<string, string>, hashKey = '') {
     const q = new URLSearchParams()
