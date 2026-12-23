@@ -9,7 +9,7 @@ import { DesignBanner } from '../components/Design'
 import { Dialog } from '../components/Dialog'
 import { Shell } from '../components/Shell'
 import { useTitle } from '../hooks'
-import type { Board, ProjectAgents } from '../types'
+import type { Board, Card, JoinRequest, ProjectAgents } from '../types'
 import { useRun } from '../useRun'
 import { useDesign } from '../design'
 import { CardView } from './Card'
@@ -27,6 +27,7 @@ export function BoardPage() {
   const [importOpen, setImportOpen] = useState(false)
   const [epicOpen, setEpicOpen] = useState(false)
   const [stopKey, setStopKey] = useState('')
+  const [showAllDone, setShowAllDone] = useState(false)
   const location = useLocation()
   const navigate = useNavigate()
 
@@ -53,7 +54,7 @@ export function BoardPage() {
   const cardAnchorBoard = (data?.columns ?? []).flatMap((col) => col.tickets.map((t) => t.key)).join('\0')
   const scrolledToHash = useRef('')
   useEffect(() => {
-    if (!hash.startsWith('#card-')) {
+    if (!hash.startsWith('#card-') && !hash.startsWith('#answer-')) {
       scrolledToHash.current = ''
       return
     }
@@ -73,12 +74,16 @@ export function BoardPage() {
     if (!loaded || scrolledToHash.current === hash) {
       return
     }
-    const el = document.getElementById(decodeURIComponent(hash.slice(1)))
+    const id = decodeURIComponent(hash.slice(1))
+    const el = document.getElementById(id)
     if (!el) {
       return
     }
     scrolledToHash.current = hash
     el.scrollIntoView({ block: 'center' })
+    if (id.startsWith('answer-')) {
+      el.focus()
+    }
     navigate({ pathname: location.pathname, search: location.search, hash: '' }, { replace: true })
   }, [hash, loaded, cardAnchorBoard, location.pathname, location.search, navigate])
 
@@ -103,6 +108,11 @@ export function BoardPage() {
 
   const canEdit = data?.can_edit ?? false
   const canPropose = data?.can_propose ?? false
+  const joinRequests = useQuery({
+    queryKey: ['requests', projectId],
+    queryFn: () => api.get<{ requests: JoinRequest[] }>(`/api/projects/${projectId}/requests`),
+    enabled: canEdit && projectId > 0,
+  })
   const actions = project ? (
     canEdit
       ? <OwnerControls onImport={() => setImportOpen(true)} onEpic={() => setEpicOpen(true)} onAdd={() => setQuery({ new: '1' })} />
@@ -119,9 +129,6 @@ export function BoardPage() {
           {data.checkout_problems.map((p) => (
             <p className="banner" role="alert" key={p.field}>{p.message} <Link to={`/projects/${projectId}/settings`}>Open project settings</Link>.</p>
           ))}
-          {data.directory_missing && (
-            <p className="banner" role="alert">Set this project's directory before the agent can work. <Link to={`/projects/${projectId}/settings`}>Open project settings</Link>.</p>
-          )}
           {epicRow ? (
             <header className="epic-banner">
               <p className="epic-kicker"><Link to={`/projects/${projectId}/board`}>Board</Link></p>
@@ -135,7 +142,14 @@ export function BoardPage() {
           ) : (
             <h1 className="visually-hidden">{data.project.name} board</h1>
           )}
-          <AgentsBar agents={data.agents} />
+          <SetupNotice
+            projectId={projectId}
+            missingRepo={data.project.github_repo === '' || data.directory_missing}
+            missingDesign={design?.state === 'missing' && design.has_repo}
+            noAgent={(data.agents?.connected ?? 0) === 0}
+            canEdit={canEdit}
+          />
+          {(data.agents?.connected ?? 0) > 0 && <AgentsBar agents={data.agents} />}
           {data.epics.length > 0 && (
             <nav className="epic-bar" aria-label="Epics">
               <Link to={`/projects/${projectId}/board`} aria-current={data.epic_filter === '' ? 'page' : undefined}>All</Link>
@@ -151,24 +165,31 @@ export function BoardPage() {
               ))}
             </nav>
           )}
-          {design && <DesignBanner projectId={projectId} design={design} canEdit={canEdit} />}
-          {canEdit && (data.pending_proposals ?? 0) > 0 && (
-            <p className="notice" role="status">{data.pending_proposals === 1 ? 'One proposal waits' : data.pending_proposals + ' proposals wait'} for an owner. <Link to={`/projects/${projectId}/proposals`}>Open the proposals</Link>.</p>
-          )}
+          {design && <DesignBanner projectId={projectId} design={design} />}
+          <NeedsYou
+            projectId={projectId}
+            columns={data.columns}
+            canEdit={canEdit}
+            pendingProposals={canEdit ? (data.pending_proposals ?? 0) : 0}
+            joinRequests={canEdit ? (joinRequests.data?.requests ?? []) : []}
+          />
           {data.total === 0 && <p className="lede">{canEdit ? 'No tickets yet. Use the plus button to add one, or import a work items file.' : canPropose ? 'No tickets yet. Use the plus button to propose one.' : 'No tickets yet.'}</p>}
           <div className={data.epic_filter !== '' ? 'board has-epic' : 'board'}>
-            {data.columns.map((col) => (
-              <section key={col.status} className={'column column-' + col.status} aria-label={col.label}>
-                <h2><span className="status-dot" aria-hidden="true"></span>{col.label} <span className="count">{col.count}</span></h2>
-                {col.status === 'todo' && (
+            {data.columns.map((col) => {
+              const empty = col.tickets.length === 0
+              const doneCapped = col.status === 'done' && !showAllDone && col.tickets.length > DONE_PREVIEW
+              const visible = doneCapped ? col.tickets.slice(0, DONE_PREVIEW) : col.tickets
+              return (
+              <section key={col.status} className={'column column-' + col.status + (empty ? ' column-empty' : '')} aria-label={col.label}>
+                <h2><span className="status-dot" aria-hidden="true"></span><span className="column-name">{col.label}</span> <span className="count">{col.count}</span></h2>
+                {!empty && col.status === 'todo' && (
                   <p className="hint">
                     {data.epic_filter === ''
                       ? 'Runs in this order once dependencies are done. Review feedback stays first.'
                       : <>Reorder this column on the <Link to={`/projects/${projectId}/board`}>board</Link>.</>}
                   </p>
                 )}
-                {col.tickets.length === 0 && <p className="empty">Nothing here.</p>}
-                {col.tickets.map((card) => (
+                {visible.map((card) => (
                   <CardView
                     key={card.key}
                     card={designKey !== '' && card.status === 'todo' && card.key !== designKey && !card.blockers.some((b) => b.key === designKey)
@@ -184,8 +205,12 @@ export function BoardPage() {
                     canPropose={canPropose}
                   />
                 ))}
+                {doneCapped && (
+                  <button type="button" className="secondary show-all-done" onClick={() => setShowAllDone(true)}>Show all</button>
+                )}
               </section>
-            ))}
+              )
+            })}
           </div>
         </>
       )}
@@ -208,8 +233,116 @@ export function BoardPage() {
   )
 }
 
+const DONE_PREVIEW = 10
+
 /** An owner's buttons: import tickets or add one. Agents pick up work on their own: there is no start or stop. */
 const STATE_WORDS: Record<string, string> = { active: 'working', idle: 'idle', limited: 'token budget reached' }
+
+interface NeedRow {
+  key: string
+  text: string
+  to?: string
+  answerKey?: string
+  cardKey?: string
+}
+
+/** Tickets and owner chores that wait for this person. Hidden when the list is empty. */
+function NeedsYou({ projectId, columns, canEdit, pendingProposals, joinRequests }: {
+  projectId: number
+  columns: Board['columns']
+  canEdit: boolean
+  pendingProposals: number
+  joinRequests: JoinRequest[]
+}) {
+  const rows: NeedRow[] = []
+  const tickets: Card[] = columns.flatMap((col) => col.tickets)
+  for (const card of tickets) {
+    if (card.status === 'need_help' && card.can_answer) {
+      rows.push({ key: 'blocked-' + card.key, text: card.key + ' needs an answer', answerKey: card.key })
+    }
+  }
+  if (canEdit) {
+    for (const card of tickets) {
+      if (card.status === 'human_approval') {
+        rows.push({ key: 'approve-' + card.key, text: 'Approve ' + card.key + ' for review', cardKey: card.key })
+      }
+    }
+    if (pendingProposals > 0) {
+      rows.push({
+        key: 'proposals',
+        text: pendingProposals === 1 ? 'One proposal waits for an owner' : pendingProposals + ' proposals wait for an owner',
+        to: `/projects/${projectId}/proposals`,
+      })
+    }
+    if (joinRequests.length > 0) {
+      rows.push({
+        key: 'joins',
+        text: joinRequests.length === 1
+          ? joinRequests[0].user.login + ' asked to join'
+          : joinRequests.length + ' people asked to join',
+        to: `/projects/${projectId}/settings#members`,
+      })
+    }
+  }
+  if (rows.length === 0) {
+    return null
+  }
+  return (
+    <section className="needs-you" aria-label="Needs you">
+      <h2>Needs you</h2>
+      <ul>
+        {rows.map((row) => (
+          <li key={row.key}>
+            {row.to
+              ? <Link to={row.to}>{row.text}</Link>
+              : row.answerKey
+                ? <a href={'#answer-' + encodeURIComponent(row.answerKey)}>{row.text}</a>
+                : <a href={'#card-' + encodeURIComponent(row.cardKey ?? '')}>{row.text}</a>}
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+/** One setup problem at a time, most important first, with the button that fixes it. */
+function SetupNotice({ projectId, missingRepo, missingDesign, noAgent, canEdit }: {
+  projectId: number
+  missingRepo: boolean
+  missingDesign: boolean
+  noAgent: boolean
+  canEdit: boolean
+}) {
+  if (missingRepo) {
+    return (
+      <p className="banner setup-banner" role="status">
+        This project has no repository yet.{' '}
+        {canEdit
+          ? <Link className="button-link" to={`/projects/${projectId}/settings`}>Set the repository</Link>
+          : <Link className="button-link" to={`/projects/${projectId}/settings`}>Open project settings</Link>}
+      </p>
+    )
+  }
+  if (missingDesign) {
+    return (
+      <p className="banner setup-banner" role="status">
+        This project has no design theme yet.{' '}
+        {canEdit
+          ? <Link className="button-link" to={`/projects/${projectId}/settings#design`}>Set up the design</Link>
+          : <Link className="button-link" to={`/projects/${projectId}/settings#design`}>Propose a design</Link>}
+      </p>
+    )
+  }
+  if (noAgent) {
+    return (
+      <p className="banner setup-banner" role="status">
+        No agent is connected.{' '}
+        <Link className="button-link" to="/profile">Connect an agent</Link>
+      </p>
+    )
+  }
+  return null
+}
 
 /** How many trun agents are connected to the project, and what they are doing. */
 function AgentsBar({ agents }: { agents: ProjectAgents | undefined }) {

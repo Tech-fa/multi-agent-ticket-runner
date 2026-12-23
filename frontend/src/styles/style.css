@@ -517,6 +517,8 @@ a.button-link:hover { background: #0055cc; }
     flex: 1 1 auto;
     gap: 0.75rem;
     align-items: flex-start;
+    width: 100%;
+    min-width: 0;
     min-height: 0;
     overflow-x: auto;
     padding: 0.1rem 0.1rem 0.35rem;
@@ -534,6 +536,13 @@ a.button-link:hover { background: #0055cc; }
     border-radius: 0.5rem;
 }
 
+.workspace-body .board .column {
+    flex: 1 1 12rem;
+    width: auto;
+    min-width: 12rem;
+    max-width: 17.5rem;
+}
+
 .column h2 {
     display: flex;
     align-items: center;
@@ -547,6 +556,31 @@ a.button-link:hover { background: #0055cc; }
     letter-spacing: 0.04em;
     text-transform: uppercase;
 }
+
+.workspace-body .board .column-empty {
+    flex: 0 0 2.6rem;
+    width: 2.6rem;
+    min-width: 2.6rem;
+    max-width: 2.6rem;
+    min-height: 12rem;
+    padding: 0.35rem 0.15rem;
+    align-items: center;
+}
+
+.column-empty h2 {
+    flex: 1 1 auto;
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 0.45rem;
+    margin: 0;
+    padding: 0.35rem 0;
+    writing-mode: vertical-rl;
+    transform: rotate(180deg);
+}
+
+.column-empty .count { margin-left: 0; }
+
+.column-empty .column-name { letter-spacing: 0.06em; }
 
 .status-dot {
     width: 0.5rem;

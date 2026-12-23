@@ -250,6 +250,7 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
       {card.status === 'need_help' && (card.can_answer ?? canEdit) && (
         <form className="requeue" onSubmit={(e) => { e.preventDefault(); void requeue() }}>
           <textarea
+            id={'answer-' + card.key}
             rows={3}
             placeholder="What is missing: the decision, the access, the fix. Whoever picks it up next reads it."
             aria-label="Details for whoever picks it up next"

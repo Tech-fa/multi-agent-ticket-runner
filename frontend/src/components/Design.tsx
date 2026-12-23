@@ -12,18 +12,8 @@ import '../styles/design.css'
 const DESCRIPTION_MIN = 10
 const DESCRIPTION_MAX = 4000
 
-/** The board's banner: an owner is asked to set up the design of a project with a repository and none yet. */
-export function DesignBanner({ projectId, design, canEdit }: { projectId: number; design: DesignState; canEdit: boolean }) {
-  if (design.state === 'missing' && design.has_repo) {
-    return (
-      <p className="banner design-banner" role="status">
-        This project has no design theme yet. Agents build UI from <code>{design.path}</code> once it exists.{' '}
-        {canEdit
-          ? <Link className="button-link" to={`/projects/${projectId}/settings#design`}>Set up the design</Link>
-          : <Link to={`/projects/${projectId}/settings#design`}>Propose a design to the owners</Link>}
-      </p>
-    )
-  }
+/** The board's note while the design ticket is open. A missing design is a setup message on the board. */
+export function DesignBanner({ projectId, design }: { projectId: number; design: DesignState }) {
   if (design.state === 'pending' && design.ticket_key) {
     return (
       <p className="notice" role="status">

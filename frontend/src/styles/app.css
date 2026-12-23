@@ -41,6 +41,35 @@ dialog.modal .modal-body > p { margin: 0; }
 .modal-body .delete { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--line); }
 .modal-body .delete .check { display: flex; align-items: center; gap: 0.35rem; font-weight: 500; }
 
+/* Tickets and owner chores waiting for this person, above the columns. */
+.needs-you {
+    margin: 0 0 0.75rem;
+    padding: 0.6rem 0.75rem 0.55rem;
+    border: 1px solid var(--line);
+    border-radius: 0.35rem;
+    background: var(--paper);
+}
+.needs-you h2 {
+    margin: 0 0 0.35rem;
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+.needs-you ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: grid;
+    gap: 0.2rem;
+}
+.needs-you a { font-weight: 600; text-decoration: none; }
+.needs-you a:hover { text-decoration: underline; }
+.setup-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+.setup-banner .button-link { font-weight: 600; }
+.show-all-done { width: 100%; }
+
 /* The epic bar: filters the board, done/total per epic. */
 .epic-bar {
     display: flex;
