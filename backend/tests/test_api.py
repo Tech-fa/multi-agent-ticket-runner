@@ -139,7 +139,9 @@ def test_project_and_ticket_lifecycle(client):
     assert form_new["input"]["bug_of"] == first and form_new["input"]["summary"] == "Bug in A-1: "
 
     board = client.get(f"/api/projects/{pid}/board").json()
-    assert [c["status"] for c in board["columns"]] == ["todo", "in_progress", "in_review", "human_approval", "need_help", "done"]
+    assert [c["status"] for c in board["columns"]] == [
+        "todo", "in_progress", "ready_for_review", "in_review", "human_approval", "need_help", "done",
+    ]
     todo = board["columns"][0]["tickets"]
     assert [t["key"] for t in todo] == [first, second]
     assert todo[1]["blockers"] == [{"key": first, "status": "todo"}]
@@ -377,7 +379,7 @@ def test_map_data(client, env):
     board = client.get(f"/api/projects/{pid}/board").json()
     running = board["columns"][1]["tickets"]
     assert [t["key"] for t in running] == ["WI-001"] and running[0]["editable"] is False and running[0]["movable"] is False
-    assert board["columns"][2]["label"] == "In review"
+    assert board["columns"][2]["label"] == "Ready for review"
 
 
 def sample_draft_answer() -> dict:

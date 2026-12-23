@@ -360,6 +360,20 @@ def test_expired_implement_goes_back_then_blocks_after_the_retries(team, monkeyp
     assert "The agent's last output:\nRunning the migrations." in note
 
 
+def test_a_stale_review_goes_back_to_ready_for_review(team, monkeypatch):
+    monkeypatch.setenv("AGENT_QUIET_SECONDS", "120")
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"])
+    job = nxt(db, team["bob"], kinds=["review"], now=at(1))
+    db.execute("UPDATE job_runs SET last_heartbeat = :hb WHERE id = :id",
+               {"hb": at(0), "id": job["run_id"]})
+    assert row(db, "S-1")["reviewer_user_id"] == team["bob"]["id"]
+    assert "S-1 review freed (stale)" in jobs.review_stale_tick(db, at(200))
+    t = row(db, "S-1")
+    assert t["status"] == "in_review" and t["reviewer_user_id"] is None
+    assert run(db, job["run_id"])["outcome"] == "stale"
+
+
 def test_expired_review_clears_the_reviewer_and_draft_requeues(team):
     db = team["db"]
     in_review(db, team["pid"], "S-1", team["alice"])

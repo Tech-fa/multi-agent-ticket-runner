@@ -256,7 +256,8 @@ def board(project_id: int, request: Request, epic: str = "", db: Connection = Db
     from ...services.forge import forge_checkout_problem
     from ...services.jobs import board_fields
     from ...services.projects import project_by_id
-    from ...services.tickets import attachments_by_ticket, list_tickets, order_column, ticket_columns
+    from ...services.tickets import (attachments_by_ticket, board_column_key, list_tickets, order_column,
+                                     ticket_columns)
     from ...services.workitems import list_epics
 
     _, role = require_project_member(db, request, project_id, remember=True)
@@ -280,7 +281,7 @@ def board(project_id: int, request: Request, epic: str = "", db: Connection = Db
     for t in all_tickets:
         if epic_filter != "" and t.get("epic") != epic_filter:
             continue
-        columns.setdefault(str(t["status"]), []).append(t)
+        columns.setdefault(board_column_key(t), []).append(t)
     files = attachments_by_ticket(db)
     req_text = requirement_text(db, project_id)
     job_fields = board_fields(db, all_tickets)
@@ -303,7 +304,7 @@ def board(project_id: int, request: Request, epic: str = "", db: Connection = Db
                               req_text=req_text, board=True)
             card.update(job_fields.get(str(t["ticket_key"]), {}))
             card["has_log"] = card["has_log"] or str(t["ticket_key"]) in with_runs
-            if status == "in_review":
+            if status == "ready_for_review":
                 card["review_wait"] = review_wait(card, agents)
             if status == "need_help":
                 who = last_runner.get(str(t["ticket_key"]))
