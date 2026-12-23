@@ -36,7 +36,7 @@ from .config import env_value
 Row = dict[str, Any]
 
 # The schema version migrate() leaves in schema_version. Raise it with a schema change.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 # --- types: make Postgres values look like the SQLite ones the services were written for ----------------
@@ -517,7 +517,9 @@ TABLES: dict[str, str] = {
         design_skipped INTEGER NOT NULL DEFAULT 0,
         design_request TEXT NOT NULL DEFAULT '',
         human_interview INTEGER NOT NULL DEFAULT 0,
-        testing_branch TEXT NOT NULL DEFAULT ''
+        testing_branch TEXT NOT NULL DEFAULT '',
+        public_board INTEGER NOT NULL DEFAULT 0,
+        share_code TEXT NOT NULL DEFAULT ''
     )""",
     "project_documents": f"""(
         id {ID},
@@ -735,6 +737,7 @@ INDEXES = (
     # budget_status sums one user's runs in one project by started_at on every next_job.
     "CREATE INDEX IF NOT EXISTS job_runs_user_started ON job_runs (user_id, started_at)",
     "CREATE INDEX IF NOT EXISTS job_runs_user_project_started ON job_runs (user_id, project_id, started_at)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS projects_share_code ON projects (share_code) WHERE share_code <> ''",
 )
 
 

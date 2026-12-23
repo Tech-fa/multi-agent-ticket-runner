@@ -41,6 +41,21 @@ export async function getSession(): Promise<Session> {
   return rememberSession(body as unknown as Session)
 }
 
+/** A GET that never sends a 401 to the sign-in redirect: public boards and share links. */
+export async function publicGet<T>(path: string): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(path, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+  } catch {
+    throw new ApiError(0, 'The API could not be reached.')
+  }
+  const data = await parse(res)
+  if (!res.ok) {
+    throw new ApiError(res.status, errorText(data, res.status), data)
+  }
+  return data as T
+}
+
 async function token(): Promise<string> {
   if (csrf === null) {
     await getSession()

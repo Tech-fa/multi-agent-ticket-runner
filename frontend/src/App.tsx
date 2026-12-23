@@ -4,7 +4,8 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from
 import { ApiError, setUnauthorizedHandler } from './api'
 import { FlashProvider } from './flash'
 import { AdminPage } from './pages/Admin'
-import { BoardPage } from './pages/Board'
+import { BoardGate } from './pages/BoardGate'
+import { ShareBoardPage } from './pages/ShareBoard'
 import { LogPage } from './pages/Log'
 import { DevicePage } from './pages/Device'
 import { HomePage } from './pages/Home'
@@ -33,7 +34,8 @@ function UnauthorizedRedirect() {
   const client = useQueryClient()
   useEffect(() => {
     setUnauthorizedHandler(() => {
-      if (window.location.pathname === '/login') {
+      const path = window.location.pathname
+      if (path === '/login' || path.startsWith('/share/') || /^\/projects\/[^/]+\/board\/?$/.test(path)) {
         return
       }
       client.clear()
@@ -60,7 +62,8 @@ export default function App() {
             <Route path="/device" element={<DevicePage />} />
             <Route path="/projects/new" element={<SettingsPage />} />
             <Route path="/projects/:id" element={<ProjectRedirect />} />
-            <Route path="/projects/:id/board" element={<BoardPage />} />
+            <Route path="/projects/:id/board" element={<BoardGate />} />
+            <Route path="/share/:code" element={<ShareBoardPage />} />
             <Route path="/projects/:id/settings" element={<SettingsPage />} />
             <Route path="/projects/:id/requirements" element={<RequirementsPage />} />
             <Route path="/projects/:id/proposals" element={<ProposalsPage />} />

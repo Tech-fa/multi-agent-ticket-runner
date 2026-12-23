@@ -54,7 +54,7 @@ Every error is JSON `{"error": "<a sentence for the person>"}`; a few add fields
 | 403 | Signed in but not allowed (a member where an owner is needed, not the admin), or a cookie request without a valid `X-CSRF-Token`. |
 | 404 | It does not exist, or you cannot see it. |
 | 409 | It changed under you: a job that already ended, a stale proposal (`stale: true, current`). |
-| 429 | Slow down: too many device logins from one address, or your token budget is reached (`reason: "budget"`, with `Retry-After`). |
+| 429 | Slow down: too many device logins or public-board reads from one address, or your token budget is reached (`reason: "budget"`, with `Retry-After`). |
 | 500 | The server failed. Nothing was changed. |
 """
 
@@ -76,6 +76,7 @@ TAGS = [
     {"name": "style", "description": "A project's style guide (legacy)."},
     {"name": "map", "description": "The project map."},
     {"name": "files", "description": "Ticket attachments."},
+    {"name": "sharing", "description": "Public boards and view-only share links."},
 ]
 
 # Sentences for the endpoint descriptions.

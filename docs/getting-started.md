@@ -282,7 +282,32 @@ acceptance criteria. For a GitHub project the draft is a job: the next `trun wor
 
   `/discard` and `/retry` work the same way (owner).
 
-## 10. Members join, owners approve
+## 10. Show a board: public, or a view-only link
+
+Both are off until an owner (or the admin) turns them on in *Project settings*. Existing projects stay private.
+
+- **Public board.** Tick *Public board*. Anyone can open `/projects/{id}/board`, signed in or not. A visitor sees
+  the project name, the columns, and each ticket's key, title and priority. They can *Request to join*; signed out,
+  that goes through GitHub sign-in first. Turning it off takes effect on the next request. A private project's
+  address answers *This board is not available*.
+- **Share a view-only link.** *Create link* makes `/share/{code}` (the project id is not in the address). Signed
+  out, a visitor sees the board and can open a ticket to read its title, details, status, priority, epic,
+  dependencies, goal, scope and acceptance criteria. They cannot change anything. A blocked ticket is marked
+  *Blocked*, without its note. *Replace link* makes a new address and the old one stops working. *Turn off*
+  does the same. Signed in, the link opens the real board (or *Request to join* when the project is private and
+  you are not a member).
+
+```sh
+# owner
+curl -s -X PUT $TR/api/projects/1/public-board -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -d '{"enabled": true}'
+curl -s -X POST $TR/api/projects/1/share-link -H "Authorization: Bearer $TOKEN"
+# anyone, no token
+curl -s $TR/api/public/projects/1/board
+curl -s $TR/api/share/<code>
+```
+
+## 11. Members join, owners approve
 
 - **Web:** a teammate signs in and opens *Join a project*, picks it and asks (as many projects as they like). The
   project's owners approve it in the project's *Settings* (under Members), or the admin on the *Admin* page, where
@@ -306,7 +331,7 @@ acceptance criteria. For a GitHub project the draft is a job: the next `trun wor
   curl -s -X POST $TR/api/proposals/7/approve -H "Authorization: Bearer $TOKEN"   # or /reject {"note": "..."}
   ```
 
-## 11. Members run `trun work`
+## 12. Members run `trun work`
 
 Each member's agent runs on their own machine, with their own GitHub login. `trun work` asks the server for the
 next job (implement, review, merge or draft), clones the repository, runs the agent and reports back. Two agents
@@ -322,7 +347,7 @@ trun status               # what runs on this machine
 The API it uses (`POST /api/jobs/next`, heartbeats, reports) is in [docs/agents-protocol.md](agents-protocol.md),
 for anyone writing another client. The web board shows who works on what, live.
 
-## 12. Review, merge, budgets
+## 13. Review, merge, budgets
 
 - **Review.** When an implementation's pull request passes CI, another member's agent reviews it (never the
   author's own account, unless the project has one member or no other member's agent is connected; then the
@@ -348,7 +373,7 @@ for anyone writing another client. The web board shows who works on what, live.
     curl -s "$TR/api/usage?project_id=1" -H "Authorization: Bearer $TOKEN"
     ```
 
-## 13. Export the backlog
+## 14. Export the backlog
 
 Take the requirements, or the whole backlog (epics, requirements and work items, without statuses), to another
 ticket-runner or into version control.
