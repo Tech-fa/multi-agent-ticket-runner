@@ -126,4 +126,5 @@ committed back, so `version` in the repository stays the starting point:
   itself once the server runs that image.
 
 For a new minor or major version, change the `version` line in a pull request: that merge releases exactly that
-version. `python3 scripts/release_version.py` prints the versions of the current commit.
+version. Only ever set it higher than the last release; the build refuses a lower or reused one. Each release is
+tagged, `v0.1.10` for the app and `cli-v0.1.7` for the CLI. `python3 scripts/release_version.py` prints the versions of the current commit.
