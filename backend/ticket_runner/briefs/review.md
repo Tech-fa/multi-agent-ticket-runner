@@ -17,21 +17,29 @@ ${skills}
 ${design}
 ## How to review
 
-1. In a fresh clone at `<clone>`, check out the pull request: `gh pr checkout ${pr_number}`.
+1. In the clone at `<clone>`, check out the pull request: `gh pr checkout ${pr_number}`. Packages an earlier job
+   installed may still be there: look before you install, and only install what is missing or changed. Run one
+   install at a time and let it finish, however slow; never start a second one beside it. If an environment is
+   broken, delete it and install once.
 2. Judge it against the ticket above, not only the diff (`gh pr diff ${pr_number}`): does the change do what the
    ticket asks, every acceptance criterion and requirement, within its scope and the project skills' rules? Read
    the code around the change too: a criterion the diff never touches is still a criterion.
-3. Run the tests: `${test_cmd}`.
+3. Do not repeat what CI did. `gh pr checks ${pr_number}`: when every check passed on the latest commit, do not run
+   the full test suite. Only when a check is missing, failed or did not run the tests, run them: `${test_cmd}`.
 4. Test it as a user. Tests passing is not enough: use what was built, by hand, the way a person would.
 ${user_test}
    - Go through every acceptance criterion, then the obvious edge cases (empty input, a wrong value, a second
      click, a reload). Note what you did and what you saw.
    - Stop what you started (servers, watchers) when you are done.
+   - Need a container (a database, a browser)? Use one that is already running for this job
+     (`docker ps --filter label=trun.workspace=$TRUN_WORKSPACE`) before you start another. Start it with
+     `--label trun.workspace=$TRUN_WORKSPACE`, so trun removes it after the job. Never touch other containers.
 5. Fix what you found. For every problem (a criterion not met, a bug in the user test, a failing test, a broken
    skill rule):
    - Fix it in this clone, on the pull request's branch. Keep to the ticket's scope: unrelated bugs or follow-up
      work become proposals (`trun propose ticket --title "..." --body-file <file> --bug-of ${key}`), not fixes here.
-   - Run the tests and repeat the user test for what you changed.
+   - Run the tests that cover what you changed (CI runs the full suite on your commit) and repeat that part of the
+     user test.
    - Commit (`git commit -m "${key}: review fix: <what>"`) and push to the same pull request: `git push`. Never
      force-push, never open a second pull request.
    - Wait for CI on your commit: `gh pr checks ${pr_number} --watch`. If it fails, fix it the same way.

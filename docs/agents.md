@@ -36,9 +36,10 @@ trun work --once     # one job, then exit
 trun work --reviews-only
 ```
 
-For each job trun makes a fresh clone under `~/.trun/work/`, checks the repository's `ticket-runner.yml`
-(prerequisites, setup, services), starts your agent with the brief, streams its output to the ticket's Log, and cleans
-everything up afterwards. Your agent opens, reviews and merges pull requests as your GitHub account. The board
+For each job trun prepares a clone under `~/.trun/work/`, checks the repository's `ticket-runner.yml`
+(prerequisites, setup, services), starts your agent with the brief and streams its output to the ticket's Log. While
+`trun work` runs it keeps the clone, its installed packages and the services for the next job, with the code reset in
+between, and removes them all when it stops. Your agent opens, reviews and merges pull requests as your GitHub account. The board
 shows your avatar, machine and agent on the card while you work on it, and the tokens each run used.
 
 **Limit what your agents spend.** On each project's settings page, set a token budget: the most tokens per day, week or

@@ -2,7 +2,7 @@
 
 The agent-side CLI of ticket-runner. `trun` signs in to a ticket-runner server, takes jobs (implement a ticket,
 review a pull request, merge an approved one, draft tickets for requirements), runs **your own** coding agent
-(Claude Code, Cursor or Codex) on them in a fresh clone, streams the agent's output to the ticket's Log, measures the token
+(Claude Code, Cursor or Codex) on them in a temporary clone, streams the agent's output to the ticket's Log, measures the token
 usage, and reports back. Your GitHub token never leaves your machine.
 
 The job protocol it speaks is in `docs/agents-protocol.md`; the short teammate guide is `docs/agents.md`.
@@ -52,7 +52,7 @@ trun work                                # take jobs until Ctrl-C
 | `trun github [--yes]` | Checks that `gh` is installed and `gh auth status` is OK, shows the GitHub login, and offers `gh auth setup-git` so plain git over https uses gh's login. |
 | `trun can [browser] [desktop] [mobile] \| --none` | What the agent on this machine can do for a hands-on review test. A ticket can need a browser, a desktop app or a mobile simulator to be tested; its review is offered only to a machine that can. No arguments: show the setting. Default: none, so this machine reviews only tickets that need nothing extra. |
 | `trun agent claude\|cursor\|codex [--bin PATH] [--show] [--yes]` | Sets the default agent and checks its binary. `--show` prints the command line trun uses. The first time on a machine it shows the unattended-permissions warning (below) and asks you to confirm. |
-| `trun work [--project ID\|slug\|name] [--tickets-only\|--reviews-only] [--at-a-time N] [--once] [--keep] [--yes]` | The loop (below). Without `--project`, trun asks which project this session is for (or picks the only one). `--tickets-only` takes implementations, drafts and merges; `--reviews-only` reviews and merges. `--keep` keeps each workspace for debugging. `--yes` accepts the unattended-permissions warning without asking (for a service). |
+| `trun work [--project ID\|slug\|name] [--tickets-only\|--reviews-only] [--at-a-time N] [--once] [--keep] [--yes]` | The loop (below). Without `--project`, trun asks which project this session is for (or picks the only one). `--tickets-only` takes implementations, drafts and merges; `--reviews-only` reviews and merges. `--keep` gives each job a workspace of its own and keeps it, for debugging. `--yes` accepts the unattended-permissions warning without asking (for a service). |
 | `trun next [--project ID\|slug\|name]` | Interactive: claims one job, prepares the workspace exactly like `work`, prints the brief and the workspace path, and exits. Your own agent session does the work. Exit code 3 when your token budget is reached (below). |
 | `trun report done --pr URL --test-cmd CMD [--test-output-file F] [--usage-input N --usage-output N]` | The pull request is ready. The server checks it on GitHub. |
 | `trun report need-help --note "…"` | Stuck: the ticket is blocked with the question. |
@@ -118,17 +118,23 @@ write, every run of yours on that project and machine. Merge jobs run no agent a
 
 Each job:
 
-1. **Workspace** `~/.trun/work/<KEY>-<random>/`: `repo/` (the clone), `files/` (the ticket's attachments),
+1. **Workspace** `~/.trun/work/<OWNER>__<REPO>-<random>/`: `repo/` (the clone), `files/` (the ticket's attachments),
    `brief.md`, `agent.log`, `tmp/` (the agent's `TMPDIR`). The clone uses a mirror,
    `~/.trun/mirrors/OWNER__REPO.git` (`git clone --mirror`, then `git fetch --prune` before each clone):
    `git clone --reference-if-able <mirror> --dissociate https://github.com/OWNER/REPO.git repo`.
+   The first job clones. While `trun work` runs, later jobs reuse the folder: changes, local branches and untracked
+   files are removed and `origin` is fetched, but files git ignores and `node_modules`, `.venv` and `venv` stay, so
+   packages are not installed again. One job uses a folder at a time (`--at-a-time 2` keeps two). A folder whose
+   setup failed is not reused.
    - implement: branch `KEY` from `origin/BASE`, or `origin/KEY` when it exists (a re-run);
    - review: the pull request's head (`refs/pull/N/head`, else `gh pr checkout N`);
    - draft: the base branch;
    - merge: no clone and no agent: `gh pr merge <url> --<method> --match-head-commit <sha>`, then `report merge`.
 2. **Project config**: `repo/ticket-runner.yml` (else the server's copy in the job). `requires` is checked with
    `which` and `<tool> --version`. When something is missing, the job is released ("This machine lacks: …") and
-   the project is skipped for an hour. Then `setup` runs, then `services.up`.
+   the project is skipped for an hour. Then `setup` runs, then `services.up`,
+   before every job: on a kept folder they should find most of the work done. When `services.up` fails because the
+   services are still up, trun runs `services.down` and tries once more.
 3. **The agent** runs with cwd `repo/`, in its own process group, with your environment plus `TMPDIR`,
    `GH_TOKEN` (from `gh auth token`), `TRUN_RUN_ID` and `TRUN_WORKSPACE`. The prompt is the brief (a brief over
    100 KB is passed as "read brief.md").
@@ -140,9 +146,13 @@ Each job:
 5. **When the agent exits**: if it ran `trun report …`, done. Otherwise exit 0 releases the job ("the agent ended
    without reporting"); another exit code releases it with the tail of the log. After a report, the final usage
    totals are sent (`POST /api/jobs/{run}/usage`), since the agent's last turn comes after its report.
-6. **Cleanup, always**: the config's `cleanup`, then `services.down`; then every process left in the agent's
+6. **Cleanup, always**: the config's `cleanup`; then every process left in the agent's
    process group, or whose working folder or command line is under the workspace (never trun itself or the
-   processes above it); then the workspace is deleted (unless `--keep`).
+   processes above it); containers labelled `trun.workspace=$TRUN_WORKSPACE` are
+   removed (agents are told to label theirs); the workspace and the config's own services stay for the next job.
+   When trun stops (Ctrl-C, or to update itself) it runs `services.down` and deletes the workspace. If trun was
+   killed, the next `trun work` deletes what it left. Data in the services stays between jobs too: reset it in
+   `cleanup` if your tests need a clean start.
 
 `trun report …` run by the agent inside a `trun work` job does not call the server itself: it hands the call to
 the running `trun work` through `relay/` in the workspace. That trun adds the usage it measured, sends it, and
@@ -210,7 +220,7 @@ answer. Tool results stay in the local `agent.log`.
   agent, git and gh. The HTTP client builds every request body from fixed fields, with no field for it, and
   scrubs it from every request (paths, queries, bodies, the agent's chat lines). A test runs full fake jobs
   against the real server and asserts it never appears in any request.
-- Agents run unattended with their permission prompts off, on your machine, as you. Isolation is the fresh clone,
+- Agents run unattended with their permission prompts off, on your machine, as you. Isolation is the temporary clone,
   the private `TMPDIR` and the cleanup after each job; there is no container. Only join projects you trust.
 
 ## Tests

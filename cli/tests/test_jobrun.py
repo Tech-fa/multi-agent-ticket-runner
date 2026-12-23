@@ -5,15 +5,17 @@ disk); gh and the agent are fake scripts."""
 from __future__ import annotations
 
 import os
+import subprocess
 import threading
 import time
 from pathlib import Path
 
 import pytest
 
-from helpers import GH_TOKEN, bare_repo, fake_agent, fake_gh, trun_shim
-from trun_cli import config, jobrun
+from helpers import GH_TOKEN, bare_repo, executable, fake_agent, fake_gh, trun_shim
+from trun_cli import config, jobrun, warm
 from trun_cli.client import Api, ApiError
+from trun_cli.workspace import Workspace
 
 
 class FakeApi(Api):
@@ -234,3 +236,125 @@ def test_workspace_containing(machine):
     (ws.repo / "src").mkdir(parents=True)
     assert Workspace.containing(ws.repo / "src").root == ws.root
     assert Workspace.containing(Path("/")) is None
+
+
+# --- the workspace `trun work` keeps between jobs ------------------------------------------------------------
+
+SERVICES_YML = """version: 1
+setup: ["echo setup >> ../../events"]
+services:
+  up: "echo up >> ../../events; mkdir ../../service"
+  down: "echo down >> ../../events; rmdir ../../service"
+"""
+
+
+def released(api):
+    """The one release's reason (a heartbeat may come after it on a slow machine)."""
+    reasons = [c[2] for c in api.calls if c[0] == "release"]
+    assert len(reasons) == 1, api.calls
+    return reasons[0]
+
+
+def pooled(api, j, body, machine, pool, **settings):
+    r = runner(api, j, body, machine, **settings)
+    r.pool = pool
+    return r
+
+
+def test_the_next_job_reuses_the_folder_with_its_packages_and_clean_code(machine):
+    pool = warm.Pool(jobrun.close_kept)
+    first = """\
+        os.makedirs("node_modules/left-pad"); os.makedirs(".venv/bin")  # .gitignore names neither
+        open("junk.txt", "w").write("x"); open("cart.txt", "w").write("changed")
+        sh("git", "commit", "-qam", "never pushed"); open("cart.txt", "w").write("dirty")
+        open(".git/index.lock", "w").close()
+        open("../reported.json", "w").write("{}")
+        """
+    a = pooled(FakeApi(), job(), first, machine, pool)
+    a.run()
+    second = """\
+        assert os.path.isdir("node_modules/left-pad") and os.path.isdir(".venv/bin")
+        assert not os.path.exists("junk.txt") and open("cart.txt").read() == "cart\\n"
+        assert sh("git", "branch", "--format=%(refname:short)") == "S-2"
+        assert not os.path.exists("../reported.json")
+        assert open("../brief.md").read().startswith("# Ticket S-2")
+        """
+    api = FakeApi()
+    b = pooled(api, job(key="S-2"), second, machine, pool)
+    b.run()
+    assert "ended without reporting" in released(api)  # exit 0: every assert in the agent held
+    assert b.ws.root == a.ws.root
+    # The same ticket again: its unpushed local branch is not mistaken for the real one.
+    api = FakeApi()
+    pooled(api, job(), "assert open('cart.txt').read() == 'cart\\n'\n", machine, pool).run()
+    assert "ended without reporting" in released(api)
+    pool.close()
+    assert not list(config.work_dir().iterdir())
+
+
+def test_a_kept_clone_beyond_repair_is_cloned_again(machine):
+    pool = warm.Pool(jobrun.close_kept)
+    pooled(FakeApi(), job(), "import shutil; shutil.rmtree('.git/objects')\n", machine, pool).run()
+    api = FakeApi()
+    pooled(api, job(key="S-2"), "sh('git', 'log')\n", machine, pool).run()
+    assert "ended without reporting" in released(api)
+    pool.close()
+
+
+def test_jobs_at_the_same_time_get_their_own_folder(machine):
+    pool = warm.Pool(jobrun.close_kept)
+    a, b = pool.take("acme/shop")[0], pool.take("acme/shop")[0]
+    assert a.root != b.root
+    pool.give_back("acme/shop", a)
+    pool.give_back("acme/shop", b)
+    pool.close()
+    assert not list(config.work_dir().iterdir())
+
+
+def test_services_stay_up_between_jobs_and_go_down_when_trun_stops(machine, tmp_path, monkeypatch):
+    remotes = tmp_path / "remotes2"
+    bare_repo(remotes, yml=SERVICES_YML)
+    monkeypatch.setenv("TRUN_GIT_URL_TEMPLATE", "file://" + str(remotes) + "/{owner}/{name}.git")
+    pool = warm.Pool(jobrun.close_kept)
+    events = config.work_dir() / "events"
+    pooled(FakeApi(), job(), "assert os.path.isdir('../../service')\n", machine, pool).run()
+    assert events.read_text().split() == ["setup", "up"]  # not taken down after the job
+    api = FakeApi()
+    pooled(api, job(key="S-2"), "assert os.path.isdir('../../service')\n", machine, pool).run()
+    assert "ended without reporting" in released(api)
+    assert events.read_text().split() == ["setup", "up", "setup", "up", "down", "up"]  # this `up` cannot run twice
+    pool.close()
+    assert events.read_text().split()[-1] == "down" and not (config.work_dir() / "service").exists()
+
+
+def test_a_folder_whose_setup_failed_is_not_kept(machine, tmp_path, monkeypatch):
+    remotes = tmp_path / "remotes2"
+    bare_repo(remotes, yml='version: 1\nsetup: ["exit 3"]\n')
+    monkeypatch.setenv("TRUN_GIT_URL_TEMPLATE", "file://" + str(remotes) + "/{owner}/{name}.git")
+    api = FakeApi()
+    pooled(api, job(), "pass\n", machine, warm.Pool(jobrun.close_kept)).run()
+    assert "setup command" in released(api) and not list(config.work_dir().iterdir())
+
+
+def test_only_folders_of_a_dead_trun_are_removed(machine):
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    pool = warm.Pool(jobrun.close_kept)
+    mine, abandoned, kept = pool.take("acme/shop")[0], pool.take("acme/shop")[0], Workspace.create("S-1")
+    (abandoned.root / warm.MARKER).write_text(str(dead.pid))
+    assert warm.remove_abandoned() == 1
+    assert mine.root.is_dir() and kept.root.is_dir() and not abandoned.root.exists()
+
+
+def test_only_the_jobs_own_containers_are_removed(machine):
+    log = machine["tmp"] / "docker.log"
+    executable(machine["bin"] / "docker", f"""#!/bin/sh
+echo "$@" >> {log}
+[ "$1" = ps ] && echo abc123
+exit 0
+""")
+    pool = warm.Pool(jobrun.close_kept)
+    r = pooled(FakeApi(), job(), "pass\n", machine, pool)
+    r.run()
+    assert log.read_text().splitlines() == [f"ps -aq --filter label=trun.workspace={r.ws.root}", "rm -f -v abc123"]
+    pool.close()

@@ -89,7 +89,7 @@ match the server.
 | `cli/` | `trun`, the agent-side CLI each teammate installs |
 | `docs/`, `templates/` | read by the server at runtime: ticket rules, plans, project templates |
 | `deploy/` | Dockerfile, docker-compose, Caddy and systemd examples |
-| `scripts/git-hooks/` | the version-bump pre-push hook |
+| `scripts/release_version.py` | the versions a merge to `main` releases |
 | `data/` | runtime data in development (attachments, logs); `DATA_DIR` overrides. The database is Postgres (`DATABASE_URL`) |
 
 ## Development
@@ -117,18 +117,13 @@ Pushes to `main` that touch the app build and push `techfa22/ticket-runner:lates
 `techfa22/ticket-runner:<version>` (`.github/workflows/image.yml`, linux/amd64 and arm64). The CLI's tests run
 in `.github/workflows/cli.yml`.
 
-Versions are bumped by a pre-push hook. Install it once per clone:
+`main` only changes through pull requests, and merging one is the release. The image build works out the new
+versions from the git history (`scripts/release_version.py`) and writes them into the image. Nothing is
+committed back, so `version` in the repository stays the starting point:
 
-```sh
-ln -sf ../../scripts/git-hooks/pre-push .git/hooks/pre-push
-```
+- a merge that touches anything in the image adds one to the app version (`backend/pyproject.toml`);
+- a merge that touches `cli/` also adds one to the CLI version (`cli/pyproject.toml`), and every `trun` updates
+  itself once the server runs that image.
 
-When you push to `main` (or `master`):
-
-- a change under `backend/`, `frontend/`, `docs/`, `templates/` or `deploy/` bumps the app version in
-  `backend/pyproject.toml`, `frontend/package.json` and `frontend/package-lock.json` together;
-- a change under `cli/` bumps `cli/pyproject.toml`.
-
-Patch by default; a tip commit message containing "major" bumps the major version. The hook pushes a separate
-`chore: bump version` commit, moves your branch to it, and stops the original push (it reports an error; that
-is expected, nothing is lost). Pushing again is a no-op. Skip it once with `TRUN_VERSION_BUMP=1 git push`.
+For a new minor or major version, change the `version` line in a pull request: that merge releases exactly that
+version. `python3 scripts/release_version.py` prints the versions of the current commit.

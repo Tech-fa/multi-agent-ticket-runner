@@ -1,6 +1,7 @@
-"""A job's workspace: ~/.trun/work/<KEY>-<random>/ with
+"""A job's workspace: ~/.trun/work/<name>-<random>/ with
 
-    repo/       the clone (from a per-repository mirror, so it is fast)
+    repo/       the clone (from a per-repository mirror, so it is fast). `trun work` keeps it between jobs
+                (warm.py): the code is reset, what git ignores (installed packages) stays
     files/      the ticket's attachments, downloaded through the API
     tmp/        the agent's TMPDIR
     brief.md    the brief, with <clone> replaced by repo/'s path
@@ -25,6 +26,9 @@ from pathlib import Path
 from typing import Iterator
 
 from . import config
+
+
+KEPT_FOLDERS = ("node_modules", ".venv", "venv")  # kept between jobs even when .gitignore forgets them
 
 
 class GitError(RuntimeError):
@@ -84,6 +88,7 @@ class Workspace:
         self.log = root / "agent.log"
         self.usage = root / "usage.json"
         self.relay = root / "relay"
+        self.last: tuple[dict, dict] | None = None  # (config, environment) of the last job in a kept workspace
 
     @classmethod
     def create(cls, key: str) -> "Workspace":
@@ -109,7 +114,46 @@ class Workspace:
         root = base / rel.parts[0]
         return cls(root) if root.is_dir() else None
 
+    def clear_job(self) -> None:
+        """Remove everything the last job left beside the clone (its report marker, brief, log, files)."""
+        for path in self.root.iterdir():
+            if path == self.repo:
+                continue
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+        for d in (self.files, self.tmp, self.relay):
+            d.mkdir(mode=0o700, exist_ok=True)
+
+    def refresh(self, repo: str, env: dict | None = None) -> None:
+        """Bring a kept clone to the state of a fresh one: no changes, no local branches, no stash, origin
+        fetched. Files git ignores and the usual package folders stay, so they are not installed again."""
+        def run(*args: str) -> str:
+            return git(list(args), cwd=self.repo, env=env).stdout
+
+        dot = self.repo / ".git"
+        for name in ("index.lock", "HEAD.lock", "config.lock"):  # a git command that was stopped half way
+            (dot / name).unlink(missing_ok=True)
+        for name in ("rebase-merge", "rebase-apply"):
+            shutil.rmtree(dot / name, ignore_errors=True)
+        run("remote", "set-url", "origin", clone_url(repo))
+        run("fetch", "--prune", "--quiet", "origin")
+        run("reset", "--hard", "--quiet")
+        run("checkout", "--quiet", "--force", "--detach")
+        run("clean", "-ffdq", *(f"--exclude={name}" for name in KEPT_FOLDERS))
+        branches = run("for-each-ref", "--format=%(refname:short)", "refs/heads").split()
+        if branches:
+            run("branch", "--quiet", "-D", *branches)
+        run("stash", "clear")
+
     def clone(self, repo: str, env: dict | None = None) -> None:
+        if self.repo.exists():
+            try:
+                self.refresh(repo, env)
+                return
+            except (GitError, OSError, subprocess.SubprocessError):
+                shutil.rmtree(self.repo, ignore_errors=True)  # beyond repair: start from a fresh clone
         mirror = refresh_mirror(repo, env)
         git(["clone", "--quiet", "--reference-if-able", str(mirror), "--dissociate", clone_url(repo), str(self.repo)], env=env)
 

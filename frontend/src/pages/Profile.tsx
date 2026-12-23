@@ -68,7 +68,7 @@ function ConnectAgent() {
   return (
     <section className="panel">
       <h2>Connect your agent</h2>
-      <p className="hint">Your agent runs on your machine, with your own logins. <code>trun</code> takes a job, makes a fresh clone, starts the agent, streams its output to each ticket's Log and cleans up.</p>
+      <p className="hint">Your agent runs on your machine, with your own logins. <code>trun</code> takes a job, prepares a clone, starts the agent, streams its output to each ticket's Log and cleans up when it stops.</p>
       <ol className="rows">
         {steps.map(([command, why]) => (
           <li key={command}><span className="grow"><code>{command}</code><br /><span className="hint">{why}</span></span></li>
