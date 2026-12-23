@@ -34,10 +34,11 @@ function SignedInHome() {
   const userId = session.data?.user?.id ?? 0
   return (
     <Shell section="">
-      {(projects.isPending || session.isPending) && <p className="lede">Loading…</p>}
+      {(projects.isPending || session.isPending || mine.isPending) && <p className="lede">Loading…</p>}
       {projects.isError && <p className="banner" role="alert">{messageOf(projects.error)}</p>}
-      {projects.isSuccess && userId > 0 && mine.isSuccess && (
-        <NoProjectStart userId={userId} hasAgent={mine.data.connected} />
+      {mine.isError && <p className="banner" role="alert">{messageOf(mine.error)}</p>}
+      {projects.isSuccess && userId > 0 && !mine.isPending && (
+        <NoProjectStart userId={userId} hasAgent={mine.data?.connected === true} />
       )}
     </Shell>
   )

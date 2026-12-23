@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { api } from '../api'
+import { api, messageOf } from '../api'
 import { CopyCommand } from '../components/CopyCommand'
 import { Shell } from '../components/Shell'
 import { useMyAgent, useTitle } from '../hooks'
@@ -44,6 +44,7 @@ export function ConnectPage() {
       <main className="page">
         <h1>Connect your agent</h1>
         <p className="lede">Your agent runs on your machine, with your own logins. Pick the agent you use, then run the commands below.</p>
+        {mine.isError && <p className="banner" role="alert">{messageOf(mine.error)}</p>}
         <p className={'connect-status' + (connected ? ' is-connected' : '')} role="status">
           {connected ? 'Connected' : 'Waiting for your agent...'}
         </p>

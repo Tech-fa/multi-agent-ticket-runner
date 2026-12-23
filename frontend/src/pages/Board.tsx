@@ -217,11 +217,11 @@ export function BoardPage() {
           ) : (
             <h1 className="visually-hidden">{data.project.name} board</h1>
           )}
-          {userId > 0 && mine.isSuccess && (
+          {userId > 0 && !mine.isPending && (
             <GetStarted
               userId={userId}
               hasProject
-              hasAgent={mine.data.connected}
+              hasAgent={mine.data?.connected === true}
               hasTicket={data.total > 0}
               projectId={projectId}
               canAddTicket={canEdit || canPropose}
