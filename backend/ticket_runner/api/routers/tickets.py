@@ -29,8 +29,13 @@ from ..deps import (
 )
 from ..forms import php_files, post_from_ticket_input, read_body, text
 from ..openapi import MEMBER, OWNER, PROPOSE, SIGNED_IN_ERRORS, describe
+from .. import schemas as s
+from ..schemas import json_body
 from .projects import project_out
 from .proposals import send_proposal
+from ...services.events import log_event
+
+PROPOSAL_202 = {202: {"model": s.ProposalSent, "description": "The caller is a member: the change waits for an owner."}}
 from ...services.tickets import TEST_NEEDS, ticket_test_needs
 
 router = APIRouter(prefix="/api", tags=["tickets"], dependencies=SIGNED_IN, responses=SIGNED_IN_ERRORS)
@@ -128,7 +133,7 @@ def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict]
                req_text: dict[str, str], board: bool = False) -> dict:
     """Everything a card shows. The spec is decoded; links between tickets are keys."""
     from ...services.log_scrub import board_help_note
-    from ...services.tickets import estimate_input
+    from ...services.tickets import blocked_from_label, estimate_input
     from ...services.workitems import criterion_covers, dependency_blockers, item_requirement_ids, ticket_dependencies, ticket_spec
 
     key = str(ticket["ticket_key"])
@@ -168,6 +173,9 @@ def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict]
         "test_needs": ticket_test_needs(ticket),
         "test_instructions": str(ticket.get("test_instructions") or ""),
         "help_note": board_help_note(str(ticket.get("help_note") or ""), status) if board else str(ticket.get("help_note") or ""),
+        "blocked_from": str(ticket.get("blocked_from") or "") if status == "need_help" else "",
+        "blocked_from_label": blocked_from_label(str(ticket.get("blocked_from") or ""))
+        if status == "need_help" and str(ticket.get("blocked_from") or "") != "" else "",
         "evidence": str(ticket.get("evidence") or ""),
         "pr_urls": [u.strip() for u in re.split(r"\r\n|\n|\r", str(ticket.get("pr_urls") or "")) if u.strip() != ""],
         "prs": pr_links(str(ticket.get("pr_urls") or "")),
@@ -362,6 +370,30 @@ def review_wait(card: dict, agents: dict) -> str:
         login = (card.get("author") or {}).get("login") or "the author"
         return f"Waiting for a reviewer: only {login}'s agent is connected, so it reviews its own pull request next."
     return "Waiting for a reviewer: the next free agent takes it."
+
+
+# --- epics -----------------------------------------------------------------------------------------
+
+def _log_epic(db: Connection, request: Request, project_id: int, epic_id: str) -> None:
+    log_event(db, project_id, "", user_of(request), "epic_added", {"id": epic_id, "via": "agent" if via_bearer(request) else "web"})
+
+
+@router.post("/projects/{project_id}/epics", status_code=201, summary="Add an epic", response_model=s.EpicSaved,
+             openapi_extra=json_body(s.EpicIn, form_too=True), responses=PROPOSAL_202,
+             description=describe(PROPOSE, """\
+`{name, description?, id?}`. An empty id gets the next free E01-style id. 400 when: the name is empty or over 250
+characters, the description is over 8000 characters, the id does not look like E01, or the id is already taken."""))
+async def epic_add(project_id: int, request: Request, db: Connection = Db):
+    from ...services.epics import add_epic
+
+    project, role = require_project_member(db, request, project_id)
+    body, _ = await read_body(request)
+    fields = {k: text(body, k) for k in ("id", "name", "description")}
+    if role == "member":
+        return send_proposal(db, request, project, "epic_add", "", fields, body)
+    new = add_epic(db, project_id, fields)
+    _log_epic(db, request, project_id, new)
+    return ok({"id": new, "notice": "Added " + new + "."}, 201)
 
 
 # --- the ticket form ---------------------------------------------------------------------------------

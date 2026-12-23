@@ -10,8 +10,9 @@ While the agent runs:
   stop and report need-help with the last log lines;
 - `trun report …` run by the agent reaches this process through the workspace's relay folder, so the report
   carries the measured usage and the loop knows the job was reported.
-Cleanup always runs: the config's cleanup and services.down, then every process left under the workspace,
-then the workspace itself (unless --keep).
+Cleanup always runs: the config's cleanup, then every process left under the workspace. `trun work` then keeps the
+workspace, with its installed packages and services, for its next job (warm.py) and runs services.down and
+removes it when trun stops. Otherwise (--keep, `trun next`) services.down runs after the job.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from typing import Any, Callable
 from . import adapters, config, gh, procs, projconf
 from .client import Api, ApiError
 from .log_scrub import scrub_host_paths
+from .warm import Pool
 from .workspace import GitError, Workspace, safe_filename
 
 HEARTBEAT_SECONDS = 60.0
@@ -177,7 +179,8 @@ def download_files(api: Api, ws: Workspace, job: dict) -> list[Path]:
     return out
 
 
-def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[str], None]) -> Prepared:
+def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[str], None],
+            reused: bool = False) -> Prepared:
     """Clone, check out, read the config, check `requires`, download the files, write the brief, run setup and
     services.up. Raises Released (after releasing the job) when this machine cannot do it."""
     kind = str(job["kind"])
@@ -188,7 +191,7 @@ def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[st
     notes: list[str] = []
     pgids: list[int] = []
     try:
-        log(f"Cloning {repo} …")
+        log(f"Updating the kept clone of {repo} …" if reused else f"Cloning {repo} …")
         ws.clone(repo, env)
         if kind == "implement":
             notes.append(ws.checkout_implement(str(job["ticket"]["key"]), base, env))
@@ -215,9 +218,14 @@ def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[st
         if code != 0:
             _cleanup_commands(cfg, ws, env, pgids)
             raise _release(api, job, f"The setup command `{command}` failed here (exit {code}):\n{out}")
-    up = (cfg.get("services") or {}).get("up")
+    services = cfg.get("services") or {}
+    up = services.get("up")
     if up:
         code, out = run_shell(str(up), ws.repo, env, ws.log, pgids=pgids, label="services.up")
+        if code != 0 and reused and services.get("down"):
+            # Still up from the last job, and this `up` cannot run twice: restart them.
+            run_shell(str(services["down"]), ws.repo, env, ws.log, timeout=CLEANUP_TIMEOUT, pgids=pgids, label="services.down")
+            code, out = run_shell(str(up), ws.repo, env, ws.log, pgids=pgids, label="services.up")
         if code != 0:
             _cleanup_commands(cfg, ws, env, pgids)
             raise _release(api, job, f"services.up `{up}` failed here (exit {code}):\n{out}")
@@ -232,34 +240,44 @@ def _release(api: Api, job: dict, reason: str) -> Released:
     return Released(reason)
 
 
-def _cleanup_commands(cfg: dict, ws: Workspace, env: dict, pgids: list[int]) -> None:
+def _cleanup_commands(cfg: dict, ws: Workspace, env: dict, pgids: list[int], services_down: bool = True) -> None:
     if not ws.repo.is_dir():
         return
     for command in cfg.get("cleanup") or []:
         run_shell(str(command), ws.repo, env, ws.log, timeout=CLEANUP_TIMEOUT, pgids=pgids, label="cleanup")
     down = (cfg.get("services") or {}).get("down")
-    if down:
+    if down and services_down:
         run_shell(str(down), ws.repo, env, ws.log, timeout=CLEANUP_TIMEOUT, pgids=pgids, label="services.down")
 
 
 def cleanup(ws: Workspace, cfg: dict | None, env: dict | None, pgids: list[int], keep: bool = False,
-            by_cwd: bool = True) -> list[int]:
+            by_cwd: bool = True, services_down: bool = True) -> list[int]:
     """The config's cleanup and services.down, every process left under the workspace, then the folder."""
     try:
         if cfg is not None and env is not None:
-            _cleanup_commands(cfg, ws, env, pgids)
+            _cleanup_commands(cfg, ws, env, pgids, services_down)
     finally:
         stopped = procs.stop_leftovers(ws.root, pgids, by_cwd=by_cwd)
+        procs.remove_containers(ws.root)
         if not keep:
             ws.remove()
     return stopped
+
+
+def close_kept(ws: Workspace) -> None:
+    """Stop a kept workspace's services (as the last job that used it configured them) and remove it."""
+    cfg, env = ws.last or ({}, {})
+    ws.tmp.mkdir(mode=0o700, exist_ok=True)
+    cleanup(ws, {"services": cfg.get("services")}, env, [])
 
 
 # --- one job under `trun work` ---------------------------------------------------------------------------------
 
 class JobRunner:
     def __init__(self, api: Api, job: dict, settings: Settings, stop: threading.Event,
-                 say: Callable[[str], None] = print) -> None:
+                 say: Callable[[str], None] = print, pool: Pool | None = None) -> None:
+        self.pool = pool  # None: a workspace of its own, removed after the job
+        self.repo_name = str((job.get("project") or {}).get("github_repo") or "")
         self.api = api
         self.job = job
         self.settings = settings
@@ -318,20 +336,30 @@ class JobRunner:
                 self.done.set()
                 config.drop_run(self.run_id)
             return self.outcome
-        self.ws = Workspace.create(self.key)
+        reused = False
+        try:
+            if self.pool is not None:
+                self.ws, reused = self.pool.take(self.repo_name)
+            else:
+                self.ws = Workspace.create(self.key)
+        except OSError as e:
+            self._give_back(f"Could not create the workspace on this machine: {e}")
+            return self.outcome
         write_json(self.ws.root / "trun.json", {"run_id": self.run_id, "pid": os.getpid(), "mode": "work",
                                                 "server": self.api.server, "key": self.key, "kind": self.kind})
         config.put_run(self.run_id, self._run_entry(self.ws))
         threads.append(threading.Thread(target=self._relay, daemon=True, name=f"relay-{self.key}"))
         for t in threads:
             t.start()
+        healthy = False  # a workspace is kept for the next job only when this one got through its setup
         try:
             try:
-                self.prepared = prepare(self.api, self.job, self.ws, gh_token, self.log)
+                self.prepared = prepare(self.api, self.job, self.ws, gh_token, self.log, reused)
             except Released as e:
                 self.outcome = "released: " + str(e).splitlines()[0]
                 self.log(self.outcome)
                 return self.outcome
+            healthy = True
             for note in self.prepared.notes:
                 self.log(note)
             if self.stop.is_set():
@@ -353,7 +381,15 @@ class JobRunner:
             cfg = self.prepared.cfg if self.prepared else None
             env = self.prepared.env if self.prepared else None
             pgids = (self.prepared.pgids if self.prepared else []) + ([self.proc.pid] if self.proc else [])
-            stopped = cleanup(self.ws, cfg, env, pgids, keep=self.settings.keep)
+            if self.pool is not None and healthy:
+                stopped = cleanup(self.ws, cfg, env, pgids, keep=True, services_down=False)
+                self.ws.last = (cfg or {}, env or {})
+                self.pool.give_back(self.repo_name, self.ws)
+            elif self.pool is not None:
+                stopped = procs.stop_leftovers(self.ws.root, pgids)
+                close_kept(self.ws)
+            else:
+                stopped = cleanup(self.ws, cfg, env, pgids, keep=self.settings.keep)
             if stopped:
                 self.log(f"stopped {len(stopped)} leftover process(es)")
             config.drop_run(self.run_id)

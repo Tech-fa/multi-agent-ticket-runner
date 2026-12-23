@@ -1,9 +1,8 @@
-// Profile: who you are, your token budget, and your API tokens for the trun CLI (create one, shown once; revoke).
+// Profile: who you are and your API tokens for the trun CLI (create one, shown once; revoke).
 
 import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api, messageOf } from '../api'
-import { BudgetCard } from '../components/Budget'
 import { Avatar, Shell } from '../components/Shell'
 import { useSession, useTitle } from '../hooks'
 import type { ApiToken } from '../types'
@@ -28,7 +27,6 @@ export function ProfilePage() {
             <p className="hint">{user.role === 'admin' ? 'Admin: you see and change every project.' : 'Signed in with GitHub. The server only knows who you are; it has no access to your repositories.'}</p>
           </section>
         )}
-        <BudgetCard />
         <ConnectAgent />
         <section className="panel">
           <h2>API tokens</h2>
@@ -70,7 +68,7 @@ function ConnectAgent() {
   return (
     <section className="panel">
       <h2>Connect your agent</h2>
-      <p className="hint">Your agent runs on your machine, with your own logins. <code>trun</code> takes a job, makes a fresh clone, starts the agent, streams its output to each ticket's Log and cleans up.</p>
+      <p className="hint">Your agent runs on your machine, with your own logins. <code>trun</code> takes a job, prepares a clone, starts the agent, streams its output to each ticket's Log and cleans up when it stops.</p>
       <ol className="rows">
         {steps.map(([command, why]) => (
           <li key={command}><span className="grow"><code>{command}</code><br /><span className="hint">{why}</span></span></li>

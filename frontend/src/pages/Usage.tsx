@@ -70,7 +70,7 @@ export function UsagePage() {
           {data?.scope === 'owner' && ' You see everyone’s runs in the projects you own, and your own elsewhere.'}
           {' '}Days are UTC.
         </p>
-        <BudgetLine />
+        <BudgetLine projectId={Number(projectId) || 0} />
 
         <form className="usage-filters" onSubmit={(e) => e.preventDefault()} aria-label="Filters">
           <label>Period

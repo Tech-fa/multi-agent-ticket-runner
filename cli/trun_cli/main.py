@@ -17,7 +17,7 @@ import click
 import typer
 
 from . import adapters, config, gh, jobrun
-from . import selfupdate
+from . import selfupdate, warm
 from .client import Api, ApiError, BudgetReached, UpdateRequired
 from .relay import RelayApi, parent_alive
 from .workspace import GitError, Workspace, git
@@ -114,11 +114,11 @@ def budget_pause(budget: dict, now: float) -> float:
     return max(1.0, min(BUDGET_RECHECK, reset - now))
 
 
-def read_budget(api: Any) -> dict | None:
-    """GET /api/me/budget. None when the server has no budgets or could not be asked (it checks again itself
+def read_budget(api: Any, project_id: int) -> dict | None:
+    """GET /api/projects/{id}/budget. None when the server has no budgets or could not be asked (it checks again
     when trun asks for a job). A signed-out token stops trun."""
     try:
-        return api.budget()
+        return api.budget(project_id)
     except ApiError as e:
         if e.status in (401, 403):
             fail(e.message)
@@ -133,8 +133,8 @@ Before trun runs an agent on this machine, read this once:
 
   * The agent ({agent}) runs UNATTENDED, with its permission prompts OFF ({flags}).
     It can run any command and edit any file it can reach, without asking you.
-  * Each job runs inside a fresh temporary clone under {work}, with a private TMPDIR,
-    and the clone is removed afterwards. That is a working directory, not a sandbox:
+  * Jobs run inside a temporary clone under {work}, with a private TMPDIR. The clone is
+    reset between jobs, keeps its installed packages, and is removed when trun stops. That is a working directory, not a sandbox:
     the agent runs as you, on the host, with access to everything your user account can access.
   * It uses YOUR git and GitHub (gh) credentials: it pushes branches, opens pull requests and, for
     reviews and merges, approves and merges them as your GitHub account.
@@ -389,6 +389,8 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
             previous[sig] = signal.signal(sig, on_signal)
         except ValueError:  # not the main thread (tests)
             pass
+    warm.remove_abandoned()
+    pool = None if keep else warm.Pool(jobrun.close_kept)  # --keep: each job's own folder, for debugging
     running: list[threading.Thread] = []
     claimed = 0
     backoff = BACKOFF_START
@@ -420,7 +422,7 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
             # The token budget, before every job: once it is reached, take no job that runs an agent until it
             # resets (or is raised). Merge jobs use no tokens, so they still run. Running jobs are not touched:
             # the budget is soft.
-            budget = read_budget(api)
+            budget = read_budget(api, project_id)
             over = bool(budget and budget.get("exceeded"))
             if over and not budget_said:
                 say(budget_message(budget or {}) + ". Only merges until then.")
@@ -471,7 +473,7 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
                 continue
             backoff = BACKOFF_START
             claimed += 1
-            runner = jobrun.JobRunner(api, job, settings, stop, say)
+            runner = jobrun.JobRunner(api, job, settings, stop, say, pool)
             thread = threading.Thread(target=runner.run, name="job-" + jobrun.job_key(job), daemon=False)
             thread.start()
             running.append(thread)
@@ -485,6 +487,8 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
     finally:
         for t in running:
             t.join()
+        if pool is not None:
+            pool.close()
         for sig, handler in previous.items():
             signal.signal(sig, handler)
     say("trun work stopped.")
@@ -500,9 +504,10 @@ def next_job(project: Optional[str] = typer.Option(None, "--project", help="Only
     api = api_from_config(cfg)
     settings = _settings(cfg, keep=True)
     project_id = _work_project_id(api, project)
-    budget = read_budget(api)
-    if budget and budget.get("exceeded"):
-        fail(budget_message(budget), EXIT_BUDGET)
+    if project_id is not None:
+        budget = read_budget(api, project_id)
+        if budget and budget.get("exceeded"):
+            fail(budget_message(budget), EXIT_BUDGET)
     try:
         job = api.next_job(settings.machine, settings.agent, _kinds(tickets_only, reviews_only), project_id, interactive=True,
                            can=settings.can)
@@ -756,10 +761,14 @@ def status() -> None:
     if cfg.get("server") and config.read_token(str(cfg["server"])):
         api = api_from_config(cfg)
         try:
-            server_runs = {r["run_id"]: r for r in api.my_runs()}
-            budget = api.budget()
-            if budget:
-                say(("Token budget reached: " if budget.get("exceeded") else "Token budget: ") + budget_summary(budget))
+            runs_list = api.my_runs()
+            server_runs = {r["run_id"]: r for r in runs_list}
+            project_ids = {int(r.get("project_id") or 0) for r in runs_list if int(r.get("project_id") or 0) > 0}
+            for pid in sorted(project_ids):
+                budget = api.budget(pid)
+                if budget:
+                    say(("Token budget reached: " if budget.get("exceeded") else "Token budget: ")
+                        + budget_summary(budget) + f" (project {pid})")
         except ApiError as e:
             say(f"(could not read the server's view: {e.message})")
     if not runs and not server_runs:

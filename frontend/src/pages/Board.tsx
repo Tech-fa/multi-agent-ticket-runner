@@ -14,6 +14,7 @@ import { useRun } from '../useRun'
 import { useDesign } from '../design'
 import { CardView } from './Card'
 import { ImportDialog } from './ImportDialog'
+import { EpicDialog } from './EpicDialog'
 import { TicketDialog } from './TicketDialog'
 
 export function BoardPage() {
@@ -24,6 +25,7 @@ export function BoardPage() {
   const isNew = params.get('new') === '1'
   const bugOf = params.get('bug_of') ?? ''
   const [importOpen, setImportOpen] = useState(false)
+  const [epicOpen, setEpicOpen] = useState(false)
   const [stopKey, setStopKey] = useState('')
   const location = useLocation()
   const navigate = useNavigate()
@@ -90,8 +92,8 @@ export function BoardPage() {
   const canPropose = data?.can_propose ?? false
   const actions = project ? (
     canEdit
-      ? <OwnerControls onImport={() => setImportOpen(true)} onAdd={() => setQuery({ new: '1' })} />
-      : canPropose ? <MemberControls onImport={() => setImportOpen(true)} onAdd={() => setQuery({ new: '1' })} /> : undefined
+      ? <OwnerControls onImport={() => setImportOpen(true)} onEpic={() => setEpicOpen(true)} onAdd={() => setQuery({ new: '1' })} />
+      : canPropose ? <MemberControls onImport={() => setImportOpen(true)} onEpic={() => setEpicOpen(true)} onAdd={() => setQuery({ new: '1' })} /> : undefined
   ) : undefined
 
   return (
@@ -187,6 +189,7 @@ export function BoardPage() {
         />
       )}
       {(canEdit || canPropose) && importOpen && <ImportDialog projectId={projectId} propose={!canEdit} onClose={() => setImportOpen(false)} />}
+      {(canEdit || canPropose) && epicOpen && <EpicDialog projectId={projectId} propose={canPropose && !canEdit} onClose={() => setEpicOpen(false)} />}
       {stopKey !== '' && <StopDialog ticketKey={stopKey} onClose={() => setStopKey('')} />}
     </Shell>
   )
@@ -227,10 +230,11 @@ function AgentsBar({ agents }: { agents: ProjectAgents | undefined }) {
   )
 }
 
-function OwnerControls({ onImport, onAdd }: { onImport: () => void; onAdd: () => void }) {
+function OwnerControls({ onImport, onEpic, onAdd }: { onImport: () => void; onEpic: () => void; onAdd: () => void }) {
   return (
     <>
       <button type="button" className="secondary" onClick={onImport}>Import</button>
+      <button type="button" className="secondary" onClick={onEpic}>Add epic</button>
       <button type="button" className="create-btn" aria-label="Add ticket" title="Add ticket" onClick={onAdd}>
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" /></svg>
       </button>
@@ -239,10 +243,11 @@ function OwnerControls({ onImport, onAdd }: { onImport: () => void; onAdd: () =>
 }
 
 /** A member's buttons: propose a ticket or an import. */
-function MemberControls({ onImport, onAdd }: { onImport: () => void; onAdd: () => void }) {
+function MemberControls({ onImport, onEpic, onAdd }: { onImport: () => void; onEpic: () => void; onAdd: () => void }) {
   return (
     <>
       <button type="button" className="secondary" onClick={onImport} title="Propose an import. An owner approves it.">Import</button>
+      <button type="button" className="secondary" onClick={onEpic} title="Propose an epic. An owner approves it.">Add epic</button>
       <button type="button" className="create-btn" aria-label="Propose a ticket" title="Propose a ticket" onClick={onAdd}>
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" /></svg>
       </button>

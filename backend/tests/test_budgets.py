@@ -84,26 +84,29 @@ def test_used_sums_the_users_runs_in_the_window(people):
     add_run(db, 3, a, people["shop"], "2026-12-16T09:00:00+00:00", 300, 30, 3000)  # open: its last heartbeat's totals
     add_run(db, 4, a, people["shop"], "2026-12-13T23:59:59+00:00", 9999)  # last week
     add_run(db, 5, b, people["shop"], "2026-12-15T09:00:00+00:00", 7777)  # someone else
-    budgets.set_budget(db, int(a["id"]), 10_000, "week", "UTC", now=NOW)
-    s = budgets.budget_status(db, int(a["id"]), NOW)
-    assert s["breakdown"] == {"input": 600, "output": 60, "cache_read": 4000, "cache_write": 50}
-    assert (s["used"], s["remaining"], s["exceeded"], s["runs"]) == (4710, 5290, False, 3)
+    shop, other = people["shop"], people["other"]
+    budgets.set_budget(db, int(a["id"]), shop, 10_000, "week", "UTC", now=NOW)
+    s = budgets.budget_status(db, int(a["id"]), shop, NOW)
+    assert s["breakdown"] == {"input": 400, "output": 40, "cache_read": 4000, "cache_write": 50}
+    assert (s["used"], s["remaining"], s["exceeded"], s["runs"]) == (4490, 5510, False, 2)
     assert (s["window_start"], s["resets_at"]) == ("2026-12-14T00:00:00+00:00", "2026-12-21T00:00:00+00:00")
-    assert s["summary"] == "4.7k of 10k this week; resets Mon 00:00 UTC"
+    assert s["summary"] == "4.5k of 10k this week; resets Mon 00:00 UTC"
+    assert budgets.budget_status(db, int(a["id"]), other, NOW)["used"] == 220  # only the other project's run
     # In Tokyo the week started at 15:00 UTC on Sunday the 13th: run 4 counts too.
-    budgets.set_budget(db, int(a["id"]), 10_000, "week", "Asia/Tokyo", now=NOW)
-    s = budgets.budget_status(db, int(a["id"]), NOW)
-    assert s["used"] == 4710 + 9999 and s["exceeded"] is True and s["remaining"] == 0
+    budgets.set_budget(db, int(a["id"]), shop, 10_000, "week", "Asia/Tokyo", now=NOW)
+    s = budgets.budget_status(db, int(a["id"]), shop, NOW)
+    assert s["used"] == 4490 + 9999 and s["exceeded"] is True and s["remaining"] == 0
     assert s["resets_at_local"] == "2026-12-21T00:00:00+09:00"
 
 
 def test_exceeded_when_used_equals_the_limit(people):
     db, a = people["db"], people["alice"]
     add_run(db, 1, a, people["shop"], "2026-12-16T09:00:00+00:00", 600, 400)
-    budgets.set_budget(db, int(a["id"]), 1001, "day", "UTC", now=NOW)
-    assert budgets.budget_status(db, int(a["id"]), NOW)["exceeded"] is False
-    budgets.set_budget(db, int(a["id"]), 1000, "day", "UTC", now=NOW)
-    s = budgets.budget_status(db, int(a["id"]), NOW)
+    pid = people["shop"]
+    budgets.set_budget(db, int(a["id"]), pid, 1001, "day", "UTC", now=NOW)
+    assert budgets.budget_status(db, int(a["id"]), pid, NOW)["exceeded"] is False
+    budgets.set_budget(db, int(a["id"]), pid, 1000, "day", "UTC", now=NOW)
+    s = budgets.budget_status(db, int(a["id"]), pid, NOW)
     assert s["exceeded"] is True and s["remaining"] == 0
     assert budgets.budget_message(s) == "Token budget reached: 1.0k of 1.0k today; resets Thu 00:00 UTC"
 
@@ -111,11 +114,12 @@ def test_exceeded_when_used_equals_the_limit(people):
 def test_no_budget_is_unlimited(people):
     db, a = people["db"], people["alice"]
     add_run(db, 1, a, people["shop"], "2026-12-16T09:00:00+00:00", 10**9)
-    s = budgets.budget_status(db, int(a["id"]), NOW)
+    pid = people["shop"]
+    s = budgets.budget_status(db, int(a["id"]), pid, NOW)
     assert (s["max_tokens"], s["remaining"], s["exceeded"], s["used"]) == (None, None, False, 10**9)
     assert (s["period"], s["timezone"]) == ("week", "UTC")
-    budgets.set_budget(db, int(a["id"]), 5, "month", "Europe/Berlin", now=NOW)
-    s = budgets.set_budget(db, int(a["id"]), None, "month", "Europe/Berlin", now=NOW)  # remove the limit
+    budgets.set_budget(db, int(a["id"]), pid, 5, "month", "Europe/Berlin", now=NOW)
+    s = budgets.set_budget(db, int(a["id"]), pid, None, "month", "Europe/Berlin", now=NOW)  # remove the limit
     assert s["max_tokens"] is None and s["exceeded"] is False and s["timezone"] == "Europe/Berlin"
 
 
@@ -126,13 +130,13 @@ def test_no_budget_is_unlimited(people):
 ])
 def test_set_budget_validates(people, max_tokens, period, tz):
     with pytest.raises(ValueError):
-        budgets.set_budget(people["db"], int(people["alice"]["id"]), max_tokens, period, tz)
+        budgets.set_budget(people["db"], int(people["alice"]["id"]), people["shop"], max_tokens, period, tz)
 
 
 def test_set_budget_accepts_the_edges(people):
-    db, uid = people["db"], int(people["alice"]["id"])
-    assert budgets.set_budget(db, uid, 1, "day", "UTC")["max_tokens"] == 1
-    assert budgets.set_budget(db, uid, 10**12, "month", "America/New_York")["max_tokens"] == 10**12
+    db, uid, pid = people["db"], int(people["alice"]["id"]), people["shop"]
+    assert budgets.set_budget(db, uid, pid, 1, "day", "UTC")["max_tokens"] == 1
+    assert budgets.set_budget(db, uid, pid, 10**12, "month", "America/New_York")["max_tokens"] == 10**12
 
 
 # --- the next_job backstop ----------------------------------------------------------------------------------------
@@ -147,22 +151,22 @@ def test_next_job_refuses_token_jobs_when_exceeded(team):
     db.execute("""INSERT INTO drafts (project_id, requirement_ids, note, status, created_at, updated_at)
                   VALUES (:p, 'FR-1', '', 'queued', '2026-01-01', '2026-01-01')""", {"p": team["pid"]})
     test_jobs.in_review(db, team["pid"], "S-9", bob)
-    budgets.set_budget(db, int(alice["id"]), 1000, "day", "UTC", now=at(0))
+    budgets.set_budget(db, int(alice["id"]), team["pid"], 1000, "day", "UTC", now=at(0))
     spend(db, alice, team["pid"], 1000)
     for kinds in (None, ["implement"], ["review"], ["draft"]):
         with pytest.raises(jobs.BudgetExceeded) as e:
             test_jobs.nxt(db, alice, **({"kinds": kinds} if kinds else {}))
         assert e.value.status["exceeded"] is True and "Token budget reached" in str(e.value)
     assert test_jobs.nxt(db, alice, kinds=["merge"]) is None  # only merges asked for: no budget question
-    # Bob has no budget: he still gets work.
-    assert test_jobs.nxt(db, bob)["kind"] == "implement"
+    # Bob has no budget: he still gets work (alone, so the waiting review comes first).
+    assert test_jobs.nxt(db, bob)["kind"] == "review"
 
 
 def test_next_job_still_hands_out_merges_when_exceeded(team):
     db, olga = team["db"], team["olga"]
     test_jobs.approved(team)
     ticket(db, team["pid"], "S-2")
-    budgets.set_budget(db, int(olga["id"]), 10, "week", "UTC", now=at(0))
+    budgets.set_budget(db, int(olga["id"]), team["pid"], 10, "week", "UTC", now=at(0))
     spend(db, olga, team["pid"], 50)
     job = test_jobs.nxt(db, olga, now=at(11))
     assert job["kind"] == "merge" and job["ticket"]["key"] == "S-1"
@@ -173,22 +177,36 @@ def test_next_job_still_hands_out_merges_when_exceeded(team):
 def test_raising_the_budget_unblocks_at_once(team):
     db, alice = team["db"], team["alice"]
     ticket(db, team["pid"], "S-1")
-    budgets.set_budget(db, int(alice["id"]), 100, "day", "UTC", now=at(0))
+    budgets.set_budget(db, int(alice["id"]), team["pid"], 100, "day", "UTC", now=at(0))
     spend(db, alice, team["pid"], 500)
     with pytest.raises(jobs.BudgetExceeded):
         test_jobs.nxt(db, alice)
-    budgets.set_budget(db, int(alice["id"]), 501, "day", "UTC", now=at(1))
+    budgets.set_budget(db, int(alice["id"]), team["pid"], 501, "day", "UTC", now=at(1))
     assert test_jobs.nxt(db, alice)["kind"] == "implement"
 
 
 def test_the_next_period_unblocks(team):
     db, alice = team["db"], team["alice"]
     ticket(db, team["pid"], "S-1")
-    budgets.set_budget(db, int(alice["id"]), 100, "day", "UTC", now=at(0))
+    budgets.set_budget(db, int(alice["id"]), team["pid"], 100, "day", "UTC", now=at(0))
     spend(db, alice, team["pid"], 500)
     with pytest.raises(jobs.BudgetExceeded):
         test_jobs.nxt(db, alice)
     assert test_jobs.nxt(db, alice, now=utc(2026, 12, 17, 0, 0, 1))["kind"] == "implement"
+
+
+def test_next_job_can_still_work_in_another_project(team):
+    db, alice = team["db"], team["alice"]
+    other = project(db, "Other", repo="acme/other", prefix="O")
+    member(db, other, alice)
+    ticket(db, other, "O-1")
+    ticket(db, team["pid"], "S-9")
+    budgets.set_budget(db, int(alice["id"]), team["pid"], 100, "day", "UTC", now=at(0))
+    spend(db, alice, team["pid"], 500)
+    with pytest.raises(jobs.BudgetExceeded):
+        test_jobs.nxt(db, alice, project_id=team["pid"])
+    job = test_jobs.nxt(db, alice, project_id=other)
+    assert job["kind"] == "implement" and job["ticket"]["key"] == "O-1"
 
 
 # --- the API ------------------------------------------------------------------------------------------------------
@@ -216,41 +234,43 @@ def shop(client, app_env):  # noqa: F811
 
 
 def test_api_own_budget_get_and_put(client, shop):
-    a = shop["alice"]["h"]
-    r = client.get("/api/me/budget", headers=a)
+    a, pid = shop["alice"]["h"], shop["pid"]
+    base = f"/api/projects/{pid}/budget"
+    r = client.get(base, headers=a)
     assert r.status_code == 200 and r.json()["max_tokens"] is None and r.json()["exceeded"] is False
-    r = client.put("/api/me/budget", json={"max_tokens": 2_000_000, "period": "week", "timezone": "Europe/Berlin"}, headers=a)
+    r = client.put(base, json={"max_tokens": 2_000_000, "period": "week", "timezone": "Europe/Berlin"}, headers=a)
     assert r.status_code == 200, r.text
     body = r.json()
-    assert (body["max_tokens"], body["period"], body["timezone"]) == (2_000_000, "week", "Europe/Berlin")
+    assert (body["max_tokens"], body["period"], body["timezone"], body["project_id"]) == (
+        2_000_000, "week", "Europe/Berlin", pid)
     assert body["notice"] == "Saved the token budget." and body["resets_at_local"].endswith("T00:00:00+01:00")
     assert set(body["breakdown"]) == {"input", "output", "cache_read", "cache_write"}
-    assert client.get("/api/me/budget", headers=shop["bob"]["h"]).json()["max_tokens"] is None  # only her own
+    assert client.get(base, headers=shop["bob"]["h"]).json()["max_tokens"] is None  # only her own
     for bad in ({"max_tokens": 0, "period": "week", "timezone": "UTC"}, {"max_tokens": 5, "period": "year", "timezone": "UTC"},
                 {"max_tokens": 5, "period": "week", "timezone": "Nowhere/City"}, {"period": "week"}):
-        r = client.put("/api/me/budget", json=bad, headers=a)
+        r = client.put(base, json=bad, headers=a)
         assert r.status_code == 400 and r.json()["error"], bad
-    r = client.put("/api/me/budget", json={"max_tokens": None}, headers=a)  # period and timezone kept
+    r = client.put(base, json={"max_tokens": None}, headers=a)  # period and timezone kept
     assert r.status_code == 200 and r.json()["max_tokens"] is None and r.json()["timezone"] == "Europe/Berlin"
     assert r.json()["notice"] == "Removed the token limit."
-    assert new_client(client).get("/api/me/budget").status_code == 401
+    assert new_client(client).get(base).status_code == 401
 
 
 def test_api_user_budget_admin_reads_member_cannot(client, shop):
-    a, b = shop["alice"], shop["bob"]
-    client.put("/api/me/budget", json={"max_tokens": 500, "period": "day", "timezone": "UTC"}, headers=a["h"])
-    r = client.get(f"/api/users/{a['id']}/budget", headers=shop["admin"])
+    a, b, pid = shop["alice"], shop["bob"], shop["pid"]
+    client.put(f"/api/projects/{pid}/budget", json={"max_tokens": 500, "period": "day", "timezone": "UTC"}, headers=a["h"])
+    r = client.get(f"/api/projects/{pid}/users/{a['id']}/budget", headers=shop["admin"])
     assert r.status_code == 200 and r.json()["max_tokens"] == 500
-    assert client.get(f"/api/users/{a['id']}/budget", headers=b["h"]).status_code == 403
-    assert client.get(f"/api/users/{a['id']}/budget", headers=a["h"]).status_code == 200  # her own
-    assert client.get("/api/users/99999/budget", headers=shop["admin"]).status_code == 404
-    # There is no admin override: the admin's PUT only sets the admin's own budget.
-    assert client.put(f"/api/users/{a['id']}/budget", json={"max_tokens": 1}, headers=shop["admin"]).status_code in (404, 405)
+    assert client.get(f"/api/projects/{pid}/users/{a['id']}/budget", headers=b["h"]).status_code == 403
+    assert client.get(f"/api/projects/{pid}/users/{a['id']}/budget", headers=a["h"]).status_code == 200  # her own
+    assert client.get(f"/api/projects/{pid}/users/99999/budget", headers=shop["admin"]).status_code == 404
+    assert client.put(f"/api/projects/{pid}/users/{a['id']}/budget", json={"max_tokens": 1},
+                      headers=shop["admin"]).status_code in (404, 405)
 
 
 def test_api_jobs_next_answers_429_with_the_budget(client, shop):
-    a = shop["alice"]
-    client.put("/api/me/budget", json={"max_tokens": 10, "period": "month", "timezone": "UTC"}, headers=a["h"])
+    a, pid = shop["alice"], shop["pid"]
+    client.put(f"/api/projects/{pid}/budget", json={"max_tokens": 10, "period": "month", "timezone": "UTC"}, headers=a["h"])
     db = open_database()
     try:
         add_run(db, 1, {"id": a["id"]}, shop["pid"], budgets._stamp(datetime.now(timezone.utc)), 10)
@@ -264,5 +284,5 @@ def test_api_jobs_next_answers_429_with_the_budget(client, shop):
     assert int(r.headers["Retry-After"]) >= 1
     # Bob is not limited; raising Alice's budget unblocks her at once.
     assert client.post("/api/jobs/next", json={"machine": "box", "agent": "codex"}, headers=shop["bob"]["h"]).status_code == 200
-    client.put("/api/me/budget", json={"max_tokens": 1000, "period": "month", "timezone": "UTC"}, headers=a["h"])
+    client.put(f"/api/projects/{pid}/budget", json={"max_tokens": 1000, "period": "month", "timezone": "UTC"}, headers=a["h"])
     assert client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude"}, headers=a["h"]).status_code == 204

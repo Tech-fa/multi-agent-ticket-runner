@@ -359,10 +359,14 @@ def apply_review(db: Connection, ticket: dict, outcome: dict) -> bool:
             note = existing + "\n\n" + note
         elif note == "":
             note = existing
+        from .tickets import blocked_from_status
+
         cur = db.execute(
-            """UPDATE tickets SET status = 'need_help', help_note = :note, pr_comments = :comments, claim_boost = 0, queue_order = NULL, updated_at = :now
+            """UPDATE tickets SET status = 'need_help', help_note = :note, pr_comments = :comments, claim_boost = 0,
+                queue_order = NULL, blocked_from = :blocked_from, updated_at = :now
              WHERE ticket_key = :key AND status = :status""",
-            {"note": note, "comments": payload, "now": now, "key": key, "status": status},
+            {"note": note, "comments": payload, "blocked_from": blocked_from_status(status),
+             "now": now, "key": key, "status": status},
         )
         return cur.rowcount == 1
 

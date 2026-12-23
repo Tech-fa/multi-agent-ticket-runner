@@ -225,6 +225,9 @@ export function CardView({ card, projectId, columnSize, statusByKey, glossary, o
           {card.assignee && !canEdit && <span className="chip" title="Assigned: this member's agent gets it first">for {card.assignee.login}</span>}
         </div>
       )}
+      {card.status === 'need_help' && (card.blocked_from_label ?? '') !== '' && (
+        <p className="blocked-from">Blocked from {card.blocked_from_label}</p>
+      )}
       {card.help_note !== '' && (
         <div className={card.status === 'need_help' ? 'note note-blocked' : 'note'}>
           {card.status === 'need_help' && <p className="note-title">Why it is blocked</p>}

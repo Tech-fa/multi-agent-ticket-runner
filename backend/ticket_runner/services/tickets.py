@@ -265,7 +265,7 @@ def report_ticket(db: Connection, key: str, status: str, pr_urls: list, note: st
     else:
         cur = db.execute(
             """UPDATE tickets SET status = 'need_help', help_note = :note, pr_urls = '', evidence = '',
-                review_epoch = '', queue_order = NULL, updated_at = :now
+                review_epoch = '', queue_order = NULL, blocked_from = 'in_progress', updated_at = :now
              WHERE ticket_key = :key AND status = 'in_progress'""",
             {"note": note, "now": now, "key": key},
         )
@@ -331,7 +331,8 @@ def requeue_ticket(db: Connection, key: str, answer: str, login: str = "") -> No
         who = "Details from " + login if login != "" else "Details"
         note = (coerce.rtrim(note) + "\n\n" if trim(note) != "" else "") + who + ": " + answer
     cur = db.execute(
-        """UPDATE tickets SET status = 'todo', help_note = :note, queue_order = NULL, help_attempts = 0, updated_at = :now
+        """UPDATE tickets SET status = 'todo', help_note = :note, queue_order = NULL, help_attempts = 0,
+            blocked_from = '', updated_at = :now
          WHERE ticket_key = :key AND status = 'need_help'""",
         {"note": note, "now": now_iso(), "key": key},
     )
@@ -361,6 +362,19 @@ def ticket_columns() -> dict[str, str]:
         "need_help": "Blocked / need help",
         "done": "Done",
     }
+
+
+_BLOCKED_FROM = frozenset({"in_progress", "in_review"})
+
+
+def blocked_from_status(status: str) -> str:
+    """When a ticket becomes need_help, record whether it was implementing or in review."""
+    s = trim(to_str(status))
+    return s if s in _BLOCKED_FROM else ""
+
+
+def blocked_from_label(value: str) -> str:
+    return ticket_columns().get(trim(to_str(value)), "")
 
 
 def ticket_human_approval_flag(ticket: dict) -> bool:
@@ -964,7 +978,7 @@ def clean_epic(db: Connection, epic: str, current: str, project_id: int = 0) -> 
     if not epic_id_ok(epic):
         raise ValueError("Epic id must start with a letter and use only letters, digits, _ or -.")
     epics = list_epics(db, project_id)
-    if epics and epic not in epics and epic != current:
+    if epic != "" and epic not in epics and epic != current:
         raise ValueError("Unknown epic " + epic + ".")
     return epic
 

@@ -36,17 +36,18 @@ trun work --once     # one job, then exit
 trun work --reviews-only
 ```
 
-For each job trun makes a fresh clone under `~/.trun/work/`, checks the repository's `ticket-runner.yml`
-(prerequisites, setup, services), starts your agent with the brief, streams its output to the ticket's Log, and cleans
-everything up afterwards. Your agent opens, reviews and merges pull requests as your GitHub account. The board
+For each job trun prepares a clone under `~/.trun/work/`, checks the repository's `ticket-runner.yml`
+(prerequisites, setup, services), starts your agent with the brief and streams its output to the ticket's Log. While
+`trun work` runs it keeps the clone, its installed packages and the services for the next job, with the code reset in
+between, and removes them all when it stops. Your agent opens, reviews and merges pull requests as your GitHub account. The board
 shows your avatar, machine and agent on the card while you work on it, and the tokens each run used.
 
-**Limit what your agents spend.** On your Profile page, set a token budget: the most tokens per day, week or
-month (in your timezone; weeks start on Monday). `500k` and `2M` work. Once it is reached, `trun work` takes no
-job that runs an agent until the reset, only merge jobs (they use no tokens). It looks again every five minutes, so
-raising the budget takes effect soon, and
-`trun next` refuses with exit code 3. A job already running finishes. `trun status` and the Usage page show
-where you are. Only you set your budget; it counts all your runs, on every machine and project.
+**Limit what your agents spend.** On each project's settings page, set a token budget: the most tokens per day, week or
+month for that project (in your timezone; weeks start on Monday). `500k` and `2M` work. Once it is reached, `trun work`
+takes no job that runs an agent on that project until the reset, only merge jobs (they use no tokens). It looks again
+every five minutes, so raising the budget takes effect soon, and `trun next` refuses with exit code 3 when that
+project's budget is reached. A job already running finishes. `trun status` and the Usage page (with a project selected)
+show where you are. Only you set your budget; each project counts only your runs there.
 
 A project's `ticket-runner.yml` can ask for tools (`node >= 20`, `docker`). trun installs nothing: when your
 machine lacks one, it gives the job back and skips that project for an hour.

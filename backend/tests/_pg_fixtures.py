@@ -2,7 +2,9 @@
 
 TEST_DATABASE_URL points at a server where the user may CREATE DATABASE (CI sets it to its postgres service).
 Without it, a throwaway postgres:16 container is started with `docker run` on a random port and removed when the
-session ends. The databases are created with the C collation and UTF-8, as deploy/ recommends.
+session ends. Inside a trun job (TRUN_WORKSPACE) every run of the job shares one container, labelled with the
+workspace, and trun removes it after the job: agents' test runs are often stopped half way, before they could
+remove their own. The databases are created with the C collation and UTF-8, as deploy/ recommends.
 
 pg_database (function scope) sets DATABASE_URL to a new database and drops it after the test (in the background).
 new_database() makes another one, and db.memory_db() uses it too, so every memory_db() is empty and separate.
@@ -11,6 +13,7 @@ new_database() makes another one, and db.memory_db() uses it too, so every memor
 from __future__ import annotations
 
 import atexit
+import hashlib
 import itertools
 import os
 import queue
@@ -27,6 +30,8 @@ from ticket_runner import db as dbmod
 
 IMAGE = "postgres:16"
 _RUN = uuid.uuid4().hex[:8]
+_WORKSPACE = os.environ.get("TRUN_WORKSPACE", "").strip()  # read now: the CLI's tests unset it
+_PID_LABEL = "trun.test-pid"
 _counter = itertools.count(1)
 _state: dict = {"admin_url": None, "container": None, "template": None, "dropper": None}
 _created_this_test: list[str] = []
@@ -38,17 +43,26 @@ def _with_database(url: str, name: str) -> str:
 
 
 def _start_container() -> str:
-    name = "trun-test-pg-" + _RUN
-    subprocess.run(
-        ["docker", "run", "-d", "--rm", "--name", name, "-e", "POSTGRES_PASSWORD=test",
+    if _WORKSPACE:
+        name = "trun-test-pg-" + hashlib.sha256(_WORKSPACE.encode()).hexdigest()[:8]
+        label = "trun.workspace=" + _WORKSPACE
+    else:
+        _remove_abandoned()
+        name = "trun-test-pg-" + _RUN
+        label = f"{_PID_LABEL}={os.getpid()}"
+    done = subprocess.run(
+        ["docker", "run", "-d", "--rm", "--name", name, "--label", label, "-e", "POSTGRES_PASSWORD=test",
          "-e", "POSTGRES_INITDB_ARGS=--encoding=UTF8 --locale=C", "-p", "127.0.0.1::5432",
          # The data on a tmpfs: faster, and no anonymous volume is left behind.
          "--mount", "type=tmpfs,destination=/var/lib/postgresql/data", IMAGE,
          "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off", "-c", "max_connections=300"],
-        check=True, capture_output=True, text=True,
+        capture_output=True, text=True,
     )
-    _state["container"] = name
-    atexit.register(_stop_container)
+    if done.returncode != 0 and not (_WORKSPACE and "already in use" in done.stderr):
+        raise RuntimeError("Could not start the test Postgres: " + done.stderr.strip())
+    if not _WORKSPACE:  # the job's shared container is trun's to remove
+        _state["container"] = name
+        atexit.register(_stop_container)
     port = ""
     for _ in range(100):
         out = subprocess.run(["docker", "port", name, "5432/tcp"], capture_output=True, text=True).stdout.strip()
@@ -66,6 +80,22 @@ def _start_container() -> str:
             if time.time() > deadline:
                 raise
             time.sleep(0.3)
+
+
+def _remove_abandoned() -> None:
+    """Remove the containers of test runs that were killed before they could do it themselves."""
+    done = subprocess.run(["docker", "ps", "-a", "--filter", "label=" + _PID_LABEL,
+                           "--format", '{{.ID}} {{.Label "' + _PID_LABEL + '"}}'], capture_output=True, text=True)
+    for line in done.stdout.splitlines():
+        container, _, pid = line.partition(" ")
+        if not pid.isdigit():
+            continue
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            subprocess.run(["docker", "rm", "-f", "-v", container], capture_output=True)
+        except PermissionError:
+            pass
 
 
 def _stop_container() -> None:

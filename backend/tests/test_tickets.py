@@ -179,6 +179,7 @@ def test_report_need_help_requires_a_note_and_clears_evidence():
     assert saved["status"] == "need_help", "status was not need_help"
     assert saved["help_note"] == "Which service owns this setting?", "note was not stored"
     assert saved["pr_urls"] == "" and saved["evidence"] == "", "done fields should be empty on need_help"
+    assert saved["blocked_from"] == "in_progress", "blocked_from should record implementation"
 
 
 def test_requeue_moves_need_help_back_to_todo_and_keeps_the_note_and_answer():
@@ -191,6 +192,7 @@ def test_requeue_moves_need_help_back_to_todo_and_keeps_the_note_and_answer():
     saved = row(db, "T-1")
     assert saved["status"] == "todo", "should be todo"
     assert "Which table?" in saved["help_note"] and saved["help_note"].endswith("\n\nDetails: Use orders"), "note and answer kept"
+    assert saved["blocked_from"] == "", "blocked_from clears when the ticket leaves need_help"
     assert raises_value_error(requeue_ticket, db, "T-2", "") is not None, "done ticket must not requeue"
 
 

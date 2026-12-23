@@ -129,6 +129,11 @@ def migrate(db: sqlite3.Connection) -> None:
     _migrate_jobs(db)
     _migrate_budgets(db)
     _migrate_human_loop(db)
+    _migrate_blocked_from(db)
+
+
+def _migrate_blocked_from(db: sqlite3.Connection) -> None:
+    add_missing_columns(db, "tickets", {"blocked_from": "TEXT NOT NULL DEFAULT ''"})
 
 
 def _migrate_human_loop(db: sqlite3.Connection) -> None:
@@ -141,18 +146,20 @@ def _migrate_human_loop(db: sqlite3.Connection) -> None:
 
 
 def _migrate_budgets(db: sqlite3.Connection) -> None:
-    """Token budgets: the most tokens a user wants their agents to spend per day, week or month (soft: trun and
-    next_job stop handing out new jobs once it is reached). max_tokens NULL means no limit."""
+    """Token budgets per project: the most tokens a user wants their agents to spend on one project per day, week
+    or month (soft: trun and next_job stop handing out new jobs once it is reached). max_tokens NULL means no limit."""
     db.execute(
         """CREATE TABLE IF NOT EXISTS user_budgets (
-            user_id INTEGER PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            project_id INTEGER NOT NULL,
             max_tokens BIGINT,
             period TEXT NOT NULL DEFAULT 'week',
             timezone TEXT NOT NULL DEFAULT 'UTC',
-            updated_at TEXT NOT NULL DEFAULT ''
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (user_id, project_id)
         )"""
     )
-    # budget_status sums one user's runs by started_at on every next_job.
+    # budget_status sums one user's runs in one project by started_at on every next_job.
     db.execute("CREATE INDEX IF NOT EXISTS job_runs_user_started ON job_runs (user_id, started_at)")
 
 

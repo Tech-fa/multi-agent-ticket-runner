@@ -4,6 +4,7 @@ import { useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, messageOf, seg } from '../api'
+import { BudgetCard } from '../components/Budget'
 import { DesignCard } from '../components/Design'
 import { Avatar, Shell } from '../components/Shell'
 import { useSession, useTitle } from '../hooks'
@@ -40,6 +41,7 @@ export function SettingsPage() {
         {detail.data && (
           <>
             <ProjectForm key={'p' + detail.data.project.id + detail.data.project.updated_at} project={detail.data.project} checkouts={detail.data.checkouts} readOnly={!canEdit} isAdmin={isAdmin} />
+            <BudgetCard projectId={projectId} />
             {canEdit && <MemberList projectId={projectId} isAdmin={isAdmin} />}
             <GitHubPanel projectId={projectId} canEdit={canEdit} />
             <DesignCard projectId={projectId} />

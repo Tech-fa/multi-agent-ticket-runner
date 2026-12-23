@@ -389,41 +389,57 @@ def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = 
     """Claim the next job for this user, or None when there is nothing to do. One transaction, so two agents
     never get the same job.
 
-    - Reviews come first when the project has at least review_threshold of them waiting (the oldest first).
+    - Reviews come first when the project has at least review_threshold of them waiting (the oldest first), or
+      when no other member's agent is connected and this user can review something waiting (drain reviews before
+      new tickets).
     - Otherwise the kinds alternate: after an implementation a review, after a review (or with no history) an
       implementation; when the preferred kind has nothing, the other.
     - A draft only when there is neither.
     - A merge before all of them: it is cheap and needs no agent.
 
-    When the user's token budget is reached (services/budgets.py), only merge jobs are handed out; with none,
-    BudgetExceeded instead of None (when the caller asked for any other kind)."""
-    from .budgets import BLOCKED_KINDS, budget_status
+    When the user's token budget for a project is reached (services/budgets.py), only merge jobs are handed out
+    there; with none, BudgetExceeded instead of None (when the caller asked for any other kind)."""
+    from .budgets import BLOCKED_KINDS, budget_status, token_jobs_blocked
 
     now = _utc(now)
     machine = _clean_label(machine, "machine")
     agent = _clean_label(agent, "agent", 40)
-    wanted = list(KINDS) if kinds is None else [to_str(k) for k in kinds]
-    for kind in wanted:
+    uid = int(user["id"])
+    wanted_all = list(KINDS) if kinds is None else [to_str(k) for k in kinds]
+    for kind in wanted_all:
         if kind not in KINDS:
             raise ValueError("kinds must be implement, review, draft or merge.")
-    budget = budget_status(db, int(user["id"]), now)
-    blocked = budget["exceeded"] and any(k in BLOCKED_KINDS for k in wanted)
-    if budget["exceeded"]:
-        wanted = [k for k in wanted if k not in BLOCKED_KINDS]
+    wanted = list(wanted_all)
+    budget = None
+    blocked = False
+    if project_id is not None:
+        budget = budget_status(db, uid, int(project_id), now)
+        blocked = budget["exceeded"] and any(k in BLOCKED_KINDS for k in wanted)
+        if budget["exceeded"]:
+            wanted = [k for k in wanted if k not in BLOCKED_KINDS]
     # Asked of GitHub before the handout locks anything: projects whose repository this person cannot push to.
     cannot_push = _projects_without_push(db, user, project_id)
     if not interactive:
         from .presence import BUDGET, READY, seen
 
-        seen(db, int(user["id"]), machine, agent, now, project_id=project_id,
-             state=BUDGET if budget["exceeded"] else READY)
+        over = budget["exceeded"] if budget is not None else False
+        if project_id is None and any(k in BLOCKED_KINDS for k in wanted_all):
+            projects = [p for p in _job_projects(db, user, None) if int(p["id"]) not in cannot_push]
+            working = [p for p in projects if project_takes_jobs(p)]
+            over = bool(working) and all(token_jobs_blocked(db, uid, int(p["id"]), now) for p in working)
+        seen(db, uid, machine, agent, now, project_id=project_id, state=BUDGET if over else READY)
     token = _HANDOUT_LEASE.set(interactive_lease_seconds() if interactive else None)
     try:
         job = _next_job(db, user, machine, agent, wanted, project_id, now, clean_can(can), cannot_push)
     finally:
         _HANDOUT_LEASE.reset(token)
-    if job is None and blocked:
+    if job is None and blocked and budget is not None:
         raise BudgetExceeded(budget)
+    if job is None and project_id is None and any(k in BLOCKED_KINDS for k in wanted_all):
+        projects = [p for p in _job_projects(db, user, None) if int(p["id"]) not in cannot_push]
+        working = [p for p in projects if project_takes_jobs(p)]
+        if working and all(token_jobs_blocked(db, uid, int(p["id"]), now) for p in working):
+            raise BudgetExceeded(budget_status(db, uid, int(working[0]["id"]), now))
     return job
 
 
@@ -464,6 +480,10 @@ def _next_job(db: Connection, user: dict, machine: str, agent: str, wanted: list
                 job = _claim_merge(db, user, project, machine, agent, now)
                 if job is not None:
                     return job
+            from .budgets import BLOCKED_KINDS, token_jobs_blocked
+
+            if any(k in BLOCKED_KINDS for k in wanted) and token_jobs_blocked(db, uid, pid, now):
+                continue
             solo = single_member(db, pid)
             # The author's own agent reviews when no other member's agent is connected to take it.
             alone = solo
@@ -472,7 +492,8 @@ def _next_job(db: Connection, user: dict, machine: str, agent: str, wanted: list
 
                 alone = not other_reviewer_connected(db, pid, uid, now)
             reviews = eligible_reviews(db, pid, uid, alone, can) if "review" in wanted else []
-            if reviews and len(reviews) >= max(1, to_int(project.get("review_threshold") or 3)):
+            threshold = max(1, to_int(project.get("review_threshold") or 3))
+            if reviews and (alone or len(reviews) >= threshold):
                 order = ["review", "implement"]
             elif last_finished_kind(db, uid, pid) == "implement":
                 order = ["review", "implement"]
@@ -938,8 +959,9 @@ def expire_leases(db: Connection, now: datetime | None = None) -> str:
                         tail = last_agent_output(to_str(run["ticket_key"]))
                         if tail:
                             note += "\n\nThe agent's last output:\n" + tail
-                        db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, {CLEAR_CLAIM},
-                                       queue_order = NULL, updated_at = :now WHERE id = :id AND status = 'in_progress'""",
+                        db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, blocked_from = 'in_progress',
+                                       {CLEAR_CLAIM}, queue_order = NULL, updated_at = :now
+                                       WHERE id = :id AND status = 'in_progress'""",
                                    {"note": _note_with(ticket.get("help_note"), note), "now": stamp, "id": int(ticket["id"])})
                         notes.append(str(ticket["ticket_key"]) + " need_help (lease)")
                     else:
@@ -1258,9 +1280,11 @@ def report_need_help(db: Connection, user: dict, run_id: str, note: str, usage: 
                 tried = f"{limit} agents in a row could not" if limit > 1 else "The agent could not"
                 line += (f"\n\n{tried} get past this. It needs a person: one of the project's "
                          f"owners, or {login}, adds the details that are missing and moves it to to do.")
-                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, help_attempts = 0, {clear},
-                               queue_order = NULL, updated_at = :now WHERE id = :id""",
-                           {"note": _note_with(ticket.get("help_note"), line), "now": _stamp(now), "id": int(ticket["id"])})
+                blocked = "in_progress" if kind == "implement" else "in_review"
+                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, help_attempts = 0,
+                               blocked_from = :blocked, {clear}, queue_order = NULL, updated_at = :now WHERE id = :id""",
+                           {"note": _note_with(ticket.get("help_note"), line), "blocked": blocked,
+                            "now": _stamp(now), "id": int(ticket["id"])})
         else:
             cur = db.execute("""UPDATE drafts SET status = 'failed', pid = 0, error = :e, updated_at = :now
                                 WHERE id = :id AND status = 'running'""",
@@ -1470,8 +1494,8 @@ def report_merge(db: Connection, user: dict, run_id: str, merged: bool, error: s
             line = "Merging failed on " + (login or "an agent") + "'s machine: " + (error or "no reason given") + "."
             if failures >= MERGE_RETRIES:
                 note = line + f" It failed {failures} times in a row; it needs a person to look."
-                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, {CLEAR_APPROVAL}, merge_failures = 0,
-                               queue_order = NULL, updated_at = :now WHERE id = :id""",
+                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, blocked_from = 'in_review',
+                               {CLEAR_APPROVAL}, merge_failures = 0, queue_order = NULL, updated_at = :now WHERE id = :id""",
                            {"note": _note_with(ticket.get("help_note"), note), "now": stamp, "id": int(ticket["id"])})
                 status = "need_help"
             else:
@@ -1713,8 +1737,9 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
             log_event(db, pid, key, None, "merged", {"pr": [r["number"] for r in rows]})
             return "done"
         if any(str(r.get("state") or "") == "closed" and not r.get("merged") for r in rows):
-            db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, {CLEAR_REVIEWER}, {CLEAR_APPROVAL},
-                           queue_order = NULL, claim_boost = 0, updated_at = :now WHERE id = :id""",
+            db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, blocked_from = 'in_review',
+                           {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, queue_order = NULL, claim_boost = 0, updated_at = :now
+                           WHERE id = :id""",
                        {"note": _note_with(ticket.get("help_note"), CLOSED_NOTE), "now": stamp, "id": int(ticket["id"])})
             _close_review_run(db, ticket, "pr_closed", now)
             log_event(db, pid, key, None, "pr_closed", {})
@@ -1810,8 +1835,9 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
                 return "pending"
             since = _unix(to_str(ticket.get("ci_since") or "")) or now.timestamp()
             if now.timestamp() - since > ci_none_minutes() * 60:
-                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, ci_state = 'none', {CLEAR_REVIEWER},
-                               {CLEAR_APPROVAL}, queue_order = NULL, updated_at = :now WHERE id = :id""",
+                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, blocked_from = 'in_review',
+                               ci_state = 'none', {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, queue_order = NULL, updated_at = :now
+                               WHERE id = :id""",
                            {"note": _note_with(ticket.get("help_note"), NO_CI_NOTE), "now": stamp, "id": int(ticket["id"])})
                 _close_review_run(db, ticket, "ci_none", now)
                 log_event(db, pid, key, None, "ci_none", {})

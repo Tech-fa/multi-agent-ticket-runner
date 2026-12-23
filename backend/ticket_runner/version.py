@@ -1,6 +1,6 @@
-"""The app version: backend/pyproject.toml's `version` (the pre-push hook bumps it).
+"""The app version: backend/pyproject.toml's `version`, which the image build raises (scripts/release_version.py).
 
-In a source checkout the pyproject next to the package wins, so an editable install shows the bumped version without
+In a source checkout the pyproject next to the package wins, so an editable install shows a changed version without
 a reinstall. An installed package (the Docker image) has no pyproject beside it and reads the package metadata.
 """
 

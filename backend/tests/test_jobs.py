@@ -203,7 +203,7 @@ def test_an_agent_over_its_budget_does_not_count_as_a_reviewer(team):
 
     db = team["db"]
     in_review(db, team["pid"], "S-1", team["alice"])
-    set_budget(db, team["bob"]["id"], 1, "week", "UTC", now=at(0))
+    set_budget(db, team["bob"]["id"], team["pid"], 1, "week", "UTC", now=at(0))
     db.execute("""INSERT INTO job_runs (id, kind, project_id, user_id, started_at, ended_at, input_tokens)
                   VALUES ('run_spent', 'implement', :p, :u, :t, :t, 50)""",
                {"p": team["pid"], "u": team["bob"]["id"], "t": at(-1).isoformat(timespec="seconds")})
@@ -245,12 +245,25 @@ def test_threshold_puts_reviews_first(team):
     assert job["kind"] == "review" and job["ticket"]["key"] == "S-2"  # the oldest green CI
 
 
+def test_the_only_connected_agent_reviews_before_starting_a_new_ticket(team):
+    db = team["db"]
+    ticket(db, team["pid"], "S-1")
+    in_review(db, team["pid"], "S-7", team["alice"], number=7)
+    job = nxt(db, team["bob"])  # bob's trun alone: nothing else is connected via seen()
+    assert job["kind"] == "review" and job["ticket"]["key"] == "S-7"
+
+
 def test_alternation_after_implement_and_after_review(team):
+    from ticket_runner.services.presence import seen
+
     db = team["db"]
     ticket(db, team["pid"], "S-1")
     ticket(db, team["pid"], "S-2")
     in_review(db, team["pid"], "S-7", team["alice"], number=7)
     in_review(db, team["pid"], "S-8", team["alice"], number=8)
+    # Two members' agents connected: alternation applies, not drain-all-reviews-first.
+    seen(db, int(team["bob"]["id"]), "laptop", "claude", at(0), project_id=team["pid"])
+    seen(db, int(team["alice"]["id"]), "desktop", "claude", at(0), project_id=team["pid"])
     first = nxt(db, team["bob"])
     assert first["kind"] == "implement"  # no history: implement
     jobs.release(db, team["bob"], first["run_id"], "testing", now=at(1))
@@ -463,7 +476,7 @@ def test_a_stuck_agent_hands_over_twice_then_the_ticket_is_blocked(team):
     out = jobs.report_need_help(db, team["alice"], third["run_id"], "Both own a total.", now=at(8))
     t = row(db, "S-1")
     assert "blocked until a person answers" in out["notice"]
-    assert t["status"] == "need_help" and t["help_attempts"] == 0
+    assert t["status"] == "need_help" and t["help_attempts"] == 0 and t["blocked_from"] == "in_progress"
     assert "attempt 1 of 3 (alice)" in t["help_note"] and "attempt 2 of 3 (bob)" in t["help_note"]
     assert "3 agents in a row could not get past this" in t["help_note"] and "or alice," in t["help_note"]
     assert nxt(db, team["bob"], now=at(9)) is None
@@ -476,6 +489,18 @@ def test_one_help_attempt_blocks_at_once(team, monkeypatch):
     jobs.report_need_help(db, team["alice"], job["run_id"], "Which service owns this?", now=at(3))
     t = row(db, "S-1")
     assert t["status"] == "need_help" and t["help_note"].startswith("Implementation stuck, attempt 1 of 1 (alice)")
+    assert t["blocked_from"] == "in_progress"
+
+
+def test_a_stuck_reviewer_blocks_with_in_review(team, monkeypatch):
+    monkeypatch.setenv("AGENT_HELP_ATTEMPTS", "1")
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"], ci_state="passed")
+    job = nxt(db, team["bob"], kinds=["review"], now=at(3))
+    jobs.report_need_help(db, team["bob"], job["run_id"], "Cannot verify mobile layout.", now=at(4))
+    t = row(db, "S-1")
+    assert t["status"] == "need_help" and t["blocked_from"] == "in_review"
+    assert t["help_note"].startswith("Review stuck, attempt 1 of 1 (bob):")
 
 
 # --- the CI gate -----------------------------------------------------------------------------------------------
@@ -1039,6 +1064,8 @@ def test_review_brief_has_the_reviewer_test_by_hand_fix_and_merge(team):
     for needle in ("Test it as a user", "README, AGENTS.md", "fix it yourself", "git push",
                    "gh pr checks 5 --watch", "S-1: review fix:", "gh pr merge 5", "trun report need-help"):
         assert needle in brief, needle
+    # CI already ran the suite, and a slow install must not be started twice.
+    assert "do not run\n   the full test suite" in brief and "never start a second one beside it" in brief
     # No way back to the author: that is the loop this brief avoids.
     for gone in ("--request-changes", "--changes-requested", "Do not push commits"):
         assert gone not in brief, gone

@@ -12,14 +12,16 @@ reference is in `backend/API.md` (section "Jobs"). This page is the lifecycle an
   time, so `project_id` is optional. The admin may pass any `project_id`.
 - **Which projects.** A project linked to a GitHub repository, with the App installed, a valid
   `ticket-runner.yml`, and started by an owner. Anything else gives 204 (no job).
-- **Token budget.** A user may set the most tokens their agents spend per day, week or month (`GET`/`PUT
-  /api/me/budget`). Once this period's total (input + output + cache read + cache write over the user's runs that
-  started in the period, open runs included) reaches it, `POST /api/jobs/next` answers **429**
-  `{error: "Token budget reached: …", reason: "budget", budget: BudgetStatus}` with a `Retry-After` header (seconds
-  to the reset) instead of an implement, review or draft job. Merge jobs use no tokens and are still handed out.
-  A client should read `GET /api/me/budget` before asking, and when `exceeded` is true not ask, but wait until
-  `resets_at` (looking again now and then: the user may raise it). It is soft: never stop a running job for it.
-  A client that knows nothing of budgets just sees an error and backs off.
+- **Token budget.** A user may set the most tokens their agents spend **on each project** per day, week or month
+  (`GET`/`PUT /api/projects/{id}/budget`). Once this period's total on that project (input + output + cache read +
+  cache write over the user's runs there that started in the period, open runs included) reaches it,
+  `POST /api/jobs/next` answers **429** `{error: "Token budget reached: …", reason: "budget", budget: BudgetStatus}`
+  with a `Retry-After` header (seconds to the reset) instead of an implement, review or draft job **on that
+  project**. Merge jobs use no tokens and are still handed out. A client should read
+  `GET /api/projects/{id}/budget` before asking for a job on that project, and when `exceeded` is true not ask for
+  token-using work there, but wait until `resets_at` (looking again now and then: the user may raise it). It is
+  soft: never stop a running job for it. Other projects are unaffected. A client that knows nothing of budgets
+  just sees an error and backs off.
 - **A run.** Each job is a run with a random `run_id`. Only the user who took it can use it (others get 404).
   Once it has ended (reported, released, expired, or its ticket moved on) every call gets 409: stop the agent and
   ask for the next job.
@@ -27,7 +29,7 @@ reference is in `backend/API.md` (section "Jobs"). This page is the lifecycle an
 ## Lifecycle
 
 ```
-GET /api/me/budget  ──► exceeded? then wait until resets_at; do not ask for a job
+GET /api/projects/{id}/budget  ──► exceeded? then wait until resets_at; do not ask for a token job on that project
 POST /api/jobs/next ──► 200 job (or 204: nothing to do; wait and ask again; or 429 reason "budget": as above)
    │
    ├── every ~60 s while the agent runs:  POST /api/jobs/{run}/heartbeat {usage}
@@ -61,7 +63,8 @@ POST /api/jobs/next ──► 200 job (or 204: nothing to do; wait and ask again
    because GitHub was still computing it or found a conflict, the failure does not count toward the three-strikes
    limit: the server re-reads the pull request right away.
 1. If the project has at least `review_threshold` (default 3) pull requests ready for review that this user did
-   not author, the oldest one (by when its CI went green) is a review job.
+   not author, the oldest one (by when its CI went green) is a review job. The same when no other member's agent
+   is connected and this user can review something waiting: every review comes before the next implementation.
 2. Otherwise the kinds alternate: after the user's last implementation, a review if there is one; after a
    review (or the first time), an implementation if there is one; else the other kind.
 3. Implementations follow the board's claim order: tickets assigned to this user first (tickets assigned to
@@ -109,7 +112,8 @@ offered only to an agent that can do all of them, and the review brief carries t
 
 ## Workspace (what `trun` does around the agent)
 
-1. A fresh clone per job, e.g. `~/.trun/work/<KEY>-<random>/`, with its own `TMPDIR`.
+1. A clone in the state of a fresh one, with its own `TMPDIR`. `trun work` keeps one per parallel job while it runs and
+   resets it between jobs; installed packages stay.
    - implement: branch `KEY` from `base_branch`, or the existing `origin/KEY` on a re-run;
    - review: the pull request's head (`refs/pull/N/head`, what `gh pr checkout N` fetches);
    - draft: the base branch, read-only;
@@ -119,7 +123,8 @@ offered only to an agent that can do all of them, and the review brief carries t
 3. Run `setup` and `services.up`, then the agent with the brief (`GH_TOKEN` only in the agent's and git's
    environment).
 4. Heartbeat and stream the log while it runs.
-5. Afterwards: `cleanup`, `services.down`, stop what the agent left running, delete the folder.
+5. Afterwards: `cleanup`, and stop what the agent left running. `services.down` and deleting the folder happen when
+   `trun work` stops.
 
 ## Reports
 
@@ -239,7 +244,7 @@ and `POST /api/jobs/{run}/log` still takes lines for 10 minutes after the run en
 
 ```sh
 H="Authorization: Bearer $TRUN_TOKEN"
-[ "$(curl -sf -H "$H" "$TRUN_SERVER/api/me/budget" | jq -r .exceeded)" = true ] && exit 0   # the token budget
+[ "$(curl -sf -H "$H" "$TRUN_SERVER/api/projects/$PROJECT_ID/budget" | jq -r .exceeded)" = true ] && exit 0   # the token budget on this project
 job=$(curl -sf -H "$H" -X POST "$TRUN_SERVER/api/jobs/next" -d '{"machine":"mbp","agent":"claude"}') || exit 0
 run=$(echo "$job" | jq -r .run_id)
 echo "$job" | jq -r .brief > brief.md

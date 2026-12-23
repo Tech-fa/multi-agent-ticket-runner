@@ -62,8 +62,9 @@ export interface Member {
 
 export type BudgetPeriod = 'day' | 'week' | 'month'
 
-/** GET /api/me/budget: the user's own token budget and what the current period has used. */
+/** GET /api/projects/{id}/budget: the user's own token budget for one project and what the current period has used. */
 export interface TokenBudget {
+  project_id?: number
   max_tokens: number | null
   period: BudgetPeriod
   timezone: string
@@ -250,6 +251,9 @@ export interface Card {
   test_needs: string[]
   test_instructions: string
   help_note: string
+  /** need_help only: the column it was in when it blocked (in_progress or in_review). */
+  blocked_from?: string
+  blocked_from_label?: string
   evidence: string
   pr_urls: string[]
   prs: { url: string | null; number: number | null; label: string; host: string }[]
