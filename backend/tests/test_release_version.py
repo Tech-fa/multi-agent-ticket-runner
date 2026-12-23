@@ -76,3 +76,30 @@ def test_a_shallow_clone_is_refused(repo, tmp_path_factory):
     subprocess.run(["git", "clone", "-q", "--depth=1", "file://" + str(root), str(shallow)], check=True)
     with pytest.raises(RuntimeError, match="fetch-depth"):
         release.release_version(shallow, "app")
+
+
+def test_a_lower_or_reused_version_is_refused(repo):
+    root, change, merge = repo
+
+    def problem(part):
+        return release.problem(root, part, release.release_version(root, part))
+
+    def tag(name):
+        subprocess.run(["git", "tag", name], cwd=root, check=True)
+
+    merge(["backend/a.py"])
+    assert problem("app") == ""  # nothing released yet
+    tag("v0.1.9")
+    tag("cli-v0.1.5")
+    assert problem("app") == ""  # the same commit built again
+    merge(["README.md"])
+    assert problem("app") == ""  # 0.1.9 again, with nothing of the image changed
+    merge(["backend/b.py"])
+    assert problem("app") == "" and problem("cli") == ""  # 0.1.10; the CLI is still the released 0.1.5
+    tag("v0.1.10")
+    change("backend/pyproject.toml", text='[project]\nversion = "0.1.2"\n')
+    assert "lower than the latest release, v0.1.10" in problem("app")  # as numbers: 10 is more than 9
+    change("backend/pyproject.toml", text='[project]\nversion = "0.1.10"\n')
+    assert "already released with other content" in problem("app")
+    change("backend/pyproject.toml", text='[project]\nversion = "0.2.0"\n')
+    assert problem("app") == ""

@@ -139,7 +139,9 @@ def test_project_and_ticket_lifecycle(client):
     assert form_new["input"]["bug_of"] == first and form_new["input"]["summary"] == "Bug in A-1: "
 
     board = client.get(f"/api/projects/{pid}/board").json()
-    assert [c["status"] for c in board["columns"]] == ["todo", "in_progress", "in_review", "human_approval", "need_help", "done"]
+    assert [c["status"] for c in board["columns"]] == [
+        "todo", "in_progress", "ready_for_review", "in_review", "human_approval", "need_help", "done",
+    ]
     todo = board["columns"][0]["tickets"]
     assert [t["key"] for t in todo] == [first, second]
     assert todo[1]["blockers"] == [{"key": first, "status": "todo"}]
@@ -224,6 +226,21 @@ def test_need_help_ticket_is_requeued_with_the_details_under_a_name(client, env)
     assert client.post(f"/api/tickets/{key}/requeue", json={"answer": "SQLite."}, headers=h).status_code == 200
     got = client.get(f"/api/tickets/{key}").json()["ticket"]
     assert got["status"] == "todo" and got["help_note"] == "Which DB?\n\nDetails from u: SQLite."
+
+
+def test_blocked_card_shows_where_it_was_blocked_from(client, env):
+    h = sign_in(client)
+    pid = make_project(client, h)
+    key = client.post(f"/api/projects/{pid}/tickets", json={"summary": "Stuck"}, headers=h).json()["key"]
+    db = open_database()
+    db.execute(
+        "UPDATE tickets SET status = 'need_help', help_note = 'Which DB?', blocked_from = 'in_progress' WHERE ticket_key = :k",
+        {"k": key},
+    )
+    db.close()
+    board = client.get(f"/api/projects/{pid}/board").json()
+    card = next(c for c in board["columns"] if c["status"] == "need_help")["tickets"][0]
+    assert card["blocked_from"] == "in_progress" and card["blocked_from_label"] == "In progress"
 
 
 def test_blocked_card_shows_a_short_note_but_the_log_page_keeps_the_full_one(client, env):
@@ -362,7 +379,7 @@ def test_map_data(client, env):
     board = client.get(f"/api/projects/{pid}/board").json()
     running = board["columns"][1]["tickets"]
     assert [t["key"] for t in running] == ["WI-001"] and running[0]["editable"] is False and running[0]["movable"] is False
-    assert board["columns"][2]["label"] == "In review"
+    assert board["columns"][2]["label"] == "Ready for review"
 
 
 def sample_draft_answer() -> dict:

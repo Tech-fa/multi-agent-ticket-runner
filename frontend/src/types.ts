@@ -1,6 +1,8 @@
 // Shapes of the JSON API (backend/API.md).
 
 export type Status = 'todo' | 'in_progress' | 'in_review' | 'human_approval' | 'need_help' | 'done'
+/** Board column ids: ready_for_review and in_review both hold tickets whose status is in_review. */
+export type ColumnStatus = Status | 'ready_for_review'
 export type RunnerState = 'on' | 'stopping' | 'off'
 
 export type Role = 'admin' | 'owner' | 'member'
@@ -251,6 +253,9 @@ export interface Card {
   test_needs: string[]
   test_instructions: string
   help_note: string
+  /** need_help only: the column it was in when it blocked (in_progress or in_review). */
+  blocked_from?: string
+  blocked_from_label?: string
   evidence: string
   pr_urls: string[]
   prs: { url: string | null; number: number | null; label: string; host: string }[]
@@ -325,7 +330,7 @@ export interface Epic {
 }
 
 export interface Column {
-  status: Status
+  status: ColumnStatus
   label: string
   count: number
   tickets: Card[]

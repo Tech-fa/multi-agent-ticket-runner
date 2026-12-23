@@ -423,7 +423,7 @@ def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = 
         from .presence import BUDGET, READY, seen
 
         over = budget["exceeded"] if budget is not None else False
-        if project_id is None and any(k in BLOCKED_KINDS for k in wanted_all):
+        if project_id is None:  # whatever it asks for: over budget, trun asks for merges only
             projects = [p for p in _job_projects(db, user, None) if int(p["id"]) not in cannot_push]
             working = [p for p in projects if project_takes_jobs(p)]
             over = bool(working) and all(token_jobs_blocked(db, uid, int(p["id"]), now) for p in working)
@@ -959,8 +959,9 @@ def expire_leases(db: Connection, now: datetime | None = None) -> str:
                         tail = last_agent_output(to_str(run["ticket_key"]))
                         if tail:
                             note += "\n\nThe agent's last output:\n" + tail
-                        db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, {CLEAR_CLAIM},
-                                       queue_order = NULL, updated_at = :now WHERE id = :id AND status = 'in_progress'""",
+                        db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, blocked_from = 'in_progress',
+                                       {CLEAR_CLAIM}, queue_order = NULL, updated_at = :now
+                                       WHERE id = :id AND status = 'in_progress'""",
                                    {"note": _note_with(ticket.get("help_note"), note), "now": stamp, "id": int(ticket["id"])})
                         notes.append(str(ticket["ticket_key"]) + " need_help (lease)")
                     else:
@@ -1283,9 +1284,11 @@ def report_need_help(db: Connection, user: dict, run_id: str, note: str, usage: 
                 tried = f"{limit} agents in a row could not" if limit > 1 else "The agent could not"
                 line += (f"\n\n{tried} get past this. It needs a person: one of the project's "
                          f"owners, or {login}, adds the details that are missing and moves it to to do.")
-                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, help_attempts = 0, {clear},
-                               queue_order = NULL, updated_at = :now WHERE id = :id""",
-                           {"note": _note_with(ticket.get("help_note"), line), "now": _stamp(now), "id": int(ticket["id"])})
+                blocked = "in_progress" if kind == "implement" else "in_review"
+                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, help_attempts = 0,
+                               blocked_from = :blocked, {clear}, queue_order = NULL, updated_at = :now WHERE id = :id""",
+                           {"note": _note_with(ticket.get("help_note"), line), "blocked": blocked,
+                            "now": _stamp(now), "id": int(ticket["id"])})
         else:
             cur = db.execute("""UPDATE drafts SET status = 'failed', pid = 0, error = :e, updated_at = :now
                                 WHERE id = :id AND status = 'running'""",
@@ -1501,8 +1504,8 @@ def report_merge(db: Connection, user: dict, run_id: str, merged: bool, error: s
             line = "Merging failed on " + (login or "an agent") + "'s machine: " + (error or "no reason given") + "."
             if failures >= MERGE_RETRIES:
                 note = line + f" It failed {failures} times in a row; it needs a person to look."
-                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, {CLEAR_APPROVAL}, merge_failures = 0,
-                               queue_order = NULL, updated_at = :now WHERE id = :id""",
+                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, blocked_from = 'in_review',
+                               {CLEAR_APPROVAL}, merge_failures = 0, queue_order = NULL, updated_at = :now WHERE id = :id""",
                            {"note": _note_with(ticket.get("help_note"), note), "now": stamp, "id": int(ticket["id"])})
                 status = "need_help"
             else:
@@ -1753,8 +1756,9 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
             log_event(db, pid, key, None, "merged", {"pr": [r["number"] for r in rows]})
             return "done"
         if any(str(r.get("state") or "") == "closed" and not r.get("merged") for r in rows):
-            db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, {CLEAR_REVIEWER}, {CLEAR_APPROVAL},
-                           queue_order = NULL, claim_boost = 0, updated_at = :now WHERE id = :id""",
+            db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, blocked_from = 'in_review',
+                           {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, queue_order = NULL, claim_boost = 0, updated_at = :now
+                           WHERE id = :id""",
                        {"note": _note_with(ticket.get("help_note"), CLOSED_NOTE), "now": stamp, "id": int(ticket["id"])})
             _close_review_run(db, ticket, "pr_closed", now)
             log_event(db, pid, key, None, "pr_closed", {})
@@ -1850,8 +1854,9 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
                 return "pending"
             since = _unix(to_str(ticket.get("ci_since") or "")) or now.timestamp()
             if now.timestamp() - since > ci_none_minutes() * 60:
-                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, ci_state = 'none', {CLEAR_REVIEWER},
-                               {CLEAR_APPROVAL}, queue_order = NULL, updated_at = :now WHERE id = :id""",
+                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, blocked_from = 'in_review',
+                               ci_state = 'none', {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, queue_order = NULL, updated_at = :now
+                               WHERE id = :id""",
                            {"note": _note_with(ticket.get("help_note"), NO_CI_NOTE), "now": stamp, "id": int(ticket["id"])})
                 _close_review_run(db, ticket, "ci_none", now)
                 log_event(db, pid, key, None, "ci_none", {})
@@ -1877,9 +1882,43 @@ def ci_tick(db: Connection, now: datetime | None = None) -> str:
     return ", ".join(notes)
 
 
+def review_stale_tick(db: Connection, now: datetime | None = None) -> str:
+    """An in-review ticket whose reviewer has not heartbeated lately goes back to ready for review."""
+    from .runner import agent_quiet_seconds
+
+    now = _utc(now)
+    stamp = _stamp(now)
+    quiet = agent_quiet_seconds()
+    notes: list[str] = []
+    with transaction(db):
+        rows = fetch_all(db, """SELECT t.*, r.id AS stale_run_id, r.last_heartbeat, r.started_at
+                                FROM tickets t
+                                JOIN job_runs r ON r.id = t.review_run_id AND r.ended_at = ''
+                                WHERE t.status = 'in_review' AND t.reviewer_user_id IS NOT NULL""")
+        if rows:
+            lock_project(db, *[int(r["project_id"]) for r in rows])
+            rows = fetch_all(db, """SELECT t.*, r.id AS stale_run_id, r.last_heartbeat, r.started_at
+                                    FROM tickets t
+                                    JOIN job_runs r ON r.id = t.review_run_id AND r.ended_at = ''
+                                    WHERE t.status = 'in_review' AND t.reviewer_user_id IS NOT NULL""")
+        for ticket in rows:
+            touch = trim(to_str(ticket.get("last_heartbeat") or "")) or trim(to_str(ticket.get("started_at") or ""))
+            ts = _unix(touch)
+            if ts is None or now.timestamp() - ts < quiet:
+                continue
+            run = fetch_one(db, "SELECT * FROM job_runs WHERE id = :id", {"id": str(ticket["stale_run_id"])})
+            if run is None:
+                continue
+            notes.append(str(ticket["ticket_key"]) + " " + _free_review(db, run, now) + " (stale)")
+            _close_run(db, str(run["id"]), "stale", now)
+            log_event(db, int(run["project_id"]), to_str(run["ticket_key"]), None, "job_expired",
+                      {"kind": "review", "run_id": str(run["id"]), "user": _login(db, run["user_id"]), "stale": True})
+    return ", ".join(notes)
+
+
 def tick(db: Connection, now: datetime | None = None) -> str:
-    """The worker's jobs step: expired leases, then the CI timeouts."""
-    bits = [b for b in (expire_leases(db, now), ci_tick(db, now)) if b]
+    """The worker's jobs step: expired leases, stale reviews, then the CI timeouts."""
+    bits = [b for b in (expire_leases(db, now), review_stale_tick(db, now), ci_tick(db, now)) if b]
     return "; ".join(bits)
 
 

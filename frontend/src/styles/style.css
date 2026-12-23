@@ -546,6 +546,7 @@ a.button-link:hover { background: #0055cc; }
 }
 
 .column-in_progress .status-dot { background: #e56910; }
+.column-ready_for_review .status-dot { background: #2684ff; }
 .column-in_review .status-dot { background: var(--accent); }
 .column-human_approval .status-dot { background: #6554c0; }
 .column-need_help .status-dot { background: var(--danger); }
@@ -681,6 +682,7 @@ a.epic-link:hover { text-decoration: underline; }
 
 .card .note-text { margin: 0; }
 .card .note-title { margin: 0 0 0.2rem; font-weight: 700; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; }
+.card .blocked-from { margin: 0 0 0.35rem; font-size: 0.8125rem; font-weight: 600; color: var(--danger); }
 .card .note-blocked { max-height: 14rem; overflow: auto; }
 .card .note {
     margin: 0;

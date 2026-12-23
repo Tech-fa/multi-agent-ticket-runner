@@ -78,6 +78,11 @@ def test_report_done_through_the_api_and_release(client, shop):
     assert client.post(f"/api/jobs/{job['run_id']}/release", json={"reason": "x"}, headers=a).status_code == 409
     review = client.post("/api/jobs/next", json={"machine": "box", "agent": "codex"}, headers=shop["bob"]["h"]).json()
     assert review["kind"] == "review" and review["merge_method"] == "merge"
+    board = client.get(f"/api/projects/{shop['pid']}/board", headers=shop["admin"]).json()
+    in_review_col = next(c for c in board["columns"] if c["status"] == "in_review")
+    assert in_review_col["tickets"][0]["reviewer"]["login"] == "bob"
+    ready = next(c for c in board["columns"] if c["status"] == "ready_for_review")
+    assert ready["count"] == 0
     r = client.post(f"/api/jobs/{review['run_id']}/release", json={"reason": "no time"}, headers=shop["bob"]["h"])
     assert r.status_code == 200
     assert client.get("/api/tickets/S-1", headers=a).json()["ticket"]["reviewer"] is None

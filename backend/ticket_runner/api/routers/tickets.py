@@ -133,7 +133,7 @@ def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict]
                req_text: dict[str, str], board: bool = False) -> dict:
     """Everything a card shows. The spec is decoded; links between tickets are keys."""
     from ...services.log_scrub import board_help_note
-    from ...services.tickets import estimate_input
+    from ...services.tickets import blocked_from_label, estimate_input
     from ...services.workitems import criterion_covers, dependency_blockers, item_requirement_ids, ticket_dependencies, ticket_spec
 
     key = str(ticket["ticket_key"])
@@ -173,6 +173,9 @@ def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict]
         "test_needs": ticket_test_needs(ticket),
         "test_instructions": str(ticket.get("test_instructions") or ""),
         "help_note": board_help_note(str(ticket.get("help_note") or ""), status) if board else str(ticket.get("help_note") or ""),
+        "blocked_from": str(ticket.get("blocked_from") or "") if status == "need_help" else "",
+        "blocked_from_label": blocked_from_label(str(ticket.get("blocked_from") or ""))
+        if status == "need_help" and str(ticket.get("blocked_from") or "") != "" else "",
         "evidence": str(ticket.get("evidence") or ""),
         "pr_urls": [u.strip() for u in re.split(r"\r\n|\n|\r", str(ticket.get("pr_urls") or "")) if u.strip() != ""],
         "prs": pr_links(str(ticket.get("pr_urls") or "")),
@@ -253,7 +256,8 @@ def board(project_id: int, request: Request, epic: str = "", db: Connection = Db
     from ...services.forge import forge_checkout_problem
     from ...services.jobs import board_fields
     from ...services.projects import project_by_id
-    from ...services.tickets import attachments_by_ticket, list_tickets, order_column, ticket_columns
+    from ...services.tickets import (attachments_by_ticket, board_column_key, list_tickets, order_column,
+                                     ticket_columns)
     from ...services.workitems import list_epics
 
     _, role = require_project_member(db, request, project_id, remember=True)
@@ -277,7 +281,7 @@ def board(project_id: int, request: Request, epic: str = "", db: Connection = Db
     for t in all_tickets:
         if epic_filter != "" and t.get("epic") != epic_filter:
             continue
-        columns.setdefault(str(t["status"]), []).append(t)
+        columns.setdefault(board_column_key(t), []).append(t)
     files = attachments_by_ticket(db)
     req_text = requirement_text(db, project_id)
     job_fields = board_fields(db, all_tickets)
@@ -300,7 +304,7 @@ def board(project_id: int, request: Request, epic: str = "", db: Connection = Db
                               req_text=req_text, board=True)
             card.update(job_fields.get(str(t["ticket_key"]), {}))
             card["has_log"] = card["has_log"] or str(t["ticket_key"]) in with_runs
-            if status == "in_review":
+            if status == "ready_for_review":
                 card["review_wait"] = review_wait(card, agents)
             if status == "need_help":
                 who = last_runner.get(str(t["ticket_key"]))

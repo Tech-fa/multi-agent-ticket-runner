@@ -265,7 +265,7 @@ def report_ticket(db: Connection, key: str, status: str, pr_urls: list, note: st
     else:
         cur = db.execute(
             """UPDATE tickets SET status = 'need_help', help_note = :note, pr_urls = '', evidence = '',
-                review_epoch = '', queue_order = NULL, updated_at = :now
+                review_epoch = '', queue_order = NULL, blocked_from = 'in_progress', updated_at = :now
              WHERE ticket_key = :key AND status = 'in_progress'""",
             {"note": note, "now": now, "key": key},
         )
@@ -339,7 +339,8 @@ def requeue_ticket(db: Connection, key: str, answer: str, login: str = "") -> No
         who = "Details from " + login if login != "" else "Details"
         note = (coerce.rtrim(note) + "\n\n" if trim(note) != "" else "") + who + ": " + answer
     cur = db.execute(
-        """UPDATE tickets SET status = 'todo', help_note = :note, queue_order = NULL, help_attempts = 0, updated_at = :now
+        """UPDATE tickets SET status = 'todo', help_note = :note, queue_order = NULL, help_attempts = 0,
+            blocked_from = '', updated_at = :now
          WHERE ticket_key = :key AND status = 'need_help'""",
         {"note": note, "now": now_iso(), "key": key},
     )
@@ -364,11 +365,33 @@ def ticket_columns() -> dict[str, str]:
     return {
         "todo": "To do",
         "in_progress": "In progress",
+        "ready_for_review": "Ready for review",
         "in_review": "In review",
         "human_approval": "Human approval",
         "need_help": "Blocked / need help",
         "done": "Done",
     }
+
+
+def board_column_key(ticket: dict) -> str:
+    """The board column for a ticket (virtual columns split in_review by whether someone is reviewing)."""
+    status = trim(to_str(ticket.get("status")))
+    if status != "in_review":
+        return status
+    return "in_review" if ticket.get("reviewer_user_id") is not None else "ready_for_review"
+
+
+_BLOCKED_FROM = frozenset({"in_progress", "in_review"})
+
+
+def blocked_from_status(status: str) -> str:
+    """When a ticket becomes need_help, record whether it was implementing or in review."""
+    s = trim(to_str(status))
+    return s if s in _BLOCKED_FROM else ""
+
+
+def blocked_from_label(value: str) -> str:
+    return ticket_columns().get(trim(to_str(value)), "")
 
 
 def ticket_human_approval_flag(ticket: dict) -> bool:
