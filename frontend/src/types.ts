@@ -305,6 +305,7 @@ export interface Person {
 export interface JobPerson extends Person {
   machine: string
   agent: string
+  model: string
   since: string
   last_heartbeat: string
   lease_expires_at: string

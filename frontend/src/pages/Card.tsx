@@ -53,7 +53,7 @@ function JobLine({ who, verb }: { who: JobPerson; verb: string }) {
       <Avatar user={who} />
       <span>
         <strong>{who.login}</strong> {verb}
-        {who.agent !== '' && <> · {who.agent}</>}{who.machine !== '' && <> on {who.machine}</>}
+        {who.agent !== '' && <> · {who.agent}{(who.model ?? '') !== '' && ' ' + who.model}</>}{who.machine !== '' && <> on {who.machine}</>}
         {beat !== '' && <> · <time dateTime={who.last_heartbeat} title={who.last_heartbeat}>heartbeat {beat}</time></>}
         {stale && <> · <strong className="stale-flag">no heartbeat</strong></>}
       </span>

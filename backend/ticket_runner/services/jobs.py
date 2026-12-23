@@ -385,7 +385,7 @@ def last_finished_kind(db: Connection, user_id: int, project_id: int) -> str:
 
 def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = KINDS,
              project_id: int | None = None, now: datetime | None = None, interactive: bool = False,
-             can: Any = None) -> dict | None:
+             can: Any = None, model: Any = "", review_model: Any = "") -> dict | None:
     """Claim the next job for this user, or None when there is nothing to do. One transaction, so two agents
     never get the same job.
 
@@ -404,6 +404,8 @@ def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = 
     now = _utc(now)
     machine = _clean_label(machine, "machine")
     agent = _clean_label(agent, "agent", 40)
+    model = _clean_label(model, "model", 100)
+    review_model = _clean_label(review_model, "review_model", 100)
     uid = int(user["id"])
     wanted_all = list(KINDS) if kinds is None else [to_str(k) for k in kinds]
     for kind in wanted_all:
@@ -430,7 +432,8 @@ def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = 
         seen(db, uid, machine, agent, now, project_id=project_id, state=BUDGET if over else READY)
     token = _HANDOUT_LEASE.set(interactive_lease_seconds() if interactive else None)
     try:
-        job = _next_job(db, user, machine, agent, wanted, project_id, now, clean_can(can), cannot_push)
+        job = _next_job(db, user, machine, agent, wanted, project_id, now, clean_can(can), cannot_push,
+                        model, review_model)
     finally:
         _HANDOUT_LEASE.reset(token)
     if job is None and blocked and budget is not None:
@@ -462,9 +465,18 @@ def _projects_without_push(db: Connection, user: dict, project_id: int | None) -
     return set(denied)
 
 
+def _model_for_kind(kind: str, model: str, review_model: str) -> str:
+    """The model stored on this run: reviews use review_model when set, merges use none."""
+    if kind == "merge":
+        return ""
+    if kind == "review":
+        return review_model or model
+    return model
+
+
 def _next_job(db: Connection, user: dict, machine: str, agent: str, wanted: list[str],
               project_id: int | None, now: datetime, can: list[str] | None = None,
-              cannot_push: set[int] | None = None) -> dict | None:
+              cannot_push: set[int] | None = None, model: str = "", review_model: str = "") -> dict | None:
     uid = int(user["id"])
     expire_leases(db, now)  # its own transaction, before the handout takes any project lock
     with transaction(db):
@@ -502,29 +514,31 @@ def _next_job(db: Connection, user: dict, machine: str, agent: str, wanted: list
             for kind in [k for k in order if k in wanted] + (["draft"] if "draft" in wanted else []):
                 job = None
                 if kind == "implement":
-                    job = _claim_implement(db, user, project, machine, agent, now)
+                    job = _claim_implement(db, user, project, machine, agent, now, _model_for_kind(kind, model, review_model))
                 elif kind == "review":
-                    job = _claim_review(db, user, project, reviews, machine, agent, now, solo)
+                    job = _claim_review(db, user, project, reviews, machine, agent, now, solo,
+                                        _model_for_kind(kind, model, review_model))
                 else:
-                    job = _claim_draft(db, user, project, machine, agent, now)
+                    job = _claim_draft(db, user, project, machine, agent, now, _model_for_kind(kind, model, review_model))
                 if job is not None:
                     return job
     return None
 
 
 def _insert_run(db: Connection, run_id: str, kind: str, project_id: int, user: dict, machine: str, agent: str,
-                now: datetime, lease: str, ticket_key: str = "", draft_id: int | None = None) -> None:
+                now: datetime, lease: str, ticket_key: str = "", draft_id: int | None = None,
+                model: str = "") -> None:
     db.execute(
-        """INSERT INTO job_runs (id, kind, project_id, ticket_key, draft_id, user_id, machine, agent, started_at,
+        """INSERT INTO job_runs (id, kind, project_id, ticket_key, draft_id, user_id, machine, agent, model, started_at,
               last_heartbeat, lease_expires_at, lease_seconds)
-           VALUES (:id, :kind, :p, :key, :draft, :u, :machine, :agent, :now, :now, :lease, :len)""",
+           VALUES (:id, :kind, :p, :key, :draft, :u, :machine, :agent, :model, :now, :now, :lease, :len)""",
         {"id": run_id, "kind": kind, "p": project_id, "key": ticket_key, "draft": draft_id, "u": int(user["id"]),
-         "machine": machine, "agent": agent, "now": _stamp(now), "lease": lease, "len": lease_seconds()},
+         "machine": machine, "agent": agent, "model": model, "now": _stamp(now), "lease": lease, "len": lease_seconds()},
     )
 
 
 def _claim_implement(db: Connection, user: dict, project: dict, machine: str, agent: str,
-                     now: datetime) -> dict | None:
+                     now: datetime, model: str = "") -> dict | None:
     from .tickets import claim_next_ticket
 
     run_id = _new_run_id()
@@ -536,7 +550,8 @@ def _claim_implement(db: Connection, user: dict, project: dict, machine: str, ag
     if ticket is None:
         return None
     key = str(ticket["ticket_key"])
-    _insert_run(db, run_id, "implement", int(project["id"]), user, machine, agent, now, lease, ticket_key=key)
+    _insert_run(db, run_id, "implement", int(project["id"]), user, machine, agent, now, lease, ticket_key=key,
+                model=model)
     log_event(db, int(project["id"]), key, user, "job_claimed", {"kind": "implement", "run_id": run_id,
                                                                   "machine": machine, "agent": agent})
     job = _job_out(db, "implement", run_id, project, lease, ticket=ticket, user=user)
@@ -545,7 +560,7 @@ def _claim_implement(db: Connection, user: dict, project: dict, machine: str, ag
 
 
 def _claim_review(db: Connection, user: dict, project: dict, reviews: list[dict], machine: str, agent: str,
-                  now: datetime, solo: bool) -> dict | None:
+                  now: datetime, solo: bool, model: str = "") -> dict | None:
     run_id = _new_run_id()
     lease = _stamp(now + timedelta(seconds=lease_seconds()))
     for ticket in reviews:
@@ -557,7 +572,8 @@ def _claim_review(db: Connection, user: dict, project: dict, reviews: list[dict]
         if cur.rowcount != 1:
             continue
         key = str(ticket["ticket_key"])
-        _insert_run(db, run_id, "review", int(project["id"]), user, machine, agent, now, lease, ticket_key=key)
+        _insert_run(db, run_id, "review", int(project["id"]), user, machine, agent, now, lease, ticket_key=key,
+                    model=model)
         log_event(db, int(project["id"]), key, user, "job_claimed", {"kind": "review", "run_id": run_id,
                                                                       "machine": machine, "agent": agent})
         ticket.update({"reviewer_user_id": int(user["id"]), "review_run_id": run_id, "review_lease_expires_at": lease})
@@ -570,7 +586,7 @@ def _claim_review(db: Connection, user: dict, project: dict, reviews: list[dict]
 
 
 def _claim_draft(db: Connection, user: dict, project: dict, machine: str, agent: str,
-                 now: datetime) -> dict | None:
+                 now: datetime, model: str = "") -> dict | None:
     draft = fetch_one(db, "SELECT * FROM drafts WHERE project_id = :p AND status = 'queued' ORDER BY id LIMIT 1",
                       {"p": int(project["id"])})
     if draft is None:
@@ -582,7 +598,8 @@ def _claim_draft(db: Connection, user: dict, project: dict, machine: str, agent:
         return None
     run_id = _new_run_id()
     lease = _stamp(now + timedelta(seconds=lease_seconds()))
-    _insert_run(db, run_id, "draft", int(project["id"]), user, machine, agent, now, lease, draft_id=int(draft["id"]))
+    _insert_run(db, run_id, "draft", int(project["id"]), user, machine, agent, now, lease, draft_id=int(draft["id"]),
+                model=model)
     log_event(db, int(project["id"]), "", user, "job_claimed", {"kind": "draft", "run_id": run_id,
                                                                  "draft_id": int(draft["id"]), "machine": machine})
     return _job_out(db, "draft", run_id, project, lease, draft=draft, user=user)
@@ -1949,6 +1966,7 @@ def board_fields(db: Connection, tickets: list[dict]) -> dict[str, dict]:
             run = runs.get(to_str(t.get("claim_run_id") or ""), {})
             claim = {**(person(t["claim_user_id"]) or {"id": int(t["claim_user_id"]), "login": "", "avatar_url": ""}),
                      "machine": str(t.get("claim_machine") or ""), "agent": str(t.get("claim_agent") or ""),
+                     "model": str(run.get("model") or ""),
                      "since": str(run.get("started_at") or ""), "last_heartbeat": str(run.get("last_heartbeat") or ""),
                      "lease_expires_at": str(t.get("lease_expires_at") or "")}
         reviewer = None
@@ -1956,6 +1974,7 @@ def board_fields(db: Connection, tickets: list[dict]) -> dict[str, dict]:
             run = runs.get(to_str(t.get("review_run_id") or ""), {})
             reviewer = {**(person(t["reviewer_user_id"]) or {"id": int(t["reviewer_user_id"]), "login": "", "avatar_url": ""}),
                         "machine": str(run.get("machine") or ""), "agent": str(run.get("agent") or ""),
+                        "model": str(run.get("model") or ""),
                         "since": str(run.get("started_at") or ""), "last_heartbeat": str(run.get("last_heartbeat") or ""),
                         "lease_expires_at": str(t.get("review_lease_expires_at") or "")}
         out[key] = {

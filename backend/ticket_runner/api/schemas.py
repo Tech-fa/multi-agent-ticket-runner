@@ -572,6 +572,10 @@ class JobsNextIn(BaseModel):
     can: Optional[list[str]] = Field(None, examples=[["browser"]], description=(
         "What this agent can do for a hands-on review test: browser, desktop, mobile. A review whose ticket needs "
         "more is not offered. Default: none."))
+    model: Optional[str] = Field(None, max_length=100, description=(
+        "The model this agent will use for implement and draft jobs. Shown on the ticket while the job runs."))
+    review_model: Optional[str] = Field(None, max_length=100, description=(
+        "The model this agent will use for review jobs. Falls back to model. Shown on the ticket while reviewing."))
 
 
 class JobOut(_Doc):

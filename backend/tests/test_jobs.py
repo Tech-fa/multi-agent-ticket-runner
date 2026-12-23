@@ -1054,8 +1054,31 @@ def test_board_fields(team):
     jobs.heartbeat(db, team["alice"], job["run_id"], {"input_tokens": 10, "output_tokens": 2}, now=at(1))
     fields = jobs.board_fields(db, [row(db, "S-1")])["S-1"]
     assert fields["claim"]["login"] == "alice" and fields["claim"]["machine"] == "laptop" and fields["claim"]["agent"] == "claude"
+    assert fields["claim"]["model"] == ""
     assert fields["claim"]["last_heartbeat"] == "2026-12-16T10:01:00+00:00"
     assert fields["assignee"]["login"] == "alice" and fields["usage_total"]["total_tokens"] == 12
+
+
+def test_board_fields_show_the_model_working_on_the_ticket(team):
+    db = team["db"]
+    ticket(db, team["pid"], "S-1")
+    job = nxt(db, team["alice"], model="opus", review_model="haiku")
+    assert run(db, job["run_id"])["model"] == "opus"
+    fields = jobs.board_fields(db, [row(db, "S-1")])["S-1"]
+    assert fields["claim"]["model"] == "opus"
+    jobs.heartbeat(db, team["alice"], job["run_id"], {"input_tokens": 4, "output_tokens": 1, "model": "claude-opus-5-5"},
+                   now=at(1))
+    fields = jobs.board_fields(db, [row(db, "S-1")])["S-1"]
+    assert fields["claim"]["model"] == "claude-opus-5-5"
+
+
+def test_review_job_stores_the_review_model(team):
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"])
+    job = nxt(db, team["bob"], kinds=["review"], model="opus", review_model="haiku")
+    assert job["kind"] == "review" and run(db, job["run_id"])["model"] == "haiku"
+    fields = jobs.board_fields(db, [row(db, "S-1")])["S-1"]
+    assert fields["reviewer"]["model"] == "haiku"
 
 
 def test_review_brief_names_the_pull_request_and_earlier_comments(team):
