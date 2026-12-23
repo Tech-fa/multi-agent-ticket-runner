@@ -4,16 +4,16 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { api, githubStartUrl, messageOf, publicGet } from '../api'
-import { AppBrand } from '../components/AppBrand'
 import { Dialog } from '../components/Dialog'
 import { useSession, useTitle } from '../hooks'
+import { site } from '../landing/site'
 import type { PublicBoard as PublicBoardData } from '../types'
 
 const UNAVAILABLE = 'This board is not available.'
 
 export function PublicChrome({ children }: { children: ReactNode }) {
   useEffect(() => {
-    document.body.className = 'public-board'
+    document.body.className = 'landing-page public-board'
     let robots = document.querySelector('meta[name="robots"]')
     if (robots === null) {
       robots = document.createElement('meta')
@@ -21,12 +21,24 @@ export function PublicChrome({ children }: { children: ReactNode }) {
       document.head.appendChild(robots)
     }
     robots.setAttribute('content', 'noindex')
+    return () => {
+      if (document.body.className === 'landing-page public-board') document.body.className = ''
+    }
   }, [])
   return (
     <div className="public-shell">
-      <header className="public-top">
-        <AppBrand logoSize={28} />
-      </header>
+      <div className="landing">
+        <header className="top">
+          <a className="brand" href="/" aria-label="T-run, home">
+            <img src="/logo.png" alt="" width={22} height={22} />
+            {site.name}
+          </a>
+          <nav aria-label="Main">
+            <a className="quiet" href="/">How it works</a>
+            <a className="quiet" href={site.repoUrl}>GitHub</a>
+          </nav>
+        </header>
+      </div>
       {children}
     </div>
   )

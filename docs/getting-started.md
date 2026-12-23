@@ -289,7 +289,7 @@ Both are off until an owner (or the admin) turns them on in *Project settings*. 
 - **Public board.** Tick *Public board*. Anyone can open `/projects/{id}/board`, signed in or not. A visitor sees
   the project name, the columns, and each ticket's key, title and priority. They can *Request to join*; signed out,
   that goes through GitHub sign-in first. Turning it off takes effect on the next request. A private project's
-  address answers *This board is not available*.
+  address answers *This board is not available* and 404.
 - **Share a view-only link.** *Create link* makes `/share/{code}` (the project id is not in the address). Signed
   out, a visitor sees the board and can open a ticket to read its title, details, status, priority, epic,
   dependencies, goal, scope and acceptance criteria. They cannot change anything. A blocked ticket is marked

@@ -24,7 +24,7 @@ from .. import cliversion
 from ..config import boot
 from ..db import Connection, close_pools
 from ..version import app_version
-from .deps import ApiError, Db, frontend_dist, ok
+from .deps import ApiError, Db, frontend_dist, ok, session_user
 from .routers import design as design_router
 from .routers import auth, budgets, files, github, imports, jobs, map as map_router, members, projects, proposals, requirements, session, sharing, style, tickets, tokens, usage
 from . import openapi
@@ -220,20 +220,37 @@ def create_app() -> FastAPI:
         root = os.path.realpath(dist)
 
         @app.get("/{path:path}", include_in_schema=False)
-        async def spa(path: str):
+        async def spa(path: str, request: Request, db: Connection = Db):
             """A built file when it exists, else index.html so client routes load the app."""
             if path != "":
                 candidate = os.path.realpath(os.path.join(root, path))
                 if candidate.startswith(root + os.sep) and os.path.isfile(candidate):
                     return FileResponse(candidate)
             headers = {"Cache-Control": "no-cache"}
+            status = 200
             board = _BOARD_PATH.fullmatch(path)
             share = _SHARE_PATH.fullmatch(path)
             if board or share or path.startswith("share/"):
                 headers["X-Robots-Tag"] = "noindex"
             if share or path.startswith("share/"):
                 headers["Referrer-Policy"] = "no-referrer"
-            return FileResponse(os.path.join(root, "index.html"), headers=headers)
+            # Signed-out visitors get 404 HTML for a private board or a dead share link, so the
+            # address looks the same as a missing project. Signed-in people still get the app:
+            # members see the real board, and a stranger sees Request to join.
+            if board is not None and session_user(db, request) is None:
+                from ..services.projects import project_by_id
+                from ..services.sharing import project_is_public
+
+                project = project_by_id(db, int(board.group(1)))
+                if project is None or not project_is_public(project):
+                    status = 404
+            elif share is not None or path.startswith("share/"):
+                from ..services.sharing import project_by_share_code
+
+                code = share.group(1) if share is not None else path.split("/", 1)[-1].rstrip("/")
+                if project_by_share_code(db, code) is None:
+                    status = 404
+            return FileResponse(os.path.join(root, "index.html"), headers=headers, status_code=status)
 
     app.add_middleware(SessionMiddleware, key=secret_key)
     app.add_middleware(SecurityHeaders)

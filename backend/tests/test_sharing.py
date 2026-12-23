@@ -261,6 +261,35 @@ def test_public_reads_are_rate_limited_per_address(client, monkeypatch):
     assert anon.get(path).status_code == 429
 
 
+def test_unavailable_html_is_the_same_404_page(client, env, monkeypatch):
+    team = _setup(client, monkeypatch)
+    dist = env / "root" / "frontend" / "dist"
+    dist.mkdir(parents=True)
+    (dist / "index.html").write_text("<!doctype html><div id=root></div>", encoding="utf-8")
+    from fastapi.testclient import TestClient
+    from ticket_runner.api.app import create_app
+
+    anon = TestClient(create_app())
+    private = anon.get(f"/projects/{team['private']}/board")
+    missing = anon.get("/projects/99999/board")
+    bad = anon.get("/share/not-a-real-share-code-value")
+    assert private.status_code == missing.status_code == bad.status_code == 404
+    assert private.text == missing.text == bad.text
+    public = anon.get(f"/projects/{team['public']}/board")
+    share = anon.get(f"/share/{team['code']}")
+    assert public.status_code == 200 and share.status_code == 200
+    assert public.headers["x-robots-tag"] == "noindex"
+    assert share.headers["referrer-policy"] == "no-referrer"
+    member, _ = team["member"]
+    outsider, _ = team["outsider"]
+    signed_member = TestClient(create_app())
+    signed_member.cookies.update(member.cookies)
+    signed_outsider = TestClient(create_app())
+    signed_outsider.cookies.update(outsider.cookies)
+    assert signed_member.get(f"/projects/{team['private']}/board").status_code == 200
+    assert signed_outsider.get(f"/projects/{team['private']}/board").status_code == 200
+
+
 def test_share_codes_are_redacted_from_log_records():
     from ticket_runner.api.app import _RedactShareCodes
 

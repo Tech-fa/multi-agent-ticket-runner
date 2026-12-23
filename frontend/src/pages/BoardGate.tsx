@@ -36,7 +36,7 @@ export function BoardGate() {
 
 function OutsiderBoard({ projectId }: { projectId: number }) {
   const pub = useQuery({
-    queryKey: ['public-board', projectId],
+    queryKey: ['public-board-open', projectId],
     queryFn: async () => {
       const res = await fetch(`/api/public/projects/${projectId}/board`, {
         credentials: 'same-origin',

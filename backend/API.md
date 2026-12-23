@@ -341,7 +341,8 @@ For a member, create, edit, delete and requeue return 202 `{proposal, notice}` i
 Both are off by default. Existing projects stay private. These reads need no login, never run `reconcile_runner`,
 and never change the session's current project. They are built from a short list of allowed fields: they do not
 reuse the signed-in board or `ticket_out()`. A private project's public address, and a wrong, replaced or
-turned-off share link, all answer 404 `{"error": "This board is not available."}`. The same address is limited
+turned-off share link, all answer 404 `{"error": "This board is not available."}`. The HTML pages for those
+addresses also answer 404 with *This board is not available*. The same address is limited
 per client (429). Responses carry `X-Robots-Tag: noindex`. Share-link responses also send `Referrer-Policy: no-referrer`.
 Share codes are at least 128 bits and are not written to logs.
 
