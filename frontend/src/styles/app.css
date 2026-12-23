@@ -457,3 +457,15 @@ a.button-link.secondary-link:hover { background: var(--column); }
 .other-ways > summary { cursor: pointer; font-weight: 650; }
 .other-ways[open] > summary { margin-bottom: 0.25rem; }
 .other-ways .copy-command { margin-top: 0.35rem; }
+
+/* New project: repository, name, and the screens option; the rest stays folded away. */
+.new-project-fields { display: grid; gap: 0.35rem; }
+.new-project-fields > label:not(.check) { display: grid; gap: 0.25rem; margin-top: 0.5rem; }
+.new-project-fields > label.check { margin-top: 0.75rem; }
+.new-project-fields .hint { margin: 0; }
+.field-error { margin: 0.15rem 0 0; color: var(--danger); font-weight: 600; }
+.field-error p { margin: 0; }
+.field-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.4rem 0 0; }
+.field-actions .button-link { margin-top: 0; }
+.editor-more .editor-grid > div { display: grid; gap: 0.25rem; align-content: start; }
+.editor-more .editor-grid label { display: grid; gap: 0.25rem; }

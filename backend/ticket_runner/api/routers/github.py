@@ -12,9 +12,11 @@ from fastapi.responses import Response
 
 from ...db import Connection
 from ..deps import SIGNED_IN, ApiError, Db, ok, require_project_member, require_project_owner
-from ..openapi import MEMBER, OWNER, PUBLIC, PUBLIC_OP, SIGNED_IN_ERRORS, describe
+from ..openapi import ANY, MEMBER, OWNER, PUBLIC, PUBLIC_OP, SIGNED_IN_ERRORS, describe
+from .. import schemas as s
 
 webhook_router = APIRouter(prefix="/api/github", tags=["github"])
+install_router = APIRouter(prefix="/api/github", tags=["github"], dependencies=SIGNED_IN, responses=SIGNED_IN_ERRORS)
 router = APIRouter(prefix="/api/projects", tags=["github"], dependencies=SIGNED_IN, responses=SIGNED_IN_ERRORS)
 
 
@@ -49,6 +51,31 @@ async def github_webhook(request: Request, db: Connection = Db):
         if client is not None:
             client.close()
     return ok({"ok": True, "result": result})
+
+
+@install_router.get("/install", summary="Check the GitHub App on a repository",
+                    responses={400: {"model": s.RepoNotInstalledOut,
+                                     "description": "Bad input, or the App is not installed on github_repo."}},
+                    description=describe(ANY, "Whether the GitHub App is installed on github_repo (owner/name or a GitHub address). "
+                                              "Not installed is 400 with install_url, the same as creating a project."))
+def github_install_check(github_repo: str = ""):
+    """Used by the New project page: Check again after installing the App, without creating the project."""
+    from ...services.github_app import app_client, clean_github_repo, install_url
+    from ...services.github_sync import RepoNotInstalled, check_repo_installed
+
+    repo = clean_github_repo(github_repo)
+    if repo == "":
+        raise ValueError("Enter a GitHub repository as owner/name, or paste its GitHub address.")
+    client = app_client()
+    try:
+        check_repo_installed(client, repo)
+    except RepoNotInstalled as e:
+        return ok({"error": "The GitHub App is not installed on " + e.repo + ". Install it on GitHub, then check again.",
+                   "install_url": e.install_url, "github_repo": e.repo}, 400)
+    finally:
+        if client is not None:
+            client.close()
+    return ok({"github_repo": repo, "installed": True, "install_url": install_url()})
 
 
 def github_view(db: Connection, project: dict) -> dict:

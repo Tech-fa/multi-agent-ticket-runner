@@ -177,6 +177,7 @@ def create_app() -> FastAPI:
 
     # members first: its /api/projects/directory must win over /api/projects/{project_id}.
     app.include_router(github.webhook_router)
+    app.include_router(github.install_router)
     for module in (session, auth, members, tokens, github, projects, style, jobs, tickets, files, imports, requirements, proposals, map_router, usage, budgets):
         app.include_router(module.router)
     app.include_router(sharing.router)

@@ -13,6 +13,7 @@ import type { ExportFile, GitHubView, JoinRequest, Member, Project, ProjectDetai
 import { useRun } from '../useRun'
 import { GitHubAccess } from '../components/GitHubAccess'
 import { useDesign } from '../design'
+import { NewProjectForm } from './NewProject'
 
 export function SettingsPage() {
   const projectId = Number(useParams().id ?? 0)
@@ -53,11 +54,11 @@ export function SettingsPage() {
       <main className="page">
         <h1>{isNew ? 'New project' : 'Project settings'}</h1>
         <PageFlash />
-        <p className="lede">A project is one GitHub repository and one board. Skills are instructions the agent follows. The knowledge hub is what the agent reads so it understands the project. Both are saved with the project and handed to the agent as files.</p>
+        {!isNew && <p className="lede">A project is one GitHub repository and one board. Skills are instructions the agent follows. The knowledge hub is what the agent reads so it understands the project. Both are saved with the project and handed to the agent as files.</p>}
         {detail.data && !canEdit && <p className="hint">You are a member of this project. Its owners change these settings.</p>}
         {!isNew && detail.isPending && <p className="hint">Loading…</p>}
         {!isNew && detail.isError && <p className="error" role="alert">{messageOf(detail.error)}</p>}
-        {isNew && <ProjectForm key="new" isAdmin={isAdmin} />}
+        {isNew && <NewProjectForm />}
         {detail.data && (
           <>
             <ProjectForm key={'p' + detail.data.project.id + detail.data.project.updated_at} project={detail.data.project} checkouts={detail.data.checkouts} readOnly={!canEdit} isAdmin={isAdmin} />

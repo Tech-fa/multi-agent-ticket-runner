@@ -344,18 +344,26 @@ REPO_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")
 
 
 def clean_github_repo(value: str) -> str:
-    """'owner/name' from what a person typed (also accepts a github.com URL and a trailing .git).
+    """'owner/name' from what a person typed (also accepts a github.com URL, a trailing .git, and extra path).
     '' stays ''. Raises ValueError for anything else."""
     value = value.strip()
     if value == "":
         return ""
     value = re.sub(r"^(?:https?://)?(?:www\.)?github\.com/", "", value, flags=re.I)
     value = re.sub(r"^git@github\.com:", "", value, flags=re.I)
+    value = value.split("?", 1)[0].split("#", 1)[0]
     value = value.rstrip("/")
-    if value.lower().endswith(".git"):
+    parts = [p for p in value.split("/") if p != ""]
+    if len(parts) >= 2:
+        name = parts[1]
+        if name.lower().endswith(".git"):
+            name = name[:-4]
+        value = parts[0] + "/" + name
+    elif value.lower().endswith(".git"):
         value = value[:-4]
     if REPO_RE.fullmatch(value) is None or value.split("/")[1] in (".", ".."):
-        raise ValueError("The GitHub repository must be owner/name, for example acme/shop.")
+        raise ValueError("The GitHub repository must be owner/name, for example acme/shop. "
+                         "You can also paste the GitHub address.")
     return value
 
 

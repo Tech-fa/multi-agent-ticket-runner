@@ -105,6 +105,11 @@ def _check_settings(body: dict) -> None:
         raw = text(body, "review_threshold").strip()
         if re.fullmatch(r"[0-9]{1,3}", raw) is None or not 1 <= int(raw) <= REVIEW_THRESHOLD_MAX:
             raise ValueError(f"The review threshold must be a whole number from 1 to {REVIEW_THRESHOLD_MAX}.")
+    if _flag(body.get("human_interview")):
+        from ...services.projects import clean_testing_branch
+        branch = clean_testing_branch(text(body, "testing_branch"))
+        if branch == "":
+            raise ValueError("Set a testing branch when human interview is allowed.")
 
 
 LEGACY_FIELDS = ("directory", "checkout_skill", "cypress_directory")
@@ -129,7 +134,8 @@ def _require_push(repo: str, installation_id: int | None, user: dict) -> None:
 
 
 def _not_installed(e) -> object:
-    return ok({"error": str(e), "install_url": e.install_url, "github_repo": e.repo}, 400)
+    return ok({"error": "The GitHub App is not installed on " + e.repo + ". Install it on GitHub, then check again.",
+               "install_url": e.install_url, "github_repo": e.repo}, 400)
 
 
 def _refresh_quietly(db: Connection, project_id: int) -> None:
@@ -251,6 +257,9 @@ async def project_create(request: Request, db: Connection = Db):
     if "needs_design" in body and not _flag(body.get("needs_design")):
         from ...services.design import set_design_skipped
         set_design_skipped(db, project_by_id(db, pid) or project, True, user)
+    if _flag(body.get("human_interview")):
+        from ...services.projects import set_project_human_interview
+        set_project_human_interview(db, pid, True, text(body, "testing_branch"))
     if repo != "":
         set_project_repo(db, pid, repo, installation_id)
         _refresh_quietly(db, pid)
