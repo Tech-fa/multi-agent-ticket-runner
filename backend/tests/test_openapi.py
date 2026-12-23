@@ -90,11 +90,12 @@ def test_create_a_github_project_with_every_setting(client, app_env):  # noqa: F
     h = sign_in(client)
     r = client.post("/api/projects", json={"name": "Shop", "github_repo": "acme/shop", "base_branch": "develop",
                                            "key_prefix": "SH", "parallel": 3, "review_threshold": 5,
-                                           "auto_approve": True}, headers=h)
+                                           "auto_approve": True, "human_interview": True, "testing_branch": "testing"}, headers=h)
     assert r.status_code == 201, r.text
     p = r.json()["project"]
     assert (p["github_repo"], p["installed"], p["base_branch"], p["key_prefix"], p["parallel"], p["review_threshold"],
             p["auto_approve"]) == ("acme/shop", True, "develop", "SH", 3, 5, True)
+    assert p["human_interview"] is True and p["testing_branch"] == "testing"
     assert p["directory"] == "" and p["role"] == "admin"
 
 
