@@ -84,6 +84,20 @@ def project_agents(db: Connection, project_id: int, now: datetime | None = None)
     return {"connected": len(listed), **count, "agents": listed}
 
 
+def user_agents(db: Connection, user_id: int, now: datetime | None = None) -> dict:
+    """{connected, agents: [{machine, agent, last_seen, project_id}]} for this person's `trun work` loops.
+
+    `trun next` is no loop, so it is not counted. An agent seen in the last CONNECTED_SECONDS is connected."""
+    now = (now or datetime.now(timezone.utc))
+    fresh = _stamp(now - timedelta(seconds=CONNECTED_SECONDS))
+    rows = fetch_all(db, """SELECT machine, agent, last_seen, project_id FROM agent_presence
+                            WHERE user_id = :u AND last_seen >= :fresh ORDER BY machine, agent""",
+                     {"u": int(user_id), "fresh": fresh})
+    agents = [{"machine": str(row["machine"]), "agent": str(row["agent"]), "last_seen": str(row["last_seen"]),
+               "project_id": int(row["project_id"] or 0)} for row in rows]
+    return {"connected": len(agents) > 0, "agents": agents}
+
+
 def other_reviewer_connected(db: Connection, project_id: int, user_id: int, now: datetime) -> bool:
     """Is an agent of another member connected to the project and able to take a review (not over budget)?
     When none is, the author's own agent reviews its pull request."""

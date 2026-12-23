@@ -7,8 +7,9 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'reac
 import { api, messageOf, seg } from '../api'
 import { DesignBanner } from '../components/Design'
 import { Dialog } from '../components/Dialog'
+import { GetStarted } from '../components/GetStarted'
 import { Shell } from '../components/Shell'
-import { useTitle } from '../hooks'
+import { useMyAgent, useSession, useTitle } from '../hooks'
 import type { Board, Card, JoinRequest, ProjectAgents } from '../types'
 import { useRun } from '../useRun'
 import { useDesign } from '../design'
@@ -129,6 +130,9 @@ export function BoardPage() {
 
   const canEdit = data?.can_edit ?? false
   const canPropose = data?.can_propose ?? false
+  const session = useSession()
+  const mine = useMyAgent(true)
+  const userId = session.data?.user?.id ?? 0
   const joinRequests = useQuery({
     queryKey: ['requests', projectId],
     queryFn: () => api.get<{ requests: JoinRequest[] }>(`/api/projects/${projectId}/requests`),
@@ -212,6 +216,16 @@ export function BoardPage() {
             </header>
           ) : (
             <h1 className="visually-hidden">{data.project.name} board</h1>
+          )}
+          {userId > 0 && mine.isSuccess && (
+            <GetStarted
+              userId={userId}
+              hasProject
+              hasAgent={mine.data.connected}
+              hasTicket={data.total > 0}
+              projectId={projectId}
+              canAddTicket={canEdit || canPropose}
+            />
           )}
           <SetupNotice
             projectId={projectId}
@@ -431,7 +445,7 @@ function SetupNotice({ projectId, missingRepo, missingDesign, noAgent, canEdit }
     return (
       <p className="banner setup-banner" role="status">
         No agent is connected.{' '}
-        <Link className="button-link" to="/profile">Connect an agent</Link>
+        <Link className="button-link" to="/connect">Connect an agent</Link>
       </p>
     )
   }
@@ -446,7 +460,7 @@ function AgentsBar({ agents }: { agents: ProjectAgents | undefined }) {
   if (agents.connected === 0) {
     return (
       <p className="agents-bar agents-none">
-        No agent connected. Members start one with <code>trun work</code> (see your Profile); until then nothing is implemented or reviewed.
+        No agent connected. Members start one with <code>trun work</code> (<Link to="/connect">Connect your agent</Link>); until then nothing is implemented or reviewed.
       </p>
     )
   }

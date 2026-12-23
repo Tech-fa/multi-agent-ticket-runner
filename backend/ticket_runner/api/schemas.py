@@ -675,6 +675,18 @@ class RunsOut(BaseModel):
     runs: list[RunOut]
 
 
+class MyAgent(BaseModel):
+    machine: str
+    agent: str
+    last_seen: str
+    project_id: int = Field(description="The project this loop asked for, or 0 for every project of the user.")
+
+
+class AgentsMeOut(BaseModel):
+    connected: bool = Field(description="True when this person's `trun work` was seen in the last few minutes.")
+    agents: list[MyAgent]
+
+
 class AssigneeIn(BaseModel):
     user_id: Optional[int] = Field(description="An approved member of the ticket's project, or null to unassign.")
 

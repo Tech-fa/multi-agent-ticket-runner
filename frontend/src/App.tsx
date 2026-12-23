@@ -11,6 +11,7 @@ import { DevicePage } from './pages/Device'
 import { HomePage } from './pages/Home'
 import { JoinPage } from './pages/Join'
 import { LoginPage } from './pages/Login'
+import { ConnectPage } from './pages/Connect'
 import { ProfilePage } from './pages/Profile'
 import { MyProposalsPage, ProposalsPage } from './pages/Proposals'
 import { RequirementsPage } from './pages/Requirements'
@@ -56,6 +57,7 @@ export default function App() {
             <Route path="/" element={<HomePage />} />
             <Route path="/join" element={<JoinPage />} />
             <Route path="/profile" element={<ProfilePage />} />
+            <Route path="/connect" element={<ConnectPage />} />
             <Route path="/me/proposals" element={<MyProposalsPage />} />
             <Route path="/admin" element={<AdminPage />} />
             <Route path="/usage" element={<UsagePage />} />
