@@ -113,11 +113,14 @@ def test_work_start_line_names_model(tmp_path, monkeypatch, trun_home):
     monkeypatch.setenv("TRUN_TOKEN", "tr_x")
     config.update(server="https://t.example", agent="claude", accepted_unattended=True)
     config.set_agent_setting("claude", model="opus", review_model="haiku")
-    monkeypatch.setattr("trun_cli.client.Api.next_job", lambda self, *a, **kw: None)
+    asked = []
+    monkeypatch.setattr("trun_cli.client.Api.next_job",
+                        lambda self, *a, **kw: asked.append(kw) or None)
     monkeypatch.setattr("trun_cli.client.Api.projects", lambda self: [{"id": 1, "name": "Test"}])
     out = cli("work", "--once", "-y")
     assert out.exit_code == 0, out.output
     assert "trun work: claude, model opus (reviews haiku)" in out.output
+    assert asked and asked[0].get("model") == "opus" and asked[0].get("review_model") == "haiku"
 
 
 def test_review_job_uses_review_model_argv(machine):  # noqa: F811

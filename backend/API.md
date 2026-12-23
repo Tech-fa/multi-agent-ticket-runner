@@ -305,7 +305,7 @@ It returns:
  position (1-based in its column), movable, can_move_up, can_move_down}
 ```
 
-`Person` = `{id, login, avatar_url}`. `Run` adds `{machine, agent, since, last_heartbeat, lease_expires_at}`.
+`Person` = `{id, login, avatar_url}`. `Run` adds `{machine, agent, model, since, last_heartbeat, lease_expires_at}`.
 
 `File` = `{id, filename, mime, size, is_image, url: "/api/files/{id}", created_at}`
 
@@ -513,7 +513,7 @@ the approval voids it: the ticket is ready for review again once its CI passes.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `/api/jobs/next` | `{machine, agent, kinds?: ["implement","review","draft","merge"], project_id?}` | 200 `Job`, or 204 when there is nothing to do. 403 when the caller is not an approved member (the admin may name any project). 429 `{error, reason: "budget", budget: BudgetStatus}` with `Retry-After` (seconds to the reset) when the caller's token budget is reached and there is no merge job (merges use no tokens); not when only merges were asked for |
+| POST | `/api/jobs/next` | `{machine, agent, kinds?: ["implement","review","draft","merge"], project_id?, model?, review_model?}` | 200 `Job`, or 204 when there is nothing to do. 403 when the caller is not an approved member (the admin may name any project). 429 `{error, reason: "budget", budget: BudgetStatus}` with `Retry-After` (seconds to the reset) when the caller's token budget is reached and there is no merge job (merges use no tokens); not when only merges were asked for. `model` / `review_model` are stored on the run and shown on the ticket while it is worked on; later usage may replace `model` with the one the agent reported |
 | POST | `/api/jobs/{run_id}/heartbeat` | `{usage?}` | `{run_id, lease_expires_at}`. Extends the lease by `JOB_LEASE_SECONDS` (300) |
 | POST | `/api/jobs/{run_id}/log` | `{lines: [string]}` | `{run_id, bytes}`. Appended to the ticket's agent log (the chat view). At most 256 KB a call. Also within 10 minutes after the run ended (the agent's last words come after its report) |
 | POST | `/api/jobs/{run_id}/usage` | `{usage}` | `{run_id, usage}`. The run's final totals, open or ended within the hour: `trun` sends them when the agent exits, after its report. Each count only grows |

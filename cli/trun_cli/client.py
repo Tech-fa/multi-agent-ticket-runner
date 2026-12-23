@@ -194,7 +194,8 @@ class Api:
         return self._request("GET", path, auth=False, raw=True)
 
     def next_job(self, machine: str, agent: str, kinds: list[str] | None = None, project_id: int | None = None,
-                 interactive: bool = False, can: list[str] | None = None) -> dict | None:
+                 interactive: bool = False, can: list[str] | None = None, model: str = "",
+                 review_model: str = "") -> dict | None:
         body: dict[str, Any] = {"machine": machine, "agent": agent}
         if can:
             body["can"] = [str(c) for c in can]  # reviews whose ticket needs these are offered too
@@ -204,6 +205,10 @@ class Api:
             body["kinds"] = [str(k) for k in kinds]
         if project_id is not None:
             body["project_id"] = int(project_id)
+        if model:
+            body["model"] = str(model)[:100]
+        if review_model:
+            body["review_model"] = str(review_model)[:100]
         try:
             return self._request("POST", "/api/jobs/next", body)
         except ApiError as e:

@@ -40,7 +40,7 @@ def shop(client, app_env):
 
 def test_next_heartbeat_log_and_chat(client, shop):
     a = shop["alice"]["h"]
-    r = client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude"}, headers=a)
+    r = client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude", "model": "opus"}, headers=a)
     assert r.status_code == 200, r.text
     job = r.json()
     assert job["kind"] == "implement" and job["ticket"]["key"] == "S-1" and job["project"]["github_repo"] == REPO
@@ -61,7 +61,8 @@ def test_next_heartbeat_log_and_chat(client, shop):
     assert [m["run_id"] for m in mine] == [run_id] and mine[0]["usage"]["input_tokens"] == 5
     board = client.get(f"/api/projects/{shop['pid']}/board", headers=shop["admin"]).json()
     card = board["columns"][1]["tickets"][0]
-    assert card["claim"]["login"] == "alice" and card["claim"]["machine"] == "mbp" and card["usage_total"]["total_tokens"] == 6
+    assert card["claim"]["login"] == "alice" and card["claim"]["machine"] == "mbp" and card["claim"]["model"] == "opus"
+    assert card["usage_total"]["total_tokens"] == 6
 
 
 def test_report_done_through_the_api_and_release(client, shop):

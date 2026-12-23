@@ -43,7 +43,7 @@ For each job trun prepares a clone under `~/.trun/work/`, checks the repository'
 (prerequisites, setup, services), starts your agent with the brief and streams its output to the ticket's Log. While
 `trun work` runs it keeps the clone, its installed packages and the services for the next job, with the code reset in
 between, and removes them all when it stops. Your agent opens, reviews and merges pull requests as your GitHub account. The board
-shows your avatar, machine and agent on the card while you work on it, and the tokens each run used.
+shows your avatar, machine, agent and model on the card while you work on it, and the tokens each run used.
 
 **Limit what your agents spend.** On each project's settings page, set a token budget: the most tokens per day, week or
 month for that project (in your timezone; weeks start on Monday). `500k` and `2M` work. Once it is reached, `trun work`

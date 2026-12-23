@@ -369,6 +369,19 @@ def _settings(cfg: dict, keep: bool) -> jobrun.Settings:
     )
 
 
+def _job_models(settings: jobrun.Settings) -> dict[str, str]:
+    """Configured models to send with POST /api/jobs/next, so the board can show them while the job runs."""
+    cfg = {"args": settings.agent_args, "model": settings.agent_model, "review_model": settings.agent_review_model}
+    out: dict[str, str] = {}
+    model = config.model_for_job(cfg, "implement")
+    review = config.model_for_job(cfg, "review")
+    if model:
+        out["model"] = model
+    if review:
+        out["review_model"] = review
+    return out
+
+
 def _work_project_id(api: Api, hint: Optional[str]) -> int:
     try:
         projects = api.projects()
@@ -461,7 +474,8 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
                 budget_said = False
             ask = merges_only(kinds) if over else kinds
             try:
-                job = api.next_job(settings.machine, settings.agent, ask, project_id, can=settings.can) \
+                job = api.next_job(settings.machine, settings.agent, ask, project_id, can=settings.can,
+                                   **_job_models(settings)) \
                     if ask != [] else None
             except BudgetReached as e:  # the server's own check (another machine spent the rest meanwhile)
                 if not budget_said:
@@ -469,7 +483,8 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
                     budget_said = True
                 over, budget = True, e.budget
                 try:
-                    job = api.next_job(settings.machine, settings.agent, merges_only(kinds), project_id) \
+                    job = api.next_job(settings.machine, settings.agent, merges_only(kinds), project_id,
+                                       **_job_models(settings)) \
                         if merges_only(kinds) != [] else None
                 except (BudgetReached, ApiError):
                     job = None
@@ -540,7 +555,7 @@ def next_job(project: Optional[str] = typer.Option(None, "--project", help="Only
             fail(budget_message(budget), EXIT_BUDGET)
     try:
         job = api.next_job(settings.machine, settings.agent, _kinds(tickets_only, reviews_only), project_id, interactive=True,
-                           can=settings.can)
+                           can=settings.can, **_job_models(settings))
     except BudgetReached as e:
         fail(budget_message(e.budget), EXIT_BUDGET)
     except ApiError as e:

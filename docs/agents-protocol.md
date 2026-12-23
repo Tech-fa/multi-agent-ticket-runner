@@ -83,6 +83,10 @@ names are `browser`, `desktop` and `mobile`; unknown ones are ignored. A ticket 
 offered only to an agent that can do all of them, and the review brief carries the instructions. Without `can`
 (an older trun) an agent reviews only tickets that need nothing extra. A ticket nobody can test waits in review.
 
+`model` and `review_model` (optional, at most 100 characters) are the models this agent will use. The server
+stores them on the run so the board can show which model is working on the ticket. A later usage report may
+replace `model` with the one the agent actually used.
+
 ## The job
 
 ```json

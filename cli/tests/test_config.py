@@ -169,3 +169,13 @@ def test_next_job_sends_can_only_when_set(trun_home, monkeypatch):
     api.next_job("laptop", "claude")
     api.next_job("laptop", "claude", can=["browser"])
     assert "can" not in bodies[0] and bodies[1]["can"] == ["browser"]
+
+
+def test_next_job_sends_models_only_when_set(trun_home, monkeypatch):
+    api = client.Api("https://t.example", "tok")
+    bodies = []
+    monkeypatch.setattr(client.Api, "_request", lambda self, method, path, body=None: bodies.append(body) or None)
+    api.next_job("laptop", "claude")
+    api.next_job("laptop", "claude", model="opus", review_model="haiku")
+    assert "model" not in bodies[0] and "review_model" not in bodies[0]
+    assert bodies[1]["model"] == "opus" and bodies[1]["review_model"] == "haiku"
