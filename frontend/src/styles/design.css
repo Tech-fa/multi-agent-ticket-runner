@@ -24,11 +24,12 @@
     background: var(--paper);
     cursor: pointer;
 }
-.design-theme input { justify-self: start; margin: 0; }
+.design-theme input { justify-self: start; width: auto; margin: 0; }
 .design-theme.chosen { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .design-preview { height: 36rem; }
 
 /* Form controls on this card follow the same tokens as style.css (inputs, buttons, checkboxes). */
 .design-form label:not(.check):not(.design-theme) { display: grid; gap: 0.25rem; }
-.design-form .check { font-weight: 600; }
+.design-form .check { display: flex; align-items: flex-start; gap: 0.45rem; font-weight: 600; }
+.design-form .check input[type="radio"] { width: auto; flex: none; }
 .design-form button[type="submit"] { justify-self: start; }
