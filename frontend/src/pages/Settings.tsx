@@ -13,6 +13,7 @@ import type { ExportFile, GitHubView, JoinRequest, Member, Project, ProjectDetai
 import { useRun } from '../useRun'
 import { GitHubAccess } from '../components/GitHubAccess'
 import { useDesign } from '../design'
+import { NewProjectForm } from './NewProject'
 
 const SECTIONS = [
   { id: 'general', label: 'General' },
@@ -94,7 +95,7 @@ export function SettingsPage() {
         <main className="page">
           <h1>New project</h1>
           <PageFlash />
-          <ProjectForm key="new" isAdmin={isAdmin} />
+          <NewProjectForm />
         </main>
       </Shell>
     )

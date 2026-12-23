@@ -184,9 +184,11 @@ def test_errors_are_clean_and_carry_no_token():
 def test_clean_github_repo():
     assert clean_github_repo(" acme/shop ") == "acme/shop"
     assert clean_github_repo("https://github.com/Acme/shop.git") == "Acme/shop"
+    assert clean_github_repo("https://github.com/acme/shop/tree/main") == "acme/shop"
+    assert clean_github_repo("https://github.com/acme/shop?tab=readme") == "acme/shop"
     assert clean_github_repo("git@github.com:acme/shop.git") == "acme/shop"
     assert clean_github_repo("") == ""
-    for bad in ("acme", "acme/shop/x", "-acme/shop", "acme/..", "ac me/shop"):
+    for bad in ("acme", "-acme/shop", "acme/..", "ac me/shop"):
         with pytest.raises(ValueError):
             clean_github_repo(bad)
 
@@ -218,10 +220,28 @@ def test_create_project_with_repo_not_installed_is_400_with_install_url(client, 
     assert r.status_code == 400
     body = r.json()
     assert body["install_url"] == f"https://github.com/apps/{SLUG}/installations/new"
-    assert body["install_url"] in body["error"] and body["github_repo"] == "acme/shop"
+    assert "not installed" in body["error"] and "check again" in body["error"] and body["github_repo"] == "acme/shop"
     assert client.get("/api/projects").json()["projects"] == []  # nothing was created
     r = client.post("/api/projects", json={"name": "Shop", "github_repo": "not a repo"}, headers=h)
     assert r.status_code == 400 and "owner/name" in r.json()["error"]
+
+
+def test_check_github_app_install_without_creating_a_project(client, app_env):
+    app_env.routes.update(repo_routes("acme/shop", installed=False))
+    r = client.get("/api/github/install", params={"github_repo": "https://github.com/acme/shop"})
+    assert r.status_code == 401
+    h = sign_in(client)
+    r = client.get("/api/github/install", params={"github_repo": "https://github.com/acme/shop"}, headers=h)
+    assert r.status_code == 400
+    body = r.json()
+    assert body["install_url"] == f"https://github.com/apps/{SLUG}/installations/new"
+    assert "not installed" in body["error"] and body["github_repo"] == "acme/shop"
+    assert client.get("/api/projects").json()["projects"] == []
+    app_env.routes.update(repo_routes("acme/shop"))
+    r = client.get("/api/github/install", params={"github_repo": "acme/shop"}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["installed"] is True and r.json()["github_repo"] == "acme/shop"
+    assert client.get("/api/projects").json()["projects"] == []
 
 
 def test_create_without_app_configured_refuses_a_repo(client):
@@ -234,7 +254,7 @@ def test_create_without_app_configured_refuses_a_repo(client):
 def test_create_project_installed_stores_repo_config_and_skills(client, app_env):
     app_env.routes.update(_shop_routes())
     h = sign_in(client)
-    r = client.post("/api/projects", json={"name": "Shop", "key_prefix": "S", "github_repo": "https://github.com/acme/shop"}, headers=h)
+    r = client.post("/api/projects", json={"name": "Shop", "key_prefix": "S", "github_repo": "https://github.com/acme/shop/tree/main"}, headers=h)
     assert r.status_code == 201, r.text
     project = r.json()["project"]
     assert project["github_repo"] == "acme/shop" and project["installed"] is True and project["review_threshold"] == 3

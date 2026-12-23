@@ -180,7 +180,7 @@ projects the server runs itself.
   accepted too; `""` unlinks it). The server checks that the App is installed on it
   (`GET /repos/{owner}/{name}/installation`):
   - not installed: 400
-    `{error: "The GitHub App is not installed on acme/shop. Install it: <url>", install_url: "https://github.com/apps/<slug>/installations/new", github_repo}`,
+    `{error: "The GitHub App is not installed on acme/shop. Install it on GitHub, then check again.", install_url: "https://github.com/apps/<slug>/installations/new", github_repo}`,
     and nothing is saved;
   - the App is not configured on this server: 400 with a message;
   - installed: the installation id is stored, and ticket-runner.yml is read right away.

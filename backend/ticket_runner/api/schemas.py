@@ -78,7 +78,7 @@ class ProjectCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=80, examples=["Shop"])
     github_repo: Optional[str] = Field(
         None, examples=["acme/shop"],
-        description="owner/name (a github.com URL or a trailing .git is accepted). The ticket-runner GitHub App must be "
+        description="owner/name (a github.com URL, a trailing .git, or extra path is accepted). The ticket-runner GitHub App must be "
                     "installed on it: otherwise 400 with install_url. When the App is not configured on this server, "
                     "a repository cannot be linked yet (400). Empty or left out: no repository yet (link it later).")
     base_branch: Optional[str] = Field("main", description="The branch pull requests target. Default main.")
@@ -89,6 +89,8 @@ class ProjectCreateIn(BaseModel):
     needs_design: Optional[bool] = Field(True, description="The project has a UI and starts with a design theme (docs/design.md): "
                                          "until it is ready, implement tickets wait for the design ticket. false for "
                                          "projects with no UI (an API, a library). Default true; can be changed later.")
+    human_interview: Optional[bool] = Field(None, description="When on, pull requests target the testing branch before merging to the base branch.")
+    testing_branch: Optional[str] = Field(None, description="Required when human_interview is on.")
     directory: Optional[str] = Field(None, deprecated=True, description="A checkout on the server." + LEGACY)
     checkout_skill: Optional[str] = Field(None, deprecated=True, description="A skill file inside directory." + LEGACY)
     cypress_directory: Optional[str] = Field(None, deprecated=True, description="A Cypress tests checkout on the server." + LEGACY)
