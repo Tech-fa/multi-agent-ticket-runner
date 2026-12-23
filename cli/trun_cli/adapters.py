@@ -329,7 +329,7 @@ class CodexAdapter(Adapter):
             if kind == "item.started" and itype == "command_execution":
                 return [tool_line("shell", _short_args({"command": item.get("command")}))]
             if kind == "item.completed" and itype == "file_change":
-                paths = [str(c.get("path")) for c in item.get("changes") or [] if isinstance(c, dict)]
+                paths = [scrub_host_paths(str(c.get("path"))) for c in item.get("changes") or [] if isinstance(c, dict)]
                 return [tool_line("edit", {"path": ", ".join(paths)[:500]})] if paths else []
             return []
         if kind in ("error", "turn.failed"):

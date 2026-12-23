@@ -534,7 +534,8 @@ class JobRunner:
                             "Continue the existing branch and pull request.")
         elif why == "max":
             note = (f"The agent ran longer than {int(self._max_seconds() // 60)} minutes and was stopped. "
-                    "The last lines of its log:\n" + self.api.scrub(tail(self.ws.log) if self.ws else ""))
+                    "The last lines of its log:\n"
+                    + self.api.scrub(scrub_host_paths(tail(self.ws.log) if self.ws else "")))
             try:
                 self.api.report_need_help(self.run_id, note[-3900:], self.usage())
                 self.outcome = "need help: over the time limit"
@@ -544,7 +545,7 @@ class JobRunner:
         elif code == 0:
             self._give_back("The agent ended without reporting. Continue the existing branch and pull request.")
         else:
-            last = self.api.scrub(tail(self.ws.log, 15) if self.ws else "")
+            last = self.api.scrub(scrub_host_paths(tail(self.ws.log, 15) if self.ws else ""))
             self._give_back(f"The agent exited with code {code} without reporting. The last lines of its log:\n{last}")
 
     def _reported_directly(self) -> bool:
