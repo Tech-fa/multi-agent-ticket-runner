@@ -4,6 +4,7 @@ import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, messageOf } from '../api'
+import { Dialog } from '../components/Dialog'
 import { Shell } from '../components/Shell'
 import { useSession, useTitle } from '../hooks'
 import type { Membership } from '../types'
@@ -78,6 +79,7 @@ function JoinForm({ projects }: { projects: Directory['projects'] }) {
 function Current({ membership }: { membership: Membership }) {
   const { run, busy } = useRun()
   const pending = membership.status === 'pending'
+  const [confirmLeave, setConfirmLeave] = useState(false)
   const leave = () => run(() => api.post(`/api/projects/${membership.project_id}/leave`))
 
   return (
@@ -93,9 +95,48 @@ function Current({ membership }: { membership: Membership }) {
         <>
           <p>You are {membership.role === 'owner' ? 'an owner' : 'a member'} of this project.{membership.role === 'member' ? ' You can read everything; its owners change tickets and requirements.' : ''}</p>
           <p><Link to={`/projects/${membership.project_id}/board`}>Open the board</Link></p>
-          <button type="button" className="danger" disabled={busy} onClick={() => void leave()}>Leave {membership.project_name}</button>
+          <button type="button" className="danger" disabled={busy} onClick={() => setConfirmLeave(true)}>Leave {membership.project_name}</button>
+          {confirmLeave && (
+            <LeaveDialog
+              projectName={membership.project_name}
+              busy={busy}
+              onClose={() => setConfirmLeave(false)}
+              onConfirm={async () => {
+                const result = await leave()
+                if (result !== undefined) {
+                  setConfirmLeave(false)
+                }
+              }}
+            />
+          )}
         </>
       )}
     </section>
+  )
+}
+
+function LeaveDialog({ projectName, busy, onClose, onConfirm }: {
+  projectName: string
+  busy: boolean
+  onClose: () => void
+  onConfirm: () => Promise<void>
+}) {
+  async function confirm(event: FormEvent) {
+    event.preventDefault()
+    await onConfirm()
+  }
+
+  return (
+    <Dialog title={`Leave ${projectName}?`} onClose={onClose}>
+      <form className="modal-form" onSubmit={(e) => void confirm(e)}>
+        <div className="modal-body">
+          <p>You will leave <strong>{projectName}</strong>. You can ask to join again later; its owners decide.</p>
+          <div className="modal-actions">
+            <button type="button" className="ghost" onClick={onClose} data-autofocus>Cancel</button>
+            <button type="submit" className="danger" disabled={busy}>Leave {projectName}</button>
+          </div>
+        </div>
+      </form>
+    </Dialog>
   )
 }
