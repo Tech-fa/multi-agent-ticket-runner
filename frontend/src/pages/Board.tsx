@@ -1,7 +1,7 @@
 // The board: banners, the epic bar, columns (including Human approval), and the ticket, import and stop dialogs. Polls every 10 s,
 // since agents pick up tickets at any time.
 
-import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, messageOf, seg } from '../api'
@@ -17,6 +17,30 @@ import { ImportDialog } from './ImportDialog'
 import { EpicDialog } from './EpicDialog'
 import { TicketDialog } from './TicketDialog'
 import { TicketView } from './TicketView'
+
+/** Scroll a card inside its column. The page and the board stay put, aside from bringing the column into view sideways. */
+function scrollCardInColumn(el: HTMLElement) {
+  const column = el.closest('.column')
+  if (column instanceof HTMLElement) {
+    const colRect = column.getBoundingClientRect()
+    const elRect = el.getBoundingClientRect()
+    const next = column.scrollTop + (elRect.top - colRect.top) - (column.clientHeight / 2) + (elRect.height / 2)
+    column.scrollTo({ top: Math.max(0, next) })
+    const board = column.closest('.board')
+    if (board instanceof HTMLElement) {
+      const boardRect = board.getBoundingClientRect()
+      const nextCol = column.getBoundingClientRect()
+      if (nextCol.left < boardRect.left) {
+        board.scrollLeft -= boardRect.left - nextCol.left
+      } else if (nextCol.right > boardRect.right) {
+        board.scrollLeft += nextCol.right - boardRect.right
+      }
+    }
+  }
+  window.scrollTo(0, 0)
+  document.documentElement.scrollTop = 0
+  document.body.scrollTop = 0
+}
 
 /** Where a dragged card should land: insert-before or insert-after the target, as a 1-based place. */
 function dropPosition(fromPos: number, targetPos: number, after: boolean): number {
@@ -73,11 +97,17 @@ export function BoardPage() {
   const loaded = data !== undefined
   const cardAnchorBoard = (data?.columns ?? []).flatMap((col) => col.tickets.map((t) => t.key)).join('\0')
   const scrolledToHash = useRef('')
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!hash.startsWith('#card-') && !hash.startsWith('#answer-')) {
       scrolledToHash.current = ''
       return
     }
+    const keepPageStill = () => {
+      window.scrollTo(0, 0)
+      document.documentElement.scrollTop = 0
+      document.body.scrollTop = 0
+    }
+    keepPageStill()
     const q = new URLSearchParams(location.search)
     if (q.has('edit') || q.has('new') || q.has('bug_of') || q.has('form')) {
       q.delete('edit')
@@ -101,11 +131,16 @@ export function BoardPage() {
       return
     }
     scrolledToHash.current = hash
-    el.scrollIntoView({ block: 'center' })
+    scrollCardInColumn(el)
     if (id.startsWith('answer-')) {
-      el.focus()
+      el.focus({ preventScroll: true })
     }
     navigate({ pathname: location.pathname, search: location.search, hash: '' }, { replace: true })
+    keepPageStill()
+    window.requestAnimationFrame(keepPageStill)
+    window.setTimeout(keepPageStill, 0)
+    window.setTimeout(keepPageStill, 50)
+    window.setTimeout(keepPageStill, 200)
   }, [hash, loaded, cardAnchorBoard, location.pathname, location.search, navigate])
 
   function setQuery(next: Record<string, string>, hashKey = '') {

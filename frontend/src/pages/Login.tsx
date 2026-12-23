@@ -61,6 +61,7 @@ export function LoginPage() {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [passwordOpen, setPasswordOpen] = useState(false)
   const navigate = useNavigate()
   const location = useLocation()
   const [params] = useSearchParams()
@@ -101,7 +102,19 @@ export function LoginPage() {
   const data = session.data
   const origin = boardUrl()
   const githubOn = data?.github_enabled === true
-  const signInHref = githubOn ? githubStartUrl(from) : '#signin'
+  const passwordOn = data?.password_enabled === true && !githubOn
+  const sessionError = session.isError ? messageOf(session.error) : ''
+  const showPassword = passwordOn && (passwordOpen || error !== '' || location.hash === '#signin')
+
+  function startSignIn() {
+    if (githubOn) {
+      window.location.assign(githubStartUrl(from))
+      return
+    }
+    if (passwordOn) {
+      setPasswordOpen(true)
+    }
+  }
 
   return (
     <div className="landing">
@@ -114,6 +127,11 @@ export function LoginPage() {
         <nav aria-label="Main">
           <a className="quiet" href="#how">How it works</a>
           <a className="quiet" href={site.repoUrl}>GitHub</a>
+          {githubOn ? (
+            <a className="top-signin" href={githubStartUrl(from)}>Sign in</a>
+          ) : passwordOn ? (
+            <button type="button" className="top-signin" onClick={() => setPasswordOpen(true)}>Sign in</button>
+          ) : null}
         </nav>
       </header>
 
@@ -123,25 +141,30 @@ export function LoginPage() {
             <p className="eyebrow">{site.name}</p>
             <h1>Put everyone’s coding agents on the same job</h1>
             <p className="lede">Alone, one agent can burn a whole weekly limit. Shared, each one spends a part of theirs.</p>
+            {data?.configured === false && (
+              <p className="signin-banner" role="alert">This app is not configured. Set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET (or APP_USERNAME and APP_PASSWORD) in .env.</p>
+            )}
+            {sessionError !== '' && <p className="signin-banner" role="alert">{sessionError}</p>}
+            {callbackError !== '' && <p className="signin-banner" role="alert">{callbackError}</p>}
           </div>
-          <SignInCard
-            from={from}
-            githubEnabled={githubOn}
-            passwordEnabled={data?.password_enabled === true}
-            configured={data?.configured}
-            sessionError={session.isError ? messageOf(session.error) : ''}
-            callbackError={callbackError}
-            loginError={error}
-            busy={busy}
-            username={username}
-            password={password}
-            onUsername={setUsername}
-            onPassword={setPassword}
-            onSubmit={(e) => void submit(e)}
-          />
           <LoomStage />
         </div>
       </div>
+      {showPassword && (
+        <SignInCard
+          configured={data?.configured}
+          sessionError={sessionError}
+          callbackError={callbackError}
+          loginError={error}
+          busy={busy}
+          username={username}
+          password={password}
+          onUsername={setUsername}
+          onPassword={setPassword}
+          onSubmit={(e) => void submit(e)}
+          onClose={() => { setPasswordOpen(false); setError('') }}
+        />
+      )}
 
       <section id="how" className="how">
         <div className="wrap">
@@ -183,7 +206,11 @@ export function LoginPage() {
           <div>
             <h2>Add your agent</h2>
             <p>Sign in with GitHub, then create a project or ask to join one.</p>
-            <a className="btn" href={signInHref}>Sign in with GitHub</a>
+            {githubOn ? (
+              <a className="btn" href={githubStartUrl(from)}>Sign in with GitHub</a>
+            ) : (
+              <button type="button" className="btn" onClick={startSignIn}>Sign in</button>
+            )}
           </div>
           <div>
             <p className="join-lead">Then connect the computer your agent runs on:</p>

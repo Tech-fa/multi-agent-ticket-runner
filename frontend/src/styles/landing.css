@@ -170,7 +170,7 @@ body.landing-page {
   letter-spacing: -0.022em;
 }
 .landing .brand img { width: 28px; height: 28px; border-radius: 7px; }
-.landing .top nav { display: flex; gap: 28px; }
+.landing .top nav { display: flex; align-items: center; gap: 28px; }
 .landing .quiet {
   font-size: 12px;
   line-height: 1;
@@ -178,6 +178,30 @@ body.landing-page {
   color: rgb(245 245 247 / 0.8);
 }
 .landing .quiet:hover { color: var(--white); }
+.landing .top-signin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 4px 12px;
+  border-radius: 980px;
+  background: var(--blue);
+  color: var(--white);
+  font-size: 12px;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.landing .top-signin:hover { background: var(--blue-hover); }
+.landing .top-signin:active { background: var(--blue-press); }
+.landing .signin-banner {
+  max-width: 36ch;
+  margin: 12px 0 0;
+  color: #ffb4ab;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+}
 
 
 .landing .hero {
@@ -595,14 +619,29 @@ html:has(.landing) { scroll-behavior: auto; }
 .landing .loom-canvas canvas { transition: none; }
 }
 
-/* Sign-in card: between the headline and the looms, then over the looms from 1001px. */
+/* Break-glass sign-in, only when GitHub is off: a dialog, so the looms stay visible. */
+.landing .signin-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+.landing .signin-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgb(0 0 0 / 0.55);
+}
 .landing .signin {
+  position: relative;
+  z-index: 1;
   width: min(360px, 100%);
-  margin: 8px auto 20px;
+  margin: 0;
   padding: 28px 24px 22px;
   border: 1px solid rgb(255 255 255 / 0.18);
   border-radius: 22px;
-  background: rgb(28 28 30 / 0.78);
+  background: rgb(28 28 30 / 0.92);
   color: var(--paper);
   text-align: center;
   backdrop-filter: saturate(160%) blur(18px);
@@ -628,38 +667,6 @@ html:has(.landing) { scroll-behavior: auto; }
   font-weight: 500;
   line-height: 1.35;
 }
-.landing .signin-github {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 44px;
-  margin-top: 18px;
-  padding: 11px 18px;
-  border-radius: 980px;
-  background: var(--blue);
-  color: var(--white);
-  font-family: var(--display);
-  font-size: 17px;
-  font-weight: 400;
-  line-height: 1.17648;
-  letter-spacing: -0.022em;
-}
-.landing .signin-github:hover { background: var(--blue-hover); }
-.landing .signin-github:active { background: var(--blue-press); }
-.landing .signin-admin {
-  display: inline-block;
-  margin-top: 12px;
-  padding: 4px 2px;
-  color: var(--muted-on-dark);
-  font-size: 12px;
-  letter-spacing: -0.01em;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  cursor: pointer;
-}
-.landing .signin-admin:hover { color: var(--paper); }
 .landing .signin form {
   display: grid;
   gap: 8px;
@@ -694,29 +701,9 @@ html:has(.landing) { scroll-behavior: auto; }
 }
 .landing .signin form button:hover { background: var(--blue-hover); }
 .landing .signin form button:disabled { opacity: 0.55; }
-.landing .signin-note {
-  margin: 14px 0 0;
-  font-size: 12px;
-  line-height: 1.35;
-  letter-spacing: -0.01em;
-  color: var(--muted-on-dark);
-}
-
-@media (min-width: 1001px) {
-  .landing .hero-main { position: relative; }
-  .landing .signin {
-    position: absolute;
-    left: 50%;
-    top: calc(100% - 340px);
-    bottom: auto;
-    z-index: 4;
-    width: 320px;
-    margin: 0;
-    transform: translateX(-50%);
-  }
-}
 
 @media (max-width: 700px) {
+  .landing .top nav { gap: 16px; }
   .landing .signin { width: 100%; padding: 24px 20px 20px; }
   .landing .signin h2 { font-size: 22px; }
 }

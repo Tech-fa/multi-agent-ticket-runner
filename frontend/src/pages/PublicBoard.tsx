@@ -12,6 +12,7 @@ import type { PublicBoard as PublicBoardData } from '../types'
 const UNAVAILABLE = 'This board is not available.'
 
 export function PublicChrome({ children }: { children: ReactNode }) {
+  const session = useSession()
   useEffect(() => {
     document.body.className = 'landing-page public-board'
     let robots = document.querySelector('meta[name="robots"]')
@@ -36,6 +37,7 @@ export function PublicChrome({ children }: { children: ReactNode }) {
           <nav aria-label="Main">
             <a className="quiet" href="/">How it works</a>
             <a className="quiet" href={site.repoUrl}>GitHub</a>
+            {session.data?.signed_in !== true && <a className="top-signin" href="/login">Sign in</a>}
           </nav>
         </header>
       </div>
