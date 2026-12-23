@@ -476,7 +476,8 @@ def test_spa_is_served_with_a_fallback_when_built(env, monkeypatch):
 
     c = TestClient(create_app())
     assert c.get("/").text.startswith("<!doctype html>")
-    assert c.get("/projects/3/board").text.startswith("<!doctype html>")
+    missing = c.get("/projects/3/board")
+    assert missing.status_code == 404 and missing.text.startswith("<!doctype html>")
     assert c.get("/assets/app.js").text == "console.log(1)"
     assert c.get("/../../secret").text.startswith("<!doctype html>")
     r = c.get("/api/nope")

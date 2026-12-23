@@ -252,3 +252,37 @@ dialog.modal .modal-body > p { margin: 0; }
 /* A person's access to the project's GitHub repository (components/GitHubAccess.tsx). */
 .chip-access { background: #e3fcef; color: #006644; }
 .chip-access-missing { background: #ffeceb; color: var(--danger); }
+
+.share-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.share-row code { word-break: break-all; }
+.share-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
+body.public-board { min-height: 100vh; background: #000; color: #f5f5f7; }
+.public-shell { display: flex; flex-direction: column; min-height: 100vh; }
+.public-main { padding: 1.25rem var(--hero-edge, 1rem) 2rem; display: grid; gap: 0.75rem; min-width: 0; color: #1d1d1f; background: #f5f5f7; flex: 1; }
+.public-main h1 { margin: 0; font-size: clamp(1.6rem, 4vw, 2.2rem); letter-spacing: -0.03em; }
+.public-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.public-card {
+    display: grid;
+    gap: 0.25rem;
+    width: 100%;
+    text-align: left;
+    padding: 0.65rem 0.7rem;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 0.35rem;
+    color: inherit;
+    font: inherit;
+}
+button.public-card { cursor: pointer; }
+.public-key { font-size: 0.75rem; color: var(--muted); font-weight: 650; }
+.public-title { font-weight: 600; }
+.share-ticket { display: grid; gap: 0.5rem; }
+.share-ticket h3 { margin: 0.5rem 0 0; font-size: 0.95rem; }
+.pre-line { white-space: pre-wrap; }
+
+@media (max-width: 40rem) {
+    .public-columns { flex-direction: column; overflow-x: visible; }
+    .public-columns .column { flex: 1 1 auto; width: 100%; }
+    .public-main { padding: 0.75rem; }
+}

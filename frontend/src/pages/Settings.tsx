@@ -9,7 +9,7 @@ import { DesignCard } from '../components/Design'
 import { Avatar, Shell } from '../components/Shell'
 import { useSession, useTitle } from '../hooks'
 import { useFlash } from '../flashContext'
-import type { ExportFile, GitHubView, JoinRequest, Member, Project, ProjectDetail, ProjectDocument, SkillContent } from '../types'
+import type { ExportFile, GitHubView, JoinRequest, Member, Project, ProjectDetail, ProjectDocument, Sharing, SkillContent } from '../types'
 import { useRun } from '../useRun'
 import { GitHubAccess } from '../components/GitHubAccess'
 import { useDesign } from '../design'
@@ -41,6 +41,7 @@ export function SettingsPage() {
         {detail.data && (
           <>
             <ProjectForm key={'p' + detail.data.project.id + detail.data.project.updated_at} project={detail.data.project} checkouts={detail.data.checkouts} readOnly={!canEdit} isAdmin={isAdmin} />
+            {canEdit && <SharingCard projectId={projectId} />}
             <BudgetCard projectId={projectId} />
             {canEdit && <MemberList projectId={projectId} isAdmin={isAdmin} />}
             <GitHubPanel projectId={projectId} canEdit={canEdit} />
@@ -238,6 +239,67 @@ function ProjectForm({ project, checkouts = [], readOnly = false, isAdmin = fals
         <p className="hint">With a design theme, the first ticket is the design (a starter theme or one written from your description, under Design below), and other tickets wait until it is merged. Untick it for projects with no UI, such as an API or a library.</p>
         {!readOnly && <button type="submit" disabled={busy}>{project === undefined ? 'Create project' : 'Save'}</button>}
       </form>
+    </section>
+  )
+}
+
+function SharingCard({ projectId }: { projectId: number }) {
+  const sharing = useQuery({
+    queryKey: ['sharing', projectId],
+    queryFn: () => api.get<Sharing>(`/api/projects/${projectId}/sharing`),
+  })
+  const { run, busy } = useRun()
+  const data = sharing.data
+  const publicUrl = data?.public_url || (typeof window !== 'undefined' ? window.location.origin + `/projects/${projectId}/board` : '')
+
+  async function copy(text: string) {
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      // The address is still on the page to copy by hand.
+    }
+  }
+
+  return (
+    <section className="editor" id="sharing">
+      <h2>Public board</h2>
+      {sharing.isError && <p className="error" role="alert">{messageOf(sharing.error)}</p>}
+      {data && (
+        <>
+          <label className="check" htmlFor="public-board">
+            <input
+              id="public-board"
+              type="checkbox"
+              checked={data.public_board}
+              disabled={busy}
+              onChange={(e) => void run(() => api.put(`/api/projects/${projectId}/public-board`, { enabled: e.target.checked }))}
+            />
+            Public board
+          </label>
+          {data.public_board && (
+            <p className="share-row">
+              <code>{data.public_url || publicUrl}</code>
+              <button type="button" className="secondary" onClick={() => void copy(data.public_url || publicUrl)}>Copy</button>
+            </p>
+          )}
+          <p className="hint">Visitors see the project name, the column names and counts, and each ticket&apos;s key, title and priority.</p>
+          <h2>Share a view-only link</h2>
+          {data.share_url === '' ? (
+            <button type="button" disabled={busy} onClick={() => void run(() => api.post(`/api/projects/${projectId}/share-link`))}>Create link</button>
+          ) : (
+            <>
+              <p className="share-row">
+                <code>{data.share_url}</code>
+                <button type="button" className="secondary" onClick={() => void copy(data.share_url)}>Copy</button>
+              </p>
+              <p className="share-actions">
+                <button type="button" disabled={busy} onClick={() => void run(() => api.post(`/api/projects/${projectId}/share-link/replace`))}>Replace link</button>
+                <button type="button" className="danger" disabled={busy} onClick={() => void run(() => api.del(`/api/projects/${projectId}/share-link`))}>Turn off</button>
+              </p>
+            </>
+          )}
+        </>
+      )}
     </section>
   )
 }

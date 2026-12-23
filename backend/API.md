@@ -40,7 +40,8 @@ so client routes work. Everything under `/api/` is JSON. It replaces the PHP pag
 - **Bodies:** JSON, unless an endpoint says multipart. `confirm` is a query parameter: `?confirm=yes`
   (or `1`/`true`).
 - Every route needs a login except `/api/session*`, `/api/auth/*`, `POST /api/device/start`,
-  `POST /api/device/token` and `POST /api/github/webhook` (signature-checked instead).
+  `POST /api/device/token`, `POST /api/github/webhook` (signature-checked instead),
+  `GET /api/public/projects/{id}/board`, `GET /api/share/{code}` and `GET /api/share/{code}/tickets/{key}`.
 
 ## Roles
 
@@ -62,11 +63,11 @@ Project-scoped responses carry the caller's `role` (`admin`|`owner`|`member`), `
 
 | Who | Routes |
 |---|---|
-| anyone | `GET /api/session`, `POST /api/session/login\|logout`, `GET /api/auth/github/*`, `POST /api/device/start\|token`, `POST /api/github/webhook` (HMAC) |
+| anyone | `GET /api/session`, `POST /api/session/login\|logout`, `GET /api/auth/github/*`, `POST /api/device/start\|token`, `POST /api/github/webhook` (HMAC), `GET /api/public/projects/{id}/board`, `GET /api/share/{code}`, `GET /api/share/{code}/tickets/{key}` |
 | signed in | `GET /api/projects` (only visible ones), `GET /api/projects/directory`, `POST /api/projects/{id}/join\|leave`, `/api/tokens*`, `GET /api/device`, `POST /api/device/approve`, `GET /api/jobs/mine`, the caller's own runs under `/api/jobs/{run_id}/*` |
 | member+ (jobs) | `POST /api/jobs/next` for their approved project (the admin: any project) |
 | member+ | `GET` board, ticket-form, ticket, ticket history, chat, map, requirements, project detail, style, style-page, members, file download, github, skills, proposals (members: their own); propose ticket create/edit/delete/requeue, requirement writes, import, drafts queue; `GET export/requirements`, `export/backlog`; withdraw their own proposal; `GET /api/me/proposals` |
-| owner+ | `PUT /api/projects/{id}` and parallel/auto-approve/cypress-directory, start/stop, documents, style writes, `POST github/refresh`, `GET export`, ticket create/edit/delete/move/requeue/stop/assignee directly, file upload/delete, import, requirement writes, drafts queue/accept/discard/retry, approve/reject proposals |
+| owner+ | `PUT /api/projects/{id}` and parallel/auto-approve/cypress-directory, start/stop, documents, style writes, `POST github/refresh`, `GET export`, ticket create/edit/delete/move/requeue/stop/assignee directly, file upload/delete, import, requirement writes, drafts queue/accept/discard/retry, approve/reject proposals, public board and share-link switches |
 | admin | `POST /api/projects`, `DELETE /api/projects/{id}`, `/api/admin/requests*`, `PUT\|DELETE /api/projects/{id}/members/{user_id}` |
 
 ## Session and sign-in
@@ -334,6 +335,42 @@ dod, requirements, criteria: [{id, criterion, verification, threshold, covers}],
 | GET | `/api/tickets/{key}/chat` | | `{ticket: {key, summary, status, project_id}, entries: [{role: agent\|you\|tool\|note, text}]}` |
 
 For a member, create, edit, delete and requeue return 202 `{proposal, notice}` instead (see Proposals).
+
+## Public boards and share links
+
+Both are off by default. Existing projects stay private. These reads need no login, never run `reconcile_runner`,
+and never change the session's current project. They are built from a short list of allowed fields: they do not
+reuse the signed-in board or `ticket_out()`. A private project's public address, and a wrong, replaced or
+turned-off share link, all answer 404 `{"error": "This board is not available."}`. The HTML pages for those
+addresses also answer 404 with *This board is not available*. The same address is limited
+per client (429). Responses carry `X-Robots-Tag: noindex`. Share-link responses also send `Referrer-Policy: no-referrer`.
+Share codes are at least 128 bits and are not written to logs.
+
+`GET /api/public/projects/{id}/board` (only when the owner turned the public board on):
+
+```
+{name, columns: [{name, count, tickets: [{key, title, priority}]}]}
+```
+
+`GET /api/share/{code}` signed out: `{name, columns: [{name, count, tickets: [{key, title, priority}]}]}`.
+Signed in: `{redirect: "/projects/{id}/board"}`.
+
+`GET /api/share/{code}/tickets/{key}` signed out:
+
+```
+{key, title, details, status, priority, epic, dependencies: [keys], goal,
+ scope: {in: [], out: []}, acceptance_criteria: [{id, criterion, verification, threshold}]}
+```
+
+A blocked ticket has `status: "Blocked"` and no note. Signed in: `{redirect}` to the same ticket on the real board.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/api/projects/{id}/sharing` | | `{public_board, public_url, share_url}`. Owner+. Empty URLs when off |
+| PUT | `/api/projects/{id}/public-board` | `{enabled}` | same. Owner+. Takes effect on the next request |
+| POST | `/api/projects/{id}/share-link` | | same. Owner+. 400 when a link is already on |
+| POST | `/api/projects/{id}/share-link/replace` | | same. Owner+. The old code stops working |
+| DELETE | `/api/projects/{id}/share-link` | | same. Owner+. The link stops working on the next request |
 
 `Event` = `{id, project_id, ticket_key, kind, label, detail: object, user: {id, login, avatar_url}|null, created_at}`.
 Kinds: `proposal_created|proposal_approved|proposal_rejected|proposal_withdrawn`, and the changes themselves,

@@ -723,3 +723,57 @@ class DesignSetIn(WhyFields):
     """One of the two."""
     theme: Optional[str] = Field(None, description="A starter theme id (GET /api/design-themes).")
     description: Optional[str] = Field(None, description="Your own theme, in words.")
+
+
+# --- public boards and share links ------------------------------------------------------------------------------
+
+class PublicTicketOut(BaseModel):
+    key: str
+    title: str
+    priority: str
+
+
+class PublicColumnOut(BaseModel):
+    name: str
+    count: int
+    tickets: list[PublicTicketOut]
+
+
+class PublicBoardOut(BaseModel):
+    name: str
+    columns: list[PublicColumnOut]
+
+
+class ShareScopeOut(BaseModel):
+    in_: list[str] = Field(alias="in")
+    out: list[str]
+
+
+class ShareCriterionOut(BaseModel):
+    id: str
+    criterion: str
+    verification: str
+    threshold: str
+
+
+class ShareTicketOut(BaseModel):
+    key: str
+    title: str
+    details: str
+    status: str
+    priority: str
+    epic: str
+    dependencies: list[str]
+    goal: str
+    scope: ShareScopeOut
+    acceptance_criteria: list[ShareCriterionOut]
+
+
+class PublicBoardIn(BaseModel):
+    enabled: bool
+
+
+class SharingOut(BaseModel):
+    public_board: bool
+    public_url: str = Field(description="The board address when the board is public, else empty.")
+    share_url: str = Field(description="The view-only link when one is on, else empty.")

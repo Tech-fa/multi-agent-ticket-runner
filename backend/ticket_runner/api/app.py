@@ -6,7 +6,9 @@ Run: .venv/bin/uvicorn ticket_runner.api.app:app --port 8000
 from __future__ import annotations
 
 import json
+import logging
 import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -22,15 +24,39 @@ from .. import cliversion
 from ..config import boot
 from ..db import Connection, close_pools
 from ..version import app_version
-from .deps import ApiError, Db, frontend_dist, ok
+from .deps import ApiError, Db, frontend_dist, ok, session_user
 from .routers import design as design_router
-from .routers import auth, budgets, files, github, imports, jobs, map as map_router, members, projects, proposals, requirements, session, style, tickets, tokens, usage
+from .routers import auth, budgets, files, github, imports, jobs, map as map_router, members, projects, proposals, requirements, session, sharing, style, tickets, tokens, usage
 from . import openapi
 from .session import SessionMiddleware, secret_key
 
 # web_start()'s CSP, plus data: images, GitHub avatars and no plugins. The SPA has no inline script or style.
 SPA_CSP = ("default-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; style-src 'self'; form-action 'self'; base-uri 'none'; "
            "object-src 'none'; frame-ancestors 'none'")
+
+_SHARE_IN_LOG = re.compile(r"(/(?:api/)?share/)[A-Za-z0-9_-]+")
+_BOARD_PATH = re.compile(r"^projects/([1-9][0-9]*)/board/?$")
+_SHARE_PATH = re.compile(r"^share/([A-Za-z0-9_-]+)/?$")
+
+
+class _RedactShareCodes(logging.Filter):
+    """Share codes sit in the URL. Keep them out of access logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            record.msg = _SHARE_IN_LOG.sub(r"\1[redacted]", record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(_SHARE_IN_LOG.sub(r"\1[redacted]", a) if isinstance(a, str) else a for a in record.args)
+        elif isinstance(record.args, dict):
+            record.args = {k: (_SHARE_IN_LOG.sub(r"\1[redacted]", v) if isinstance(v, str) else v)
+                           for k, v in record.args.items()}
+        return True
+
+
+def _install_share_log_filter() -> None:
+    filt = _RedactShareCodes()
+    for name in ("uvicorn.access", "uvicorn.error", "uvicorn"):
+        logging.getLogger(name).addFilter(filt)
 
 
 class SecurityHeaders:
@@ -107,6 +133,7 @@ def _error(status: int, message: str):
 
 def create_app() -> FastAPI:
     boot()
+    _install_share_log_filter()
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         yield
@@ -152,6 +179,8 @@ def create_app() -> FastAPI:
     app.include_router(github.webhook_router)
     for module in (session, auth, members, tokens, github, projects, style, jobs, tickets, files, imports, requirements, proposals, map_router, usage, budgets):
         app.include_router(module.router)
+    app.include_router(sharing.router)
+    app.include_router(sharing.owner_router)
     app.include_router(tokens.device_router)
     app.include_router(design_router.router)  # design themes (docs/design.md)
 
@@ -191,13 +220,37 @@ def create_app() -> FastAPI:
         root = os.path.realpath(dist)
 
         @app.get("/{path:path}", include_in_schema=False)
-        async def spa(path: str):
+        async def spa(path: str, request: Request, db: Connection = Db):
             """A built file when it exists, else index.html so client routes load the app."""
             if path != "":
                 candidate = os.path.realpath(os.path.join(root, path))
                 if candidate.startswith(root + os.sep) and os.path.isfile(candidate):
                     return FileResponse(candidate)
-            return FileResponse(os.path.join(root, "index.html"), headers={"Cache-Control": "no-cache"})
+            headers = {"Cache-Control": "no-cache"}
+            status = 200
+            board = _BOARD_PATH.fullmatch(path)
+            share = _SHARE_PATH.fullmatch(path)
+            if board or share or path.startswith("share/"):
+                headers["X-Robots-Tag"] = "noindex"
+            if share or path.startswith("share/"):
+                headers["Referrer-Policy"] = "no-referrer"
+            # Signed-out visitors get 404 HTML for a private board or a dead share link, so the
+            # address looks the same as a missing project. Signed-in people still get the app:
+            # members see the real board, and a stranger sees Request to join.
+            if board is not None and session_user(db, request) is None:
+                from ..services.projects import project_by_id
+                from ..services.sharing import project_is_public
+
+                project = project_by_id(db, int(board.group(1)))
+                if project is None or not project_is_public(project):
+                    status = 404
+            elif share is not None or path.startswith("share/"):
+                from ..services.sharing import project_by_share_code
+
+                code = share.group(1) if share is not None else path.split("/", 1)[-1].rstrip("/")
+                if project_by_share_code(db, code) is None:
+                    status = 404
+            return FileResponse(os.path.join(root, "index.html"), headers=headers, status_code=status)
 
     app.add_middleware(SessionMiddleware, key=secret_key)
     app.add_middleware(SecurityHeaders)

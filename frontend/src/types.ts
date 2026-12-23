@@ -765,3 +765,39 @@ export interface TicketRuns {
   runs: TicketRun[]
   totals: UsageNumbers
 }
+
+export interface PublicTicket {
+  key: string
+  title: string
+  priority: string
+}
+
+export interface PublicColumn {
+  name: string
+  count: number
+  tickets: PublicTicket[]
+}
+
+export interface PublicBoard {
+  name: string
+  columns: PublicColumn[]
+}
+
+export interface ShareTicket {
+  key: string
+  title: string
+  details: string
+  status: string
+  priority: string
+  epic: string
+  dependencies: string[]
+  goal: string
+  scope: { in: string[]; out: string[] }
+  acceptance_criteria: { id: string; criterion: string; verification: string; threshold: string }[]
+}
+
+export interface Sharing {
+  public_board: boolean
+  public_url: string
+  share_url: string
+}
