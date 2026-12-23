@@ -469,3 +469,57 @@ a.button-link.secondary-link:hover { background: var(--column); }
 .field-actions .button-link { margin-top: 0; }
 .editor-more .editor-grid > div { display: grid; gap: 0.25rem; align-content: start; }
 .editor-more .editor-grid label { display: grid; gap: 0.25rem; }
+
+/* Project settings: a short menu and one section per address. */
+.page.settings-page { max-width: 64rem; }
+.settings-layout {
+    display: grid;
+    grid-template-columns: 12.5rem minmax(0, 1fr);
+    gap: 1.25rem;
+    align-items: start;
+}
+.settings-nav {
+    display: grid;
+    gap: 0.15rem;
+    position: sticky;
+    top: 0.75rem;
+}
+.settings-nav a {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    padding: 0.4rem 0.55rem;
+    border-radius: 0.3rem;
+    color: var(--muted);
+    font-weight: 600;
+    text-decoration: none;
+}
+.settings-nav a:hover { color: var(--ink); background: var(--column); }
+.settings-nav a[aria-current="page"] {
+    color: var(--accent);
+    background: var(--accent-soft);
+}
+.settings-section { min-width: 0; }
+.settings-readonly {
+    display: inline-block;
+    margin: 0 0 0.75rem;
+    padding: 0.1rem 0.45rem;
+    border-radius: 0.6rem;
+    background: var(--column);
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-weight: 650;
+}
+.editor fieldset:disabled input,
+.editor fieldset:disabled select,
+.editor fieldset:disabled textarea {
+    background: var(--column);
+    color: var(--ink);
+}
+.editor h2 .tab-badge { vertical-align: middle; }
+.editor label .hint { font-weight: 400; }
+@media (max-width: 800px) {
+    .settings-layout { grid-template-columns: 1fr; }
+    .settings-nav { position: static; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); }
+}

@@ -94,7 +94,7 @@ export function BudgetLine({ projectId }: { projectId: number }) {
     return (
       <p className="hint budget-line">
         Your agents used <strong>{compactTokens(b.used)}</strong> tokens {PERIOD_WORDS[b.period]} in this project.
-        No token budget is set (Project settings).
+        No token budget is set (Settings → Budget).
       </p>
     )
   }
@@ -114,13 +114,8 @@ export function BudgetLine({ projectId }: { projectId: number }) {
 export function BudgetCard({ projectId }: { projectId: number }) {
   const budget = useBudget(projectId)
   return (
-    <section className="panel" aria-labelledby="budget-title">
-      <h2 id="budget-title">Token budget</h2>
-      <p className="hint">
-        The most tokens you want your own agents to use on <em>this project</em>. It is soft: once it is reached,{' '}
-        <code>trun work</code> takes no new implement, review or draft job for this project until the period resets (merges
-        still run; they use no tokens), and a job already running finishes. Other projects use their own limits.
-      </p>
+    <section className="editor" aria-labelledby="budget-title" id="budget">
+      <h2 id="budget-title">Budget</h2>
       {budget.isError && <p className="error" role="alert">{messageOf(budget.error)}</p>}
       {budget.data && (
         <BudgetForm
@@ -201,7 +196,11 @@ function BudgetForm({ projectId, budget }: { projectId: number; budget: TokenBud
         </div>
       </form>
       <p id="budget-amount-hint" className={invalid ? 'error' : 'hint'}>
-        {invalid ? 'Write a number of tokens, like 500k, 2M or 2000000.' : parsed !== null ? `${parsed.toLocaleString('en-US')} tokens per ${period}.` : 'Plain digits, or k / M / B.'}
+        {invalid
+          ? 'Write a number of tokens, like 500k, 2M or 2000000.'
+          : parsed !== null
+            ? `${parsed.toLocaleString('en-US')} tokens per ${period}. Once reached, trun work takes no new implement, review or draft job here until the period resets. Merges still run.`
+            : 'The most tokens you want your own agents to use on this project. Plain digits, or k / M / B. Once reached, trun work takes no new implement, review or draft job here until the period resets. Merges still run.'}
       </p>
     </>
   )

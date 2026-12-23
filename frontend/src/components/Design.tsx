@@ -40,9 +40,10 @@ export function DesignCard({ projectId }: { projectId: number }) {
   return (
     <section className="editor" id="design">
       <h2>Design</h2>
-      <p className="hint">One HTML page in the repository that is this project's look: colours, type, spacing and components. Every agent reads it before it builds UI. The server never writes to the repository: the page arrives in the pull request of a design ticket, which goes before every other ticket.</p>
+      <p className="hint">One HTML page in the repository that is this project's look. Every agent reads it before it builds UI. The page arrives in the pull request of a design ticket, which goes before every other ticket.</p>
       {view.isPending && <p className="hint">Loading…</p>}
       {view.isError && <p className="error" role="alert">{messageOf(view.error)}</p>}
+      {data && !data.can_edit && data.design.state !== 'missing' && <p className="settings-readonly" role="status">Read-only</p>}
       {data && <DesignBody projectId={projectId} design={data.design} canEdit={data.can_edit} />}
     </section>
   )
@@ -70,12 +71,12 @@ function DesignBody({ projectId, design, canEdit }: { projectId: number; design:
         <details className="spec"><summary>The described look</summary><p className="design-description">{design.request.description}</p></details>
       )}
       {design.state === 'ready' && design.html_url && (
-        <p><a href={design.html_url} target="_blank" rel="noopener noreferrer">Open the design page in a new tab</a> · it is shown under Style page below.</p>
+        <p><a href={design.html_url} target="_blank" rel="noopener noreferrer">Open the design page in a new tab</a> · it is shown under <Link to={`/projects/${projectId}/settings/advanced`}>Advanced</Link>.</p>
       )}
       {design.state === 'ready' && !design.html_url && (
         <p className="hint">The design ticket is done. The page shows here once the server reads <code>{design.path}</code> from the base branch (Refresh under GitHub).</p>
       )}
-      {!design.has_repo && <p className="hint">Set the project's GitHub repository first: the design page is a file in it. Until then the style page below is used.</p>}
+      {!design.has_repo && <p className="hint">Set the project's GitHub repository first: the design page is a file in it. Until then the style page under Advanced is used.</p>}
       {design.has_repo && design.state !== 'pending' && (canEdit || design.state === 'missing') && (
         design.state === 'missing' || changing
           ? <DesignForm projectId={projectId} canEdit={canEdit} onDone={() => setChanging(false)} />
