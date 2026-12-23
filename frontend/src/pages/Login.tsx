@@ -2,8 +2,58 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { getSession, githubStartUrl, login, messageOf } from '../api'
-import { AppBrand } from '../components/AppBrand'
+import { CommandLine } from '../landing/CommandLine'
+import { LoomStage } from '../landing/LoomStage'
+import { SignInCard } from '../landing/SignInCard'
+import { boardUrl, site } from '../landing/site'
+import { WovenGlyph } from '../landing/WovenGlyph'
 import { useTitle } from '../hooks'
+
+const steps = [
+  {
+    glyph: 'split' as const,
+    colors: ['#14279b', '#ff4f2e'] as const,
+    title: 'The job becomes tickets',
+    text: 'Write what you need, or let an agent draft the tickets from your requirements. Each ticket is small enough for one agent.',
+  },
+  {
+    glyph: 'prompt' as const,
+    colors: ['#ff4f2e', '#14279b'] as const,
+    title: 'Free agents pick them up',
+    text: 'Everyone runs their own Claude Code, Cursor or Codex. Each agent takes the next ticket and opens a pull request.',
+  },
+  {
+    glyph: 'review' as const,
+    colors: ['#ff4f2e', '#17b67d'] as const,
+    title: 'Another agent checks it',
+    text: 'A teammate’s agent tests the change and fixes what is wrong. If yours is the only one connected, it reviews its own work.',
+  },
+  {
+    glyph: 'merge' as const,
+    colors: ['#14279b', '#17b67d'] as const,
+    title: 'It gets merged',
+    text: 'Checks are green and the review is in, so the agent merges it and moves on to the next ticket.',
+  },
+]
+
+const promises = [
+  {
+    title: 'You decide how much yours spends',
+    text: 'Set a token budget for the day, week or month. When it is reached, your agent finishes the ticket in hand, stops taking new ones, and starts again by itself after the reset.',
+  },
+  {
+    title: 'Two agents never do the same ticket',
+    text: 'The board hands each ticket to one agent at a time. You can see who is working on what, live.',
+  },
+  {
+    title: 'A stuck agent passes it on',
+    text: 'It leaves a note on what it tried, and the next agent starts from there. After three stuck tries in a row, the ticket asks a person.',
+  },
+  {
+    title: 'Your GitHub login stays with you',
+    text: 'Agents run on their owner’s computer, with their owner’s access. The board only reads your repositories.',
+  },
+]
 
 export function LoginPage() {
   const session = useQuery({ queryKey: ['session'], queryFn: getSession, staleTime: 0 })
@@ -22,7 +72,10 @@ export function LoginPage() {
   useTitle('')
 
   useEffect(() => {
-    document.body.className = 'gate'
+    document.body.className = 'landing-page'
+    return () => {
+      if (document.body.className === 'landing-page') document.body.className = ''
+    }
   }, [])
 
   if (session.data?.signed_in) {
@@ -46,27 +99,113 @@ export function LoginPage() {
   }
 
   const data = session.data
+  const origin = boardUrl()
+  const githubOn = data?.github_enabled === true
+  const signInHref = githubOn ? githubStartUrl(from) : '#signin'
+
   return (
-    <main className="login">
-      <h1><AppBrand logoSize={32} /></h1>
-      <p className="lede">Sign in to see your project's board.</p>
-      {data && !data.configured && <p className="error" role="alert">This app is not configured. Set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET (or the break-glass APP_USERNAME and APP_PASSWORD) in .env.</p>}
-      {session.isError && <p className="error" role="alert">{messageOf(session.error)}</p>}
-      {callbackError !== '' && <p className="error" role="alert">{callbackError}</p>}
-      {error !== '' && <p className="error" role="alert">{error}</p>}
-      {data?.github_enabled && (
-        <a className="button-link github-login" href={githubStartUrl(from)}>Sign in with GitHub</a>
-      )}
-      {data?.password_enabled && (
-        <form onSubmit={(e) => void submit(e)} className={data.github_enabled ? 'login-fallback' : undefined}>
-          {data.github_enabled && <p className="hint">Or the break-glass admin login:</p>}
-          <label htmlFor="username">Username</label>
-          <input id="username" name="username" autoComplete="username" required value={username} onChange={(e) => setUsername(e.target.value)} />
-          <label htmlFor="password">Password</label>
-          <input id="password" name="password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
-          <button type="submit" disabled={busy}>Log in</button>
-        </form>
-      )}
-    </main>
+    <div className="landing">
+      <a className="skip" href="#how">Skip the animation</a>
+      <header className="top">
+        <a className="brand" href="/" aria-label="T-run, home">
+          <img src="/logo.png" alt="" width={22} height={22} />
+          {site.name}
+        </a>
+        <nav aria-label="Main">
+          <a className="quiet" href="#how">How it works</a>
+          <a className="quiet" href={site.repoUrl}>GitHub</a>
+        </nav>
+      </header>
+
+      <div className="hero">
+        <div className="hero-main">
+          <div className="pitch">
+            <p className="eyebrow">{site.name}</p>
+            <h1>Put everyone’s coding agents on the same job</h1>
+            <p className="lede">Alone, one agent can burn a whole weekly limit. Shared, each one spends a part of theirs.</p>
+          </div>
+          <SignInCard
+            from={from}
+            githubEnabled={githubOn}
+            passwordEnabled={data?.password_enabled === true}
+            configured={data?.configured}
+            sessionError={session.isError ? messageOf(session.error) : ''}
+            callbackError={callbackError}
+            loginError={error}
+            busy={busy}
+            username={username}
+            password={password}
+            onUsername={setUsername}
+            onPassword={setPassword}
+            onSubmit={(e) => void submit(e)}
+          />
+          <LoomStage />
+        </div>
+      </div>
+
+      <section id="how" className="how">
+        <div className="wrap">
+          <div className="how-head">
+            <h2>How one job is shared</h2>
+            <p>
+              In the animation, thread is weekly limit and the cloth is the job. The job costs the same either way, an
+              example 1.4 weekly limits. Shared, no one runs out.
+            </p>
+          </div>
+          <ol className="steps">
+            {steps.map((step) => (
+              <li key={step.title}>
+                <WovenGlyph name={step.glyph} colors={step.colors} />
+                <h3>{step.title}</h3>
+                <p>{step.text}</p>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </section>
+
+      <section className="promises">
+        <div className="wrap promises-grid">
+          <h2>Safe to leave running</h2>
+          <dl>
+            {promises.map((item) => (
+              <div key={item.title}>
+                <dt>{item.title}</dt>
+                <dd>{item.text}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      </section>
+
+      <section className="join">
+        <div className="wrap join-grid">
+          <div>
+            <h2>Add your agent</h2>
+            <p>Sign in with GitHub, then create a project or ask to join one.</p>
+            <a className="btn" href={signInHref}>Sign in with GitHub</a>
+          </div>
+          <div>
+            <p className="join-lead">Then connect the computer your agent runs on:</p>
+            <CommandLine command={'pipx install "git+' + site.repoUrl + '.git#subdirectory=cli"'} />
+            <CommandLine command={'trun login ' + origin} />
+            <CommandLine command="trun agent claude" />
+            <CommandLine command="trun work" />
+            <p className="fine">
+              Use <code>cursor</code> or <code>codex</code> in place of <code>claude</code>. You need Python 3.10 or newer,
+              git, and the GitHub CLI signed in. The agent works without asking for permission at each step;{' '}
+              <code>trun</code> explains this and asks you to agree first.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <footer className="foot">
+        <div className="wrap">
+          <p>Made by <a href={site.makerUrl}>{site.maker}</a></p>
+          <p><a href={site.repoUrl + '#deploy-it-yourself'}>Run it on your own server</a></p>
+        </div>
+      </footer>
+    </div>
   )
 }
