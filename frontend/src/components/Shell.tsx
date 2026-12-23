@@ -5,6 +5,8 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
 import { logout } from '../api'
 import { useProjects, useSession } from '../hooks'
+import { AppBrand } from './AppBrand'
+import { APP_NAME } from '../brand'
 import { FlashMessages } from '../flash'
 import { useFlash } from '../flashContext'
 import type { Project, User } from '../types'
@@ -59,7 +61,7 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
   return (
     <div className="shell">
       <aside className="sidenav">
-        <Link className="sidenav-brand" to="/">Ticket runner</Link>
+        <Link className="sidenav-brand" to="/"><AppBrand /></Link>
         <p className="sidenav-kicker" id="projects-label">Projects</p>
         <nav className="sidenav-scroll" aria-labelledby="projects-label">
           {projects.isSuccess && list.length === 0 && <p className="sidenav-empty">{isAdmin || !user ? 'No projects yet' : 'No project yet'}</p>}
@@ -111,7 +113,7 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
       <div className="workspace">
         <header className="topbar">
           <div className="topbar-lead">
-            <p className="project-heading">{project?.name ?? 'Ticket runner'}</p>
+            <p className="project-heading">{project?.name ?? APP_NAME}</p>
             {tabs.length > 0 && (
               <nav className="tabs" aria-label="Project">
                 {tabs.map(([key, label, to]) => (
