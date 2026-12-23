@@ -2,7 +2,7 @@
 // An owner saves directly; a member proposes (mode "propose"); an owner can edit a proposal then approve it
 // (mode "approve").
 
-import { useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { ApiError, api, messageOf, seg } from '../api'
@@ -32,6 +32,45 @@ function requirementIds(text: string): string[] {
   return text.toUpperCase().split(/[\s,]+/).filter((r) => r !== '')
 }
 
+function filledText(value: string | undefined): boolean {
+  return (value ?? '').trim() !== ''
+}
+
+/** How many More options fields already have a saved or typed value. */
+function moreOptionsFilledCount(input: TicketInput, bugShownAbove: boolean): number {
+  let n = 0
+  if (filledText(input.epic)) n += 1
+  if (filledText(input.phase)) n += 1
+  if (filledText(input.estimate)) n += 1
+  if (filledText(input.max_minutes)) n += 1
+  if (input.depends_on.length > 0) n += 1
+  if (!bugShownAbove && filledText(input.bug_of)) n += 1
+  if (input.human_approval) n += 1
+  if (filledText(input.short_name)) n += 1
+  if (filledText(input.goal)) n += 1
+  if (filledText(input.why)) n += 1
+  if (filledText(input.provides)) n += 1
+  if (filledText(input.requirements)) n += 1
+  if ((input.test_needs ?? []).length > 0) n += 1
+  if (filledText(input.test_instructions)) n += 1
+  for (const field of ['terms', 'tools', 'scope_in', 'scope_out', 'deliverables', 'entities', 'decisions', 'looks', 'checks', 'dod'] as const) {
+    if (filledText(input[field])) n += 1
+  }
+  if (input.criteria.some((row) => !blankRow(row))) n += 1
+  if (input.metrics.some((row) => !blankRow(row))) n += 1
+  return n
+}
+
+function formSnapshot(input: TicketInput, files: FileList | null, why: string): string {
+  return JSON.stringify({
+    ...input,
+    criteria: input.criteria.filter((row) => !blankRow(row)),
+    metrics: input.metrics.filter((row) => !blankRow(row)),
+    files: files ? Array.from(files).map((f) => f.name + ':' + f.size) : [],
+    why,
+  })
+}
+
 interface TicketDialogProps {
   projectId: number
   /** The key being edited, or '' for a new ticket. */
@@ -48,6 +87,8 @@ interface TicketDialogProps {
 
 export function TicketDialog({ projectId, editKey, epic, bugOf, onClose, onReportBug, mode = 'direct', proposal }: TicketDialogProps) {
   const isNew = editKey === ''
+  const dirtyRef = useRef(false)
+  const markDirty = useCallback((dirty: boolean) => { dirtyRef.current = dirty }, [])
   const detail = useQuery({
     queryKey: ['ticket', editKey],
     queryFn: () => api.get<TicketDetail>(`/api/tickets/${seg(editKey)}`),
@@ -69,6 +110,14 @@ export function TicketDialog({ projectId, editKey, epic, bugOf, onClose, onRepor
     title = 'Edit then approve: ' + (isNew ? 'new ticket' : editKey)
   }
 
+  function requestClose() {
+    if (dirtyRef.current && !window.confirm('Discard what you typed? It will be thrown away.')) {
+      return
+    }
+    dirtyRef.current = false
+    onClose()
+  }
+
   let body
   if (query.isPending) {
     body = <div className="modal-body"><p className="hint">Loading…</p></div>
@@ -86,7 +135,6 @@ export function TicketDialog({ projectId, editKey, epic, bugOf, onClose, onRepor
     const loaded = isNew ? blank.data!.input : detail.data!.input!
     const input = mode === 'approve' && proposal ? { ...loaded, ...(proposal.payload as Partial<TicketInput>) } : loaded
     const options = isNew ? blank.data!.options : detail.data!.options!
-    const detailsOpen = isNew ? blank.data!.details_open : detail.data!.details_open
     body = (
       <TicketForm
         key={editKey + '|' + bugOf}
@@ -94,18 +142,20 @@ export function TicketDialog({ projectId, editKey, epic, bugOf, onClose, onRepor
         editKey={editKey}
         initial={input}
         options={options}
-        detailsOpen={detailsOpen}
         neededBy={isNew ? [] : detail.data!.needed_by}
         onClose={onClose}
+        onCancel={requestClose}
+        onDirty={markDirty}
         onReportBug={onReportBug}
         mode={mode}
         proposal={proposal}
+        bugShownAbove={isNew && (bugOf !== '' || input.bug_of !== '')}
       />
     )
   }
 
   return (
-    <Dialog title={title} onClose={() => onClose()} wide>
+    <Dialog title={title} onClose={requestClose} wide className="modal-ticket">
       {body}
     </Dialog>
   )
@@ -116,15 +166,17 @@ interface TicketFormProps {
   editKey: string
   initial: TicketInput
   options: FormOptions
-  detailsOpen: boolean
   neededBy: { id: string; title: string }[]
   onClose: (savedKey?: string) => void
+  onCancel: () => void
+  onDirty: (dirty: boolean) => void
   onReportBug: (key: string) => void
   mode: TicketMode
   proposal?: Proposal
+  bugShownAbove: boolean
 }
 
-function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededBy, onClose, onReportBug, mode, proposal }: TicketFormProps) {
+function TicketForm({ projectId, editKey, initial, options, neededBy, onClose, onCancel, onDirty, onReportBug, mode, proposal, bugShownAbove }: TicketFormProps) {
   const isNew = editKey === ''
   const [input, setInput] = useState<TicketInput>(() => ({
     ...initial,
@@ -142,6 +194,21 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
   const [epicOpen, setEpicOpen] = useState(false)
   const proposing = mode === 'propose'
   const approving = mode === 'approve'
+  const initialSnap = useRef(formSnapshot({
+    ...initial,
+    criteria: withBlank(initial.criteria, BLANK_CRITERION),
+    metrics: withBlank(initial.metrics, BLANK_METRIC),
+  }, null, ''))
+  const filled = moreOptionsFilledCount(input, bugShownAbove)
+  const [moreOpen, setMoreOpen] = useState(() => !isNew && moreOptionsFilledCount({
+    ...initial,
+    criteria: withBlank(initial.criteria, BLANK_CRITERION),
+    metrics: withBlank(initial.metrics, BLANK_METRIC),
+  }, bugShownAbove) > 0)
+
+  useEffect(() => {
+    onDirty(formSnapshot(input, files, why) !== initialSnap.current)
+  }, [input, files, why, onDirty])
 
   const set = <K extends keyof TicketInput>(field: K, value: TicketInput[K]) => setInput((prev) => ({ ...prev, [field]: value }))
   const text = (field: keyof TicketInput) => ({
@@ -199,6 +266,24 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
     return opts
   }, [choices, input.bug_of, editKey, knownKeys])
 
+  const bugField = (
+    <>
+      <label className="span-2" htmlFor="edit-bug-of">Bug in ticket
+        <SearchLink
+          id="edit-bug-of"
+          multiple={false}
+          value={input.bug_of}
+          values={[]}
+          options={bugOptions}
+          placeholder="Search tickets…"
+          emptyHint="No tickets match. Leave empty if this is not a bug in another ticket."
+          onChange={(next) => set('bug_of', typeof next === 'string' ? next : '')}
+        />
+      </label>
+      <p className="hint span-2">The agent gets that ticket's agent log, pull requests and commits, so it can see what was changed and why.</p>
+    </>
+  )
+
   async function submit(event: FormEvent) {
     event.preventDefault()
     setSaving(true)
@@ -215,11 +300,12 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
         flash.showNotice(result.notice)
         await client.invalidateQueries()
         const key = result.proposal.result?.key
+        onDirty(false)
         onClose(typeof key === 'string' ? key : undefined)
       } catch (e) {
         setError(messageOf(e))
         const dialog = (event.target as HTMLElement).closest('dialog')
-        dialog?.scrollTo({ top: 0 })
+        dialog?.querySelector('.modal-body')?.scrollTo({ top: 0 })
       } finally {
         setSaving(false)
       }
@@ -244,23 +330,26 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
       if (isProposed(result)) {
         flash.showNotice(SENT)
         await client.invalidateQueries()
+        onDirty(false)
         onClose()
         return
       }
       flash.showNotice(result.notice)
       await client.invalidateQueries()
+      onDirty(false)
       onClose(result.key)
     } catch (e) {
       // A new ticket whose files failed is still created: say so on the board.
       if (e instanceof ApiError && typeof e.body.key === 'string' && e.body.key !== '') {
         flash.showError(new Error('Added ' + e.body.key + ', but not its files: ' + e.message))
         await client.invalidateQueries()
+        onDirty(false)
         onClose(e.body.key)
         return
       }
       setError(messageOf(e))
       const dialog = (event.target as HTMLElement).closest('dialog')
-      dialog?.scrollTo({ top: 0 })
+      dialog?.querySelector('.modal-body')?.scrollTo({ top: 0 })
     } finally {
       setSaving(false)
     }
@@ -272,11 +361,13 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
       const result = await api.del<{ notice: string } | Proposed>(`/api/tickets/${seg(editKey)}`, { confirm: 'yes', reason: proposing ? why.trim() : '' })
       if (isProposed(result)) {
         flash.showNotice(SENT)
+        onDirty(false)
         onClose()
         await client.invalidateQueries()
         return
       }
       flash.showNotice(result.notice)
+      onDirty(false)
       onClose()
       // The ticket is gone: drop its query rather than refetch it.
       client.removeQueries({ queryKey: ['ticket', editKey] })
@@ -287,51 +378,27 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
     }
   }
 
+  const submitLabel = approving ? 'Approve' : proposing ? 'Propose' : isNew ? 'Add ticket' : 'Save'
+
   return (
-    <div className="modal-body">
-      {error !== '' && <p className="error" role="alert">{error}</p>}
-      {approving && proposal?.stale && <p className="banner" role="alert">This ticket changed after the proposal was made. The form shows the proposal; approving it replaces the current version.</p>}
-      {!isNew && !approving && <p><button type="button" className="secondary" onClick={() => onReportBug(editKey)}>Report a bug in this ticket</button></p>}
-      <form className="edit editor-form" onSubmit={(e) => void submit(e)}>
-        <div className="editor-grid">
-          <label className="span-2" htmlFor="edit-summary">Title
-            <input id="edit-summary" maxLength={250} required autoFocus {...text('summary')} />
-          </label>
-          <label className="span-2" htmlFor="edit-bug-of">Bug in ticket
-            <SearchLink
-              id="edit-bug-of"
-              multiple={false}
-              value={input.bug_of}
-              values={[]}
-              options={bugOptions}
-              placeholder="Search tickets…"
-              emptyHint="No tickets match. Leave empty if this is not a bug in another ticket."
-              onChange={(next) => set('bug_of', typeof next === 'string' ? next : '')}
-            />
-          </label>
-          <p className="hint span-2">The agent gets that ticket's agent log, pull requests and commits, so it can see what was changed and why.</p>
-          <div className="meta-4 span-2">
-            <div>
-              <label htmlFor="edit-epic">Epic
-                <SearchLink
-                  id="edit-epic"
-                  multiple={false}
-                  value={input.epic}
-                  values={[]}
-                  options={epicOptions}
-                  placeholder="Search epics…"
-                  emptyHint={options.epics.length === 0 ? 'No epics yet. Add one below.' : 'No epics match.'}
-                  onChange={(next) => set('epic', typeof next === 'string' ? next : '')}
-                />
-              </label>
-              {!approving && (
-                <p className="hint epic-add">
-                  <button type="button" className="text-button" onClick={() => setEpicOpen(true)}>{proposing ? 'Propose an epic' : 'Add epic'}</button>
-                </p>
-              )}
-            </div>
-            <label htmlFor="edit-phase">Phase
-              <input id="edit-phase" inputMode="numeric" maxLength={2} {...text('phase')} />
+    <>
+      <div className="modal-body">
+        {error !== '' && <p className="error" role="alert">{error}</p>}
+        {approving && proposal?.stale && <p className="banner" role="alert">This ticket changed after the proposal was made. The form shows the proposal; approving it replaces the current version.</p>}
+        {!isNew && !approving && <p><button type="button" className="secondary" onClick={() => onReportBug(editKey)}>Report a bug in this ticket</button></p>}
+        <form id="ticket-edit-form" className="edit editor-form" onSubmit={(e) => void submit(e)}>
+          <div className="editor-grid">
+            <label className="span-2" htmlFor="edit-summary">Title
+              <input id="edit-summary" maxLength={250} required autoFocus {...text('summary')} />
+            </label>
+            <label className="span-2" htmlFor="edit-description">Details
+              <textarea
+                id="edit-description"
+                rows={4}
+                maxLength={8000}
+                placeholder="What should change, and how will you know it works?"
+                {...text('description')}
+              />
             </label>
             <label htmlFor="edit-priority">Priority
               <select id="edit-priority" value={input.priority} onChange={(e) => set('priority', e.target.value)}>
@@ -339,190 +406,238 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
                 {options.priorities.map((p) => <option key={p} value={p}>{p}</option>)}
               </select>
             </label>
-            <label htmlFor="edit-estimate">Estimate, days
-              <input id="edit-estimate" inputMode="decimal" {...text('estimate')} />
-            </label>
-            <label htmlFor="edit-max-minutes">Time limit, minutes
-              <input id="edit-max-minutes" inputMode="numeric" maxLength={4} placeholder={String(options.max_minutes_default)} {...text('max_minutes')} />
-            </label>
+            {bugShownAbove && bugField}
+            {approving ? (
+              proposal && proposal.files.length > 0 && <p className="hint span-2">Files sent with the proposal: {proposal.files.map((f) => f.filename).join(', ')}. They are added to the ticket.</p>
+            ) : (
+              <div className="span-2 ticket-files">
+                <label htmlFor="edit-files">Add files</label>
+                <input id="edit-files" type="file" multiple onChange={(e) => setFiles(e.target.files)} />
+              </div>
+            )}
           </div>
-          <label className="check span-2" htmlFor="edit-human-approval">
-            <input id="edit-human-approval" type="checkbox" checked={input.human_approval ?? false}
-              onChange={(e) => set('human_approval', e.target.checked)} />
-            Needs human approval before review (or inherited from the epic on import)
-          </label>
-          <label className="span-2" htmlFor="edit-description">Details
-            <textarea id="edit-description" rows={6} maxLength={8000} {...text('description')} />
-          </label>
-          <label htmlFor="edit-short">Short name
-            <input id="edit-short" maxLength={120} {...text('short_name')} />
-          </label>
-          <label htmlFor="edit-goal">Goal
-            <textarea id="edit-goal" rows={3} maxLength={8000} {...text('goal')} />
-          </label>
-          <label htmlFor="edit-why">Why it exists
-            <textarea id="edit-why" rows={3} maxLength={8000} {...text('why')} />
-          </label>
-          <label htmlFor="edit-provides">What it provides
-            <textarea id="edit-provides" rows={3} maxLength={8000} {...text('provides')} />
-          </label>
-          <label className="span-2" htmlFor="edit-deps">Dependencies
-            <SearchLink
-              id="edit-deps"
-              multiple
-              value=""
-              values={input.depends_on}
-              options={dependencyOptions}
-              placeholder="Search tickets to depend on…"
-              emptyHint="No tickets match."
-              onChange={(next) => set('depends_on', Array.isArray(next) ? next : [])}
-            />
-          </label>
-        </div>
-        <p className="hint">
-          The ticket runs only after every dependency is done. Search and add tickets; new ones go at the end.
-          {input.depends_on.length > 0 && ' Order: ' + input.depends_on.join(', ') + '.'}
-        </p>
-        {neededBy.length > 0 && <p className="hint">Needed by {neededBy.map((n) => n.id + (n.title !== '' ? ' ' + n.title : '')).join('; ')}. Change that on those tickets.</p>}
-        <label htmlFor="edit-requirements">Requirements this ticket delivers, one id per line
-          <textarea id="edit-requirements" rows={3} spellCheck={false} placeholder="FR-REG-04" {...text('requirements')} />
-        </label>
-        {reqIds.length > 0 && (
-          <ul className="req-preview">
-            {reqIds.map((rid, i) => (
-              <li key={rid + i}>
-                <strong>{rid}</strong> {rid in options.requirements ? options.requirements[rid] : <span className="hint">not in the requirements list</span>}
-              </li>
-            ))}
-          </ul>
-        )}
-        <p className="hint">
-          {hasCatalogue
-            ? <>Use ids from the <Link to={`/projects/${projectId}/requirements`} target="_blank" rel="noopener">requirements list</Link>. Each acceptance criterion below says which of them it proves, and the pull request must name them all.</>
-            : 'This project has no requirements list yet; it comes with the work items file. You can still type ids like FR-REG-04.'}
-        </p>
-        <fieldset className="span-2">
-          <legend>Testing the review does by hand (optional)</legend>
-          <p className="hint">The reviewer tests the change as a user. Tick what that test needs: only an agent that can do it gets the review.</p>
-          {(options.test_needs ?? []).map((need) => (
-            <label key={need.id} className="check">
-              <input
-                type="checkbox"
-                checked={(input.test_needs ?? []).includes(need.id)}
-                onChange={(e) => set('test_needs', e.target.checked
-                  ? [...(input.test_needs ?? []), need.id]
-                  : (input.test_needs ?? []).filter((id) => id !== need.id))}
-              />{' '}
-              {need.id}: {need.label}
-            </label>
-          ))}
-          <label htmlFor="edit-test-instructions">How to test it
-            <textarea
-              id="edit-test-instructions"
-              rows={3}
-              maxLength={4000}
-              placeholder="Open /cart, add two items, remove one; the total updates."
-              value={input.test_instructions ?? ''}
-              onChange={(e) => set('test_instructions', e.target.value)}
-            />
-          </label>
-        </fieldset>
-        <details className="editor-more" open={detailsOpen}>
-          <summary>Scope, acceptance criteria, decisions, and definition of done</summary>
-          <div className="editor-grid">
-            <label htmlFor="edit-terms">Terms, one per line<textarea id="edit-terms" rows={3} {...text('terms')} /></label>
-            <label htmlFor="edit-tools">Tools this item registers, one per line<textarea id="edit-tools" rows={3} {...text('tools')} /></label>
-            <label htmlFor="edit-in">In scope, one per line<textarea id="edit-in" rows={5} {...text('scope_in')} /></label>
-            <label htmlFor="edit-out">Out of scope, one per line<textarea id="edit-out" rows={5} {...text('scope_out')} /></label>
-            <label htmlFor="edit-deliver">Deliverables, one per line<textarea id="edit-deliver" rows={4} {...text('deliverables')} /></label>
-            <label htmlFor="edit-entities">Persisted entities, one per line<textarea id="edit-entities" rows={4} {...text('entities')} /></label>
-            <label htmlFor="edit-decisions">Decisions already made, one per line<textarea id="edit-decisions" rows={4} {...text('decisions')} /></label>
-            <label htmlFor="edit-looks">What done looks like, one per line<textarea id="edit-looks" rows={4} {...text('looks')} /></label>
-            <label htmlFor="edit-checks">Human checks, one per line<textarea id="edit-checks" rows={4} {...text('checks')} /></label>
-            <label htmlFor="edit-dod">Definition of done, one per line<textarea id="edit-dod" rows={4} {...text('dod')} /></label>
-          </div>
-          <fieldset>
-            <legend>Acceptance criteria</legend>
-            <p className="hint">Leave a row blank to remove it. The empty row at the end adds another.</p>
-            {input.criteria.map((ac, i) => (
-              <div className="ac" key={i}>
-                <label htmlFor={`ac-id-${i}`}>Id
-                  <input id={`ac-id-${i}`} maxLength={20} placeholder="AC-1" value={ac.id} onChange={(e) => setCriterion(i, 'id', e.target.value)} />
+          {proposing && (
+            <WhyField id="edit-why-proposal" value={why} onChange={setWhy} />
+          )}
+          <details
+            className="editor-more"
+            open={moreOpen}
+            onToggle={(e) => setMoreOpen((e.currentTarget as HTMLDetailsElement).open)}
+          >
+            <summary>{filled > 0 ? 'More options (' + filled + ' filled in)' : 'More options'}</summary>
+            <MoreGroup title="Planning">
+              <div className="editor-grid">
+                <div>
+                  <label htmlFor="edit-epic">Epic
+                    <SearchLink
+                      id="edit-epic"
+                      multiple={false}
+                      value={input.epic}
+                      values={[]}
+                      options={epicOptions}
+                      placeholder="Search epics…"
+                      emptyHint={options.epics.length === 0 ? 'No epics yet. Add one below.' : 'No epics match.'}
+                      onChange={(next) => set('epic', typeof next === 'string' ? next : '')}
+                    />
+                  </label>
+                  {!approving && (
+                    <p className="hint epic-add">
+                      <button type="button" className="text-button" onClick={() => setEpicOpen(true)}>{proposing ? 'Propose an epic' : 'Add epic'}</button>
+                    </p>
+                  )}
+                </div>
+                <label htmlFor="edit-phase">Phase
+                  <input id="edit-phase" inputMode="numeric" maxLength={2} {...text('phase')} />
                 </label>
-                <label htmlFor={`ac-text-${i}`}>Criterion
-                  <textarea id={`ac-text-${i}`} rows={3} maxLength={8000} value={ac.criterion} onChange={(e) => setCriterion(i, 'criterion', e.target.value)} />
+                <label htmlFor="edit-estimate">Estimate, days
+                  <input id="edit-estimate" inputMode="decimal" {...text('estimate')} />
                 </label>
-                <label htmlFor={`ac-verify-${i}`}>Verification
-                  <input id={`ac-verify-${i}`} maxLength={8000} value={ac.verification} onChange={(e) => setCriterion(i, 'verification', e.target.value)} />
+                <label htmlFor="edit-max-minutes">Time limit, minutes
+                  <input id="edit-max-minutes" inputMode="numeric" maxLength={4} placeholder={String(options.max_minutes_default)} {...text('max_minutes')} />
                 </label>
-                <label htmlFor={`ac-threshold-${i}`}>Threshold
-                  <input id={`ac-threshold-${i}`} maxLength={8000} value={ac.threshold} onChange={(e) => setCriterion(i, 'threshold', e.target.value)} />
-                </label>
-                <label htmlFor={`ac-covers-${i}`}>Proves requirements
-                  <input id={`ac-covers-${i}`} maxLength={2000} placeholder="FR-REG-04, NFR-SEC-01" value={ac.covers} onChange={(e) => setCriterion(i, 'covers', e.target.value)} />
+                {!bugShownAbove && bugField}
+                <label className="span-2" htmlFor="edit-deps">Dependencies
+                  <SearchLink
+                    id="edit-deps"
+                    multiple
+                    value=""
+                    values={input.depends_on}
+                    options={dependencyOptions}
+                    placeholder="Search tickets to depend on…"
+                    emptyHint="No tickets match."
+                    onChange={(next) => set('depends_on', Array.isArray(next) ? next : [])}
+                  />
                 </label>
               </div>
-            ))}
-          </fieldset>
-          <fieldset>
-            <legend>Metrics</legend>
-            {input.metrics.map((m, i) => (
-              <div className="metric" key={i}>
-                <label htmlFor={`metric-name-${i}`}>Name
-                  <input id={`metric-name-${i}`} maxLength={200} value={m.name} onChange={(e) => setMetric(i, 'name', e.target.value)} />
+              <p className="hint">
+                The ticket runs only after every dependency is done. Search and add tickets; new ones go at the end.
+                {input.depends_on.length > 0 && ' Order: ' + input.depends_on.join(', ') + '.'}
+              </p>
+              {neededBy.length > 0 && <p className="hint">Needed by {neededBy.map((n) => n.id + (n.title !== '' ? ' ' + n.title : '')).join('; ')}. Change that on those tickets.</p>}
+              <label className="check" htmlFor="edit-human-approval">
+                <input id="edit-human-approval" type="checkbox" checked={input.human_approval ?? false}
+                  onChange={(e) => set('human_approval', e.target.checked)} />
+                Needs human approval before review (or inherited from the epic on import)
+              </label>
+            </MoreGroup>
+            <MoreGroup title="Background">
+              <div className="editor-grid">
+                <label htmlFor="edit-short">Short name
+                  <input id="edit-short" maxLength={120} {...text('short_name')} />
                 </label>
-                <label htmlFor={`metric-target-${i}`}>Target
-                  <input id={`metric-target-${i}`} maxLength={8000} value={m.target} onChange={(e) => setMetric(i, 'target', e.target.value)} />
+                <label htmlFor="edit-goal">Goal
+                  <textarea id="edit-goal" rows={3} maxLength={8000} {...text('goal')} />
                 </label>
-                <label htmlFor={`metric-how-${i}`}>How it is measured
-                  <input id={`metric-how-${i}`} maxLength={8000} value={m.how} onChange={(e) => setMetric(i, 'how', e.target.value)} />
+                <label htmlFor="edit-why">Why it exists
+                  <textarea id="edit-why" rows={3} maxLength={8000} {...text('why')} />
+                </label>
+                <label htmlFor="edit-provides">What it provides
+                  <textarea id="edit-provides" rows={3} maxLength={8000} {...text('provides')} />
+                </label>
+                <label className="span-2" htmlFor="edit-requirements">Requirements this ticket delivers, one id per line
+                  <textarea id="edit-requirements" rows={3} spellCheck={false} placeholder="FR-REG-04" {...text('requirements')} />
                 </label>
               </div>
-            ))}
-          </fieldset>
-        </details>
-        {approving ? (
-          proposal && proposal.files.length > 0 && <p className="hint">Files sent with the proposal: {proposal.files.map((f) => f.filename).join(', ')}. They are added to the ticket.</p>
-        ) : (
-          <>
-            <label htmlFor="edit-files">Add files</label>
-            <input id="edit-files" type="file" multiple onChange={(e) => setFiles(e.target.files)} />
-          </>
-        )}
-        <p className="hint">
-          {proposing
-            ? 'Nothing changes on the board until a project owner approves this.'
-            : isNew
-              ? 'The ticket goes to To do and runs once its dependencies are done. Everything here is what the agent reads.'
-              : 'Files already on the card can be removed there. Saving changes what the agent reads the next time this ticket runs. Importing the work items file again replaces a to-do or blocked work item.'}
-        </p>
-        {proposing && <WhyField id="edit-why-proposal" value={why} onChange={setWhy} />}
-        <div className="modal-actions">
-          <button type="button" className="ghost" onClick={() => onClose()}>Cancel</button>
-          <button type="submit" disabled={saving}>{approving ? 'Approve' : proposing ? 'Propose' : isNew ? 'Add ticket' : 'Save'}</button>
-        </div>
-      </form>
-      {epicOpen && (
-        <EpicDialog
-          projectId={projectId}
-          propose={proposing}
-          onClose={(created) => {
-            setEpicOpen(false)
-            if (created !== undefined) {
-              set('epic', created)
-              void client.invalidateQueries({ queryKey: isNew ? ['ticket-form', projectId] : ['ticket', editKey] })
-            }
-          }}
-        />
-      )}
-      {!isNew && !approving && (
-        <form className="delete" onSubmit={(e) => { e.preventDefault(); void remove() }}>
-          <label className="check">
-            <input type="checkbox" required checked={confirmDelete} onChange={(e) => setConfirmDelete(e.target.checked)} /> Delete {editKey}
-          </label>
-          <button type="submit" className="danger" disabled={deleting}>{proposing ? 'Propose deleting it' : 'Delete ticket'}</button>
+              {reqIds.length > 0 && (
+                <ul className="req-preview">
+                  {reqIds.map((rid, i) => (
+                    <li key={rid + i}>
+                      <strong>{rid}</strong> {rid in options.requirements ? options.requirements[rid] : <span className="hint">not in the requirements list</span>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="hint">
+                {hasCatalogue
+                  ? <>Use ids from the <Link to={`/projects/${projectId}/requirements`} target="_blank" rel="noopener">requirements list</Link>. Each acceptance criterion below says which of them it proves, and the pull request must name them all.</>
+                  : 'This project has no requirements list yet; it comes with the work items file. You can still type ids like FR-REG-04.'}
+              </p>
+            </MoreGroup>
+            <MoreGroup title="Testing">
+              <fieldset>
+                <legend>Testing the review does by hand (optional)</legend>
+                <p className="hint">The reviewer tests the change as a user. Tick what that test needs: only an agent that can do it gets the review.</p>
+                {(options.test_needs ?? []).map((need) => (
+                  <label key={need.id} className="check">
+                    <input
+                      type="checkbox"
+                      checked={(input.test_needs ?? []).includes(need.id)}
+                      onChange={(e) => set('test_needs', e.target.checked
+                        ? [...(input.test_needs ?? []), need.id]
+                        : (input.test_needs ?? []).filter((id) => id !== need.id))}
+                    />{' '}
+                    {need.id}: {need.label}
+                  </label>
+                ))}
+                <label htmlFor="edit-test-instructions">How to test it
+                  <textarea
+                    id="edit-test-instructions"
+                    rows={3}
+                    maxLength={4000}
+                    placeholder="Open /cart, add two items, remove one; the total updates."
+                    value={input.test_instructions ?? ''}
+                    onChange={(e) => set('test_instructions', e.target.value)}
+                  />
+                </label>
+              </fieldset>
+            </MoreGroup>
+            <MoreGroup title="Scope and acceptance criteria">
+              <div className="editor-grid">
+                <label htmlFor="edit-terms">Terms, one per line<textarea id="edit-terms" rows={3} {...text('terms')} /></label>
+                <label htmlFor="edit-tools">Tools this item registers, one per line<textarea id="edit-tools" rows={3} {...text('tools')} /></label>
+                <label htmlFor="edit-in">In scope, one per line<textarea id="edit-in" rows={5} {...text('scope_in')} /></label>
+                <label htmlFor="edit-out">Out of scope, one per line<textarea id="edit-out" rows={5} {...text('scope_out')} /></label>
+                <label htmlFor="edit-deliver">Deliverables, one per line<textarea id="edit-deliver" rows={4} {...text('deliverables')} /></label>
+                <label htmlFor="edit-entities">Persisted entities, one per line<textarea id="edit-entities" rows={4} {...text('entities')} /></label>
+                <label htmlFor="edit-decisions">Decisions already made, one per line<textarea id="edit-decisions" rows={4} {...text('decisions')} /></label>
+                <label htmlFor="edit-looks">What done looks like, one per line<textarea id="edit-looks" rows={4} {...text('looks')} /></label>
+                <label htmlFor="edit-checks">Human checks, one per line<textarea id="edit-checks" rows={4} {...text('checks')} /></label>
+                <label htmlFor="edit-dod">Definition of done, one per line<textarea id="edit-dod" rows={4} {...text('dod')} /></label>
+              </div>
+              <fieldset>
+                <legend>Acceptance criteria</legend>
+                <p className="hint">Leave a row blank to remove it. The empty row at the end adds another.</p>
+                {input.criteria.map((ac, i) => (
+                  <div className="ac" key={i}>
+                    <label htmlFor={`ac-id-${i}`}>Id
+                      <input id={`ac-id-${i}`} maxLength={20} placeholder="AC-1" value={ac.id} onChange={(e) => setCriterion(i, 'id', e.target.value)} />
+                    </label>
+                    <label htmlFor={`ac-text-${i}`}>Criterion
+                      <textarea id={`ac-text-${i}`} rows={3} maxLength={8000} value={ac.criterion} onChange={(e) => setCriterion(i, 'criterion', e.target.value)} />
+                    </label>
+                    <label htmlFor={`ac-verify-${i}`}>Verification
+                      <input id={`ac-verify-${i}`} maxLength={8000} value={ac.verification} onChange={(e) => setCriterion(i, 'verification', e.target.value)} />
+                    </label>
+                    <label htmlFor={`ac-threshold-${i}`}>Threshold
+                      <input id={`ac-threshold-${i}`} maxLength={8000} value={ac.threshold} onChange={(e) => setCriterion(i, 'threshold', e.target.value)} />
+                    </label>
+                    <label htmlFor={`ac-covers-${i}`}>Proves requirements
+                      <input id={`ac-covers-${i}`} maxLength={2000} placeholder="FR-REG-04, NFR-SEC-01" value={ac.covers} onChange={(e) => setCriterion(i, 'covers', e.target.value)} />
+                    </label>
+                  </div>
+                ))}
+              </fieldset>
+              <fieldset>
+                <legend>Metrics</legend>
+                {input.metrics.map((m, i) => (
+                  <div className="metric" key={i}>
+                    <label htmlFor={`metric-name-${i}`}>Name
+                      <input id={`metric-name-${i}`} maxLength={200} value={m.name} onChange={(e) => setMetric(i, 'name', e.target.value)} />
+                    </label>
+                    <label htmlFor={`metric-target-${i}`}>Target
+                      <input id={`metric-target-${i}`} maxLength={8000} value={m.target} onChange={(e) => setMetric(i, 'target', e.target.value)} />
+                    </label>
+                    <label htmlFor={`metric-how-${i}`}>How it is measured
+                      <input id={`metric-how-${i}`} maxLength={8000} value={m.how} onChange={(e) => setMetric(i, 'how', e.target.value)} />
+                    </label>
+                  </div>
+                ))}
+              </fieldset>
+            </MoreGroup>
+          </details>
+          <p className="hint">
+            {proposing
+              ? 'Nothing changes on the board until a project owner approves this.'
+              : isNew
+                ? 'The ticket goes to To do and runs once its dependencies are done. Everything here is what the agent reads.'
+                : 'Files already on the card can be removed there. Saving changes what the agent reads the next time this ticket runs. Importing the work items file again replaces a to-do or blocked work item.'}
+          </p>
         </form>
-      )}
-    </div>
+        {epicOpen && (
+          <EpicDialog
+            projectId={projectId}
+            propose={proposing}
+            onClose={(created) => {
+              setEpicOpen(false)
+              if (created !== undefined) {
+                set('epic', created)
+                void client.invalidateQueries({ queryKey: isNew ? ['ticket-form', projectId] : ['ticket', editKey] })
+              }
+            }}
+          />
+        )}
+        {!isNew && !approving && (
+          <form className="delete" onSubmit={(e) => { e.preventDefault(); void remove() }}>
+            <label className="check">
+              <input type="checkbox" required checked={confirmDelete} onChange={(e) => setConfirmDelete(e.target.checked)} /> Delete {editKey}
+            </label>
+            <button type="submit" className="danger" disabled={deleting}>{proposing ? 'Propose deleting it' : 'Delete ticket'}</button>
+          </form>
+        )}
+      </div>
+      <div className="modal-ticket-foot">
+        <button type="button" className="ghost" onClick={onCancel}>Cancel</button>
+        <button type="submit" form="ticket-edit-form" disabled={saving}>{submitLabel}</button>
+      </div>
+    </>
+  )
+}
+
+function MoreGroup({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="editor-more-group">
+      <h3>{title}</h3>
+      {children}
+    </section>
   )
 }

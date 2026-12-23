@@ -8,9 +8,10 @@ interface DialogProps {
   onClose: () => void
   children: ReactNode
   wide?: boolean
+  className?: string
 }
 
-export function Dialog({ title, onClose, children, wide = false }: DialogProps) {
+export function Dialog({ title, onClose, children, wide = false, className = '' }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null)
   const closeRef = useRef(onClose)
   useEffect(() => {
@@ -54,7 +55,7 @@ export function Dialog({ title, onClose, children, wide = false }: DialogProps) 
   }
 
   return (
-    <dialog ref={ref} className={wide ? 'modal modal-wide' : 'modal'} aria-labelledby={titleId} onClick={onClick}>
+    <dialog ref={ref} className={[wide ? 'modal modal-wide' : 'modal', className].filter(Boolean).join(' ')} aria-labelledby={titleId} onClick={onClick}>
       <div className="modal-head">
         <h2 id={titleId}>{title}</h2>
         <button type="button" className="icon" aria-label="Close" onClick={onClose}>×</button>

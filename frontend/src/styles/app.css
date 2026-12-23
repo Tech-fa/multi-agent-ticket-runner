@@ -2,6 +2,27 @@
 
 /* The add/edit ticket form opens in a dialog: wider than the import and stop dialogs. */
 dialog.modal.modal-wide { width: min(56rem, calc(100vw - 2rem)); }
+dialog.modal.modal-ticket[open] {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    max-height: calc(100vh - 2rem);
+}
+dialog.modal.modal-ticket .modal-head { flex: none; }
+dialog.modal.modal-ticket .modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+}
+.modal-ticket-foot {
+    flex: none;
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    padding: 0.75rem 1rem;
+    border-top: 1px solid var(--line);
+    background: var(--paper);
+}
 dialog.modal .modal-body > p { margin: 0; }
 .editor-form { gap: 0.6rem; }
 .editor-form .editor-grid label,
@@ -13,6 +34,10 @@ dialog.modal .modal-body > p { margin: 0; }
 .editor-form fieldset .check { display: flex; align-items: flex-start; gap: 0.45rem; }
 .editor-form fieldset { margin: 1rem 0 0; padding: 0; border: 0; }
 .editor-form legend { font-weight: 650; }
+.ticket-files { display: grid; gap: 0.25rem; }
+.editor-more-group { margin-top: 0.85rem; }
+.editor-more-group h3 { margin: 0 0 0.5rem; font-size: 0.9rem; font-weight: 650; }
+.editor-more-group .editor-grid { margin-top: 0.35rem; }
 .modal-body .delete { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--line); }
 .modal-body .delete .check { display: flex; align-items: center; gap: 0.35rem; font-weight: 500; }
 
