@@ -510,13 +510,13 @@ a.button-link:hover { background: #0055cc; }
     max-width: 52rem;
 }
 
-.page .editor { max-width: none; }
+.page .editor { position: relative; z-index: 0; max-width: none; }
 
 .board {
     display: flex;
     flex: 1 1 auto;
     gap: 0.75rem;
-    align-items: stretch;
+    align-items: flex-start;
     min-height: 0;
     overflow-x: auto;
     padding: 0.1rem 0.1rem 0.35rem;
@@ -528,18 +528,13 @@ a.button-link:hover { background: #0055cc; }
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
-    min-height: 0;
-    align-self: stretch;
-    overflow-y: auto;
+    align-self: flex-start;
     padding: 0 0.5rem 0.5rem;
     background: var(--column);
     border-radius: 0.5rem;
 }
 
 .column h2 {
-    position: sticky;
-    top: 0;
-    z-index: 1;
     display: flex;
     align-items: center;
     gap: 0.4rem;
@@ -693,7 +688,12 @@ a.epic-link:hover { text-decoration: underline; }
     color: var(--muted);
     font-size: 0.75rem;
     font-variant-numeric: tabular-nums;
-    white-space: nowrap;
+}
+
+.card-foot time.meta {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: right;
 }
 
 .card .note-text { margin: 0; }
@@ -735,21 +735,7 @@ a.epic-link:hover { text-decoration: underline; }
     gap: 0.25rem 0.4rem;
 }
 
-@media (hover: hover) and (pointer: fine) {
-    .card-actions {
-        max-height: 0;
-        margin: 0;
-        opacity: 0;
-        overflow: hidden;
-    }
-
-    .card:hover .card-actions,
-    .card:focus-within .card-actions {
-        max-height: 4rem;
-        opacity: 1;
-        overflow: visible;
-    }
-}
+.page .editor:focus-within { z-index: 1; }
 
 .card-actions button, .move button, .delete button, .editor-actions button { margin: 0; }
 
@@ -919,7 +905,9 @@ form.modal-form { display: flex; flex-direction: column; gap: 0; }
 
 .editor h1, .editor h2 { margin: 0 0 0.75rem; font-size: 1.25rem; }
 
-.editor label, .ac label, .metric label { display: grid; gap: 0.25rem; }
+.editor label:not(.check), .ac label, .metric label { display: grid; gap: 0.25rem; }
+.editor-grid label.check,
+.editor label.check { display: flex; align-items: flex-start; gap: 0.45rem; }
 
 .editor-grid {
     display: grid;
@@ -951,12 +939,20 @@ form.modal-form { display: flex; flex-direction: column; gap: 0; }
 
 .editor-actions { margin-top: 0.35rem; }
 
-.editor .check {
+label.check {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 0.45rem;
     font-weight: 600;
 }
+
+label.check input[type="checkbox"],
+label.check input[type="radio"] {
+    flex: none;
+    margin-top: 0.2rem;
+}
+
+.editor .check { font-weight: 600; }
 
 .delete .check {
     display: flex;

@@ -27,7 +27,7 @@ export function DesignBanner({ projectId, design, canEdit }: { projectId: number
   if (design.state === 'pending' && design.ticket_key) {
     return (
       <p className="notice" role="status">
-        The design ticket <a href={`#card-${encodeURIComponent(design.ticket_key)}`}>{design.ticket_key}</a> goes first.
+        The design ticket <Link to={`/projects/${projectId}/board#card-${encodeURIComponent(design.ticket_key)}`}>{design.ticket_key}</Link> goes first.
         Other tickets wait until it is done; reviews and drafts carry on.
       </p>
     )
