@@ -192,6 +192,16 @@ def jobs_mine(request: Request, db: Connection = Db):
     return ok({"runs": my_runs(db, user_of(request))})
 
 
+@router.get("/agents/me", summary="Whether your agent is connected", response_model=s.AgentsMeOut,
+            description=describe(ANY, """\
+True when this person's `trun work` asked for a job recently. The Connect your agent page polls this until it
+turns true. `trun next` is no loop, so it does not count."""))
+def agents_me(request: Request, db: Connection = Db):
+    from ...services.presence import user_agents
+
+    return ok(user_agents(db, int(user_of(request)["id"])))
+
+
 @router.put("/tickets/{key}/assignee", summary="Assign a ticket to a member", response_model=s.AssigneeOut,
             openapi_extra=json_body(s.AssigneeIn),
             description=describe(OWNER, "An assigned ticket goes to its assignee's `trun work` first, and to no one else. null unassigns."))

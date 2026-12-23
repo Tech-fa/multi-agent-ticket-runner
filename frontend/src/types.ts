@@ -81,6 +81,18 @@ export interface TokenBudget {
   summary: string
 }
 
+export interface MyAgent {
+  machine: string
+  agent: string
+  last_seen: string
+  project_id: number
+}
+
+export interface AgentsMe {
+  connected: boolean
+  agents: MyAgent[]
+}
+
 export interface ApiToken {
   id: number
   machine: string

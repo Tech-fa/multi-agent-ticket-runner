@@ -11,7 +11,7 @@ import { FlashMessages } from '../flash'
 import { useFlash } from '../flashContext'
 import type { Project, User } from '../types'
 
-type Section = 'board' | 'requirements' | 'proposals' | 'project' | 'new' | 'join' | 'profile' | 'my-proposals' | 'admin' | 'device' | 'usage' | ''
+type Section = 'board' | 'requirements' | 'proposals' | 'project' | 'new' | 'join' | 'profile' | 'connect' | 'my-proposals' | 'admin' | 'device' | 'usage' | ''
 
 interface ShellProps {
   projectId?: number
@@ -102,6 +102,7 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
               <span className="who">{user.login}</span>
             </div>
           )}
+          <Link className="sidenav-link" to="/connect" aria-current={section === 'connect' ? 'page' : undefined}>Connect your agent</Link>
           <Link className="sidenav-link" to="/profile" aria-current={section === 'profile' ? 'page' : undefined}>Profile</Link>
           <Link className="sidenav-link" to="/me/proposals" aria-current={section === 'my-proposals' ? 'page' : undefined}>My proposals</Link>
           <Link className="sidenav-link" to="/usage" aria-current={section === 'usage' ? 'page' : undefined}>Usage</Link>

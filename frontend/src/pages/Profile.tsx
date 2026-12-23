@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import { api, messageOf } from '../api'
 import { Avatar, Shell } from '../components/Shell'
 import { useSession, useTitle } from '../hooks'
@@ -27,7 +28,11 @@ export function ProfilePage() {
             <p className="hint">{user.role === 'admin' ? 'Admin: you see and change every project.' : 'Signed in with GitHub. The server only knows who you are; it has no access to your repositories.'}</p>
           </section>
         )}
-        <ConnectAgent />
+        <section className="panel">
+          <h2>Connect your agent</h2>
+          <p className="hint">Pick Claude Code, Cursor or Codex, copy the commands, and wait until your agent connects.</p>
+          <p><Link className="button-link" to="/connect">Connect your agent</Link></p>
+        </section>
         <section className="panel">
           <h2>API tokens</h2>
           <p className="hint">The <code>trun</code> CLI uses a token to act as you. <code>trun login</code> makes one for its machine; you can also make one here. Revoke a token you no longer use.</p>
@@ -42,43 +47,6 @@ export function ProfilePage() {
         </section>
       </main>
     </Shell>
-  )
-}
-
-/** Where trun's source lives: pipx installs it straight from GitHub, no checkout needed. */
-const TRUN_FROM_GITHUB = 'pipx install "git+https://github.com/Tech-fa/multi-agent-ticket-runner.git#subdirectory=cli"'
-
-/** How to point your own coding agent (Claude Code, Cursor, Codex) at this server with the trun CLI. */
-function ConnectAgent() {
-  const server = window.location.origin
-  // The trun this server carries (GET /api/cli): the exact version it expects. Missing on a source checkout.
-  const cli = useQuery({
-    queryKey: ['cli'],
-    queryFn: () => api.get<{ version: string; download: string }>('/api/cli'),
-    retry: false,
-    staleTime: 60 * 60 * 1000,
-  })
-  const steps = [
-    [TRUN_FROM_GITHUB, 'installs the trun command from GitHub (Python 3.10 or newer; pip install works too). trun keeps itself up to date after that'],
-    ['trun login ' + server, 'opens this site to approve the machine; the API token stays in your keychain'],
-    ['trun github', 'checks that gh is signed in; your GitHub token never leaves this machine'],
-    ['trun agent claude', 'or cursor, or codex: the agent trun runs for you'],
-    ['trun work', 'takes tickets, reviews and merges one after another until you press Ctrl-C'],
-  ]
-  return (
-    <section className="panel">
-      <h2>Connect your agent</h2>
-      <p className="hint">Your agent runs on your machine, with your own logins. <code>trun</code> takes a job, prepares a clone, starts the agent, streams its output to each ticket's Log and cleans up when it stops.</p>
-      <ol className="rows">
-        {steps.map(([command, why]) => (
-          <li key={command}><span className="grow"><code>{command}</code><br /><span className="hint">{why}</span></span></li>
-        ))}
-      </ol>
-      {cli.data && (
-        <p className="hint">Or install the exact version this server expects (trun {cli.data.version}) straight from it: <code>pipx install {server + cli.data.download}</code></p>
-      )}
-      <p className="hint">To work in your own agent session instead: <code>trun next</code> prints the brief and the clone&apos;s path, and the agent finishes with <code>trun report …</code>. See <code>docs/agents.md</code>.</p>
-    </section>
   )
 }
 
