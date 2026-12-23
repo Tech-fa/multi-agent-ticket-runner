@@ -114,7 +114,7 @@ export function SettingsPage() {
         <h1>Settings</h1>
         <PageFlash />
         {detail.data && !canEdit && (
-          <p className="hint">You are a member of this project. Owners change these settings. Sections you can read are shown read-only.</p>
+          <p className="hint">You are a member of this project. Owners change these settings. Sections you can read are shown read-only, except Budget, which is yours to set.</p>
         )}
         {!detail.isPending && detail.isError && <p className="error" role="alert">{messageOf(detail.error)}</p>}
         {detail.isPending && <p className="hint">Loading…</p>}
@@ -129,7 +129,7 @@ export function SettingsPage() {
                 >
                   {item.label}
                   {item.id === 'members' && joinCount > 0 && (
-                    <span className="tab-badge" aria-label={joinCount + ' join requests'}>{joinCount}</span>
+                    <span className="tab-badge" aria-label={joinCount === 1 ? '1 join request' : joinCount + ' join requests'}>{joinCount}</span>
                   )}
                 </Link>
               ))}
@@ -199,7 +199,7 @@ function MemberList({ projectId, isAdmin, canEdit, joinCount }: { projectId: num
     <section className="editor" id="members">
       <h2>
         Members
-        {joinCount > 0 && <span className="tab-badge" aria-label={joinCount + ' join requests'}>{joinCount}</span>}
+        {joinCount > 0 && <span className="tab-badge" aria-label={joinCount === 1 ? '1 join request' : joinCount + ' join requests'}>{joinCount}</span>}
       </h2>
       {!canEdit && <ReadOnlyNote show />}
       {canEdit && <JoinRequests projectId={projectId} />}

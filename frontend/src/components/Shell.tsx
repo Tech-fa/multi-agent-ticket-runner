@@ -127,7 +127,7 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
                   <Link key={key} to={to} aria-current={section === key ? 'page' : undefined}>
                     {label}
                     {key === 'proposals' && pending > 0 && <span className="tab-badge" aria-label={pending + ' pending'}>{pending}</span>}
-                    {key === 'settings' && joinCount > 0 && <span className="tab-badge" aria-label={joinCount + ' join requests'}>{joinCount}</span>}
+                    {key === 'settings' && joinCount > 0 && <span className="tab-badge" aria-label={joinCount === 1 ? '1 join request' : joinCount + ' join requests'}>{joinCount}</span>}
                   </Link>
                 ))}
               </nav>
