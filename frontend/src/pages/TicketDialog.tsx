@@ -200,7 +200,8 @@ function TicketForm({ projectId, editKey, initial, options, neededBy, onClose, o
     metrics: withBlank(initial.metrics, BLANK_METRIC),
   }, null, ''))
   const filled = moreOptionsFilledCount(input, bugShownAbove)
-  const [moreOpen, setMoreOpen] = useState(() => !isNew && moreOptionsFilledCount({
+  // New tickets start closed. Editing a ticket or a proposal that already uses those fields starts open.
+  const [moreOpen, setMoreOpen] = useState(() => (!isNew || approving) && moreOptionsFilledCount({
     ...initial,
     criteria: withBlank(initial.criteria, BLANK_CRITERION),
     metrics: withBlank(initial.metrics, BLANK_METRIC),
