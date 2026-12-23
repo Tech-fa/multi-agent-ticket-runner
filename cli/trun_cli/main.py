@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import subprocess
 import socket
 import threading
 import time
@@ -254,7 +255,11 @@ def github(yes: bool = typer.Option(False, "--yes", "-y", help="Run `gh auth set
 @app.command()
 def agent(name: str = typer.Argument(..., help="claude, cursor or codex"),
           bin: str = typer.Option("", "--bin", help="The agent's binary, when it is not on PATH."),
+          model: Optional[str] = typer.Option(None, "--model", help="Model for implement and draft jobs (`--model \"\"` clears)."),
+          review_model: Optional[str] = typer.Option(None, "--review-model",
+                                                     help="Model for review jobs only; falls back to --model (`\"\"` clears)."),
           show: bool = typer.Option(False, "--show", help="Print how trun starts it."),
+          list_models: bool = typer.Option(False, "--list-models", help="List models (Cursor) and exit."),
           yes: bool = typer.Option(False, "--yes", "-y", help="Accept the unattended-permissions warning without asking.")) -> None:
     """Choose the coding agent trun runs on this machine. The first time, trun explains that the agent runs with
     its permission prompts off, and asks you to confirm."""
@@ -266,14 +271,36 @@ def agent(name: str = typer.Argument(..., help="claude, cursor or codex"),
     found = a.find_bin(str(Path(bin).expanduser()) if bin else "")
     if found is None:
         fail(f"`{'` or `'.join(a.bins)}` was not found on PATH. Install it, or pass --bin /path/to/it.")
-    confirm_unattended(config.load(), name, yes)
-    cfg = config.set_agent_setting(name, bin=str(Path(bin).expanduser()) if bin else None)
+    if list_models:
+        if name != "cursor":
+            fail("--list-models is only for cursor (cursor-agent).")
+        subprocess.run([found, "--list-models"], check=False)
+        return
+    cfg = config.load()
+    s = config.agent_settings(cfg, name)
+    args = [str(x) for x in s.get("args") or []]
+    for label, value in (("model", model), ("review_model", review_model)):
+        if value is not None and value and config.args_has_model_flag(args):
+            fail(f"args already sets a model; remove --model (or -m) from args in {config.config_path()} before "
+                 f"using --{label.replace('_', '-')}.")
+    confirm_unattended(cfg, name, yes)
+    updates: dict[str, Any] = {"bin": str(Path(bin).expanduser()) if bin else None}
+    if model is not None:
+        updates["model"] = model if model else None
+    if review_model is not None:
+        updates["review_model"] = review_model if review_model else None
+    cfg = config.set_agent_setting(name, **updates)
     cfg["agent"] = name
     config.save(cfg)
     say(f"Agent: {name} ({found}).")
     if show:
         s = config.agent_settings(cfg, name)
-        say("Runs as: " + " ".join(a.argv(found, "<brief>", s.get("flags"), s.get("args") or [])))
+        flags = s.get("flags")
+        normal = config.agent_extra_args(s, "implement")
+        review = config.agent_extra_args(s, "review")
+        say("Runs as: " + " ".join(a.argv(found, "<brief>", flags, normal)))
+        if review != normal:
+            say("Reviews run as: " + " ".join(a.argv(found, "<brief>", flags, review)))
         say("Flags checked against: " + a.verified)
 
 
@@ -333,6 +360,8 @@ def _settings(cfg: dict, keep: bool) -> jobrun.Settings:
         machine=machine_name(), agent=name, agent_bin=str(s.get("bin") or ""),
         agent_flags=[str(f) for f in flags] if isinstance(flags, list) else None,
         agent_args=[str(a) for a in s.get("args") or []],
+        agent_model=str(s.get("model") or ""),
+        agent_review_model=str(s.get("review_model") or ""),
         quiet_seconds=float(cfg.get("quiet_seconds") or 300), max_minutes=float(cfg.get("max_minutes") or 60), keep=keep,
         heartbeat_seconds=float(cfg.get("heartbeat_seconds") or jobrun.HEARTBEAT_SECONDS),
         log_seconds=float(cfg.get("log_seconds") or jobrun.LOG_SECONDS),

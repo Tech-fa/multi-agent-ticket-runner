@@ -51,7 +51,7 @@ trun work                                # take jobs until Ctrl-C
 | `trun logout` | Revokes this machine's token on the server when it can, and forgets it locally. |
 | `trun github [--yes]` | Checks that `gh` is installed and `gh auth status` is OK, shows the GitHub login, and offers `gh auth setup-git` so plain git over https uses gh's login. |
 | `trun can [browser] [desktop] [mobile] \| --none` | What the agent on this machine can do for a hands-on review test. A ticket can need a browser, a desktop app or a mobile simulator to be tested; its review is offered only to a machine that can. No arguments: show the setting. Default: none, so this machine reviews only tickets that need nothing extra. |
-| `trun agent claude\|cursor\|codex [--bin PATH] [--show] [--yes]` | Sets the default agent and checks its binary. `--show` prints the command line trun uses. The first time on a machine it shows the unattended-permissions warning (below) and asks you to confirm. |
+| `trun agent claude\|cursor\|codex [--bin PATH] [--model NAME] [--review-model NAME] [--show] [--list-models] [--yes]` | Sets the default agent and checks its binary. `--model` is used for implement and draft jobs; `--review-model` for reviews (falls back to `--model`). Pass an empty value (`--model ""`) to clear. `--show` prints the command line trun uses (and a separate line for reviews when the model differs). `trun agent cursor --list-models` lists Cursor model names. The first time on a machine it shows the unattended-permissions warning (below) and asks you to confirm. |
 | `trun work [--project ID\|slug\|name] [--tickets-only\|--reviews-only] [--at-a-time N] [--once] [--keep] [--yes]` | The loop (below). Without `--project`, trun asks which project this session is for (or picks the only one). `--tickets-only` takes implementations, drafts and merges; `--reviews-only` reviews and merges. `--keep` gives each job a workspace of its own and keeps it, for debugging. `--yes` accepts the unattended-permissions warning without asking (for a service). |
 | `trun next [--project ID\|slug\|name]` | Interactive: claims one job, prepares the workspace exactly like `work`, prints the brief and the workspace path, and exits. Your own agent session does the work. Exit code 3 when your token budget is reached (below). |
 | `trun report done --pr URL --test-cmd CMD [--test-output-file F] [--usage-input N --usage-output N]` | The pull request is ready. The server checks it on GitHub. |
@@ -185,7 +185,9 @@ can = ["browser"]           # `trun can`: hands-on review tests this agent can d
 
 [agents.claude]
 bin = "/opt/homebrew/bin/claude"   # default: found on PATH
-args = ["--model", "opus"]         # added after trun's own flags
+model = "opus"                     # or: trun agent claude --model opus
+review_model = "sonnet"            # optional; reviews only (`trun agent --review-model …`), else model
+args = []                          # extra arguments after trun's flags (do not also put --model here)
 
 [agents.codex]
 flags = ["--json", "--full-auto"]  # replaces trun's default flags (see below)

@@ -17,6 +17,9 @@ hands out work and checks the results on GitHub.
 trun login https://tickets.example.com   # approve the code in the browser
 trun github                              # checks gh and lets git use it
 trun agent claude                        # or cursor, or codex
+trun agent cursor --model gpt-5.2        # optional: model for implement and draft jobs
+trun agent cursor --review-model sonnet-4 # optional: a different model for review jobs
+trun agent cursor --list-models          # Cursor: print model names you can pass to --model
 ```
 
 The first `trun agent` (or `trun work`) on a machine prints a warning and asks you to confirm it: your agent runs
