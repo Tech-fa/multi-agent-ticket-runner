@@ -1,8 +1,8 @@
 // project.php: create a project, or edit its settings, skills and knowledge, style page, and delete it.
 
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api, messageOf, seg } from '../api'
 import { BudgetCard } from '../components/Budget'
 import { DesignCard } from '../components/Design'
@@ -27,6 +27,26 @@ export function SettingsPage() {
   useTitle(isNew ? 'New project' : detail.data?.project.name ?? '')
   const canEdit = detail.data?.project.can_edit ?? false
   const isAdmin = session.data?.user?.role === 'admin'
+  const hash = useLocation().hash
+  const loaded = isNew || detail.data !== undefined
+  // The board's Needs you rows and setup buttons land on #members and #design. Those sections
+  // appear only after the project loads, and later cards keep shifting the page.
+  useEffect(() => {
+    if (!loaded || !hash.startsWith('#')) {
+      return
+    }
+    const id = decodeURIComponent(hash.slice(1))
+    const scroll = () => {
+      document.getElementById(id)?.scrollIntoView({ block: 'start' })
+    }
+    scroll()
+    const timers = [50, 200, 500].map((ms) => window.setTimeout(scroll, ms))
+    return () => {
+      for (const timer of timers) {
+        window.clearTimeout(timer)
+      }
+    }
+  }, [hash, loaded])
 
   return (
     <Shell projectId={isNew ? 0 : projectId} section={isNew ? 'new' : 'project'} ownFlash>
