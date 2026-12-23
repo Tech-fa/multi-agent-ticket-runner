@@ -8,8 +8,9 @@ dialog.modal .modal-body > p { margin: 0; }
 .editor-form .ac label,
 .editor-form .metric label,
 .editor-form > label { display: grid; gap: 0.25rem; }
+.editor-form .editor-grid label.check,
 .editor-form > label.check,
-.editor-form fieldset .check { display: flex; align-items: center; gap: 0.45rem; }
+.editor-form fieldset .check { display: flex; align-items: flex-start; gap: 0.45rem; }
 .editor-form fieldset { margin: 1rem 0 0; padding: 0; border: 0; }
 .editor-form legend { font-weight: 650; }
 .modal-body .delete { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--line); }
