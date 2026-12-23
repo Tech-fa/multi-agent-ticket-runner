@@ -120,7 +120,7 @@ minimal one:
 ```yaml
 version: 1
 requires: [git, node >= 20]     # tools each agent's machine must have
-setup: [npm ci]                 # run in each fresh clone before the agent starts
+setup: [npm ci]                 # run before the agent starts, for every job
 test: npm test                  # the command agents run and report
 review:
   merge_method: squash          # merge, squash or rebase

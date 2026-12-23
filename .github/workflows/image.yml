@@ -11,11 +11,18 @@ on:
       - deploy/**
       - cli/**
       - .dockerignore
+      - scripts/release_version.py
       - .github/workflows/image.yml
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# One release at a time, in order: an older merge must not overwrite `latest` after a newer one. A merge that is
+# still waiting is replaced by the next one, which contains it.
+concurrency:
+  group: image
+  cancel-in-progress: false
 
 jobs:
   test:
@@ -64,15 +71,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the versions are counted from the history
+      # main takes no direct pushes, so the new versions are written here, into the build, and not committed.
+      - name: Set the app and CLI versions
+        id: version
+        run: python3 scripts/release_version.py --write | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
           username: techfa22
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - name: Read the app version
-        id: version
-        run: echo "version=$(python3 -c "import tomllib; print(tomllib.load(open('backend/pyproject.toml', 'rb'))['project']['version'])")" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v6
         with:
           context: .
@@ -81,6 +91,6 @@ jobs:
           push: true
           tags: |
             techfa22/ticket-runner:latest
-            techfa22/ticket-runner:${{ steps.version.outputs.version }}
+            techfa22/ticket-runner:${{ steps.version.outputs.app }}
           cache-from: type=gha,scope=ticket-runner
           cache-to: type=gha,scope=ticket-runner,mode=max

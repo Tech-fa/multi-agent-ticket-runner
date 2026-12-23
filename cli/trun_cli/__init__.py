@@ -10,8 +10,18 @@ from pathlib import Path as _Path
 
 
 def _version() -> str:
-    """cli/pyproject.toml's version (the pre-push hook bumps it). A source checkout reads the pyproject beside the
-    package, so an editable install shows the bumped version; an installed wheel reads its metadata."""
+    """An installed wheel reads its metadata. A source checkout works out the version its commit is released as
+    (scripts/release_version.py), so a server does not call an up-to-date checkout too old; without git, the
+    version in the pyproject beside the package."""
+    try:
+        import runpy
+
+        root = _Path(__file__).resolve().parents[2]
+        script = root / "scripts" / "release_version.py"
+        if script.is_file():
+            return str(runpy.run_path(str(script))["release_version"](root, "cli"))
+    except Exception:  # noqa: BLE001 - no git, a shallow clone, or not our repository
+        pass
     try:
         text = (_Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
         match = _re.search(r'(?m)^name\s*=\s*"trun"[\s\S]*?^version\s*=\s*"([^"]+)"', text)

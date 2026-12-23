@@ -159,7 +159,7 @@ def test_a_running_job_finishes_when_the_budget_is_crossed(tmp_path, monkeypatch
     finished = {}
 
     class Runner:
-        def __init__(self, api, job, settings, stop, say):
+        def __init__(self, api, job, settings, stop, say, pool=None):
             self.stop = stop
 
         def run(self):

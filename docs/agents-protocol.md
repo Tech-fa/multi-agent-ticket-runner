@@ -109,7 +109,8 @@ offered only to an agent that can do all of them, and the review brief carries t
 
 ## Workspace (what `trun` does around the agent)
 
-1. A fresh clone per job, e.g. `~/.trun/work/<KEY>-<random>/`, with its own `TMPDIR`.
+1. A clone in the state of a fresh one, with its own `TMPDIR`. `trun work` keeps one per parallel job while it runs and
+   resets it between jobs; installed packages stay.
    - implement: branch `KEY` from `base_branch`, or the existing `origin/KEY` on a re-run;
    - review: the pull request's head (`refs/pull/N/head`, what `gh pr checkout N` fetches);
    - draft: the base branch, read-only;
@@ -119,7 +120,8 @@ offered only to an agent that can do all of them, and the review brief carries t
 3. Run `setup` and `services.up`, then the agent with the brief (`GH_TOKEN` only in the agent's and git's
    environment).
 4. Heartbeat and stream the log while it runs.
-5. Afterwards: `cleanup`, `services.down`, stop what the agent left running, delete the folder.
+5. Afterwards: `cleanup`, and stop what the agent left running. `services.down` and deleting the folder happen when
+   `trun work` stops.
 
 ## Reports
 

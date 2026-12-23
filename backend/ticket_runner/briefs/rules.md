@@ -2,7 +2,11 @@
 
 ### Where you work
 
-- You are in a fresh clone at `<clone>` on branch `${key}`, created from `${base}`. Work only there. Do not clone another repository.
+- You are in a clean clone at `<clone>` on branch `${key}`, created from `${base}`. Work only there. Do not clone another repository.
+- Packages an earlier job installed may still be there: install only what is missing or changed, one install at a time.
+- Need a container (a database, a browser)? Use one that is already running for this job
+  (`docker ps --filter label=trun.workspace=$TRUN_WORKSPACE`) before you start another. Start it with
+  `--label trun.workspace=$TRUN_WORKSPACE`, so trun removes it after the job. Never touch other containers.
 - Read the `always` skills listed above before you change code. Read a `when_relevant` one when the work touches what it covers.
 - Build what the ticket asks, nothing more. Found a bug or follow-up work? Propose it instead of widening this ticket:
   `trun propose ticket --title "..." --body-file <file> [--bug-of ${key}]`.

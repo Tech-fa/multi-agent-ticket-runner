@@ -1039,6 +1039,8 @@ def test_review_brief_has_the_reviewer_test_by_hand_fix_and_merge(team):
     for needle in ("Test it as a user", "README, AGENTS.md", "fix it yourself", "git push",
                    "gh pr checks 5 --watch", "S-1: review fix:", "gh pr merge 5", "trun report need-help"):
         assert needle in brief, needle
+    # CI already ran the suite, and a slow install must not be started twice.
+    assert "do not run\n   the full test suite" in brief and "never start a second one beside it" in brief
     # No way back to the author: that is the loop this brief avoids.
     for gone in ("--request-changes", "--changes-requested", "Do not push commits"):
         assert gone not in brief, gone

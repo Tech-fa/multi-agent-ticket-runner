@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -160,3 +161,23 @@ def _alive(pid: int) -> bool:
         return done == 0
     except ChildProcessError:
         return True
+
+
+CONTAINER_LABEL = "trun.workspace"  # a container started for a job carries this label with the workspace's path
+
+
+def remove_containers(workspace: Path) -> int:
+    """Remove the Docker containers labelled with this workspace. They are not children of the agent, so stopping
+    its processes leaves them running. Nothing is matched by name or image."""
+    docker = shutil.which("docker")
+    if docker is None:
+        return 0
+    try:
+        done = subprocess.run([docker, "ps", "-aq", "--filter", f"label={CONTAINER_LABEL}={workspace}"],
+                              capture_output=True, text=True, timeout=30)
+        ids = done.stdout.split() if done.returncode == 0 else []
+        if ids:
+            subprocess.run([docker, "rm", "-f", "-v", *ids], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return 0  # Docker is off or stuck: never hold up the job for it
+    return len(ids)
