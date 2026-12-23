@@ -370,7 +370,11 @@ def propose(db: Connection, user: dict, project: dict, kind: str, target_key: st
         except Exception:
             _remove_staged(id)
             raise
-    return load_proposal(db, id)
+    row = load_proposal(db, id)
+    from .email import notify_proposal_created
+
+    notify_proposal_created(db, project, id, kind, target_key, to_str(user.get("login") or ""))
+    return row
 
 
 def _event_ticket(kind: str, target: str, from_ticket: str = "") -> str:
