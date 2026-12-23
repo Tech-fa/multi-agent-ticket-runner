@@ -67,6 +67,7 @@ export default function App() {
             <Route path="/projects/:id/board" element={<BoardGate />} />
             <Route path="/share/:code" element={<ShareBoardPage />} />
             <Route path="/projects/:id/settings" element={<SettingsPage />} />
+            <Route path="/projects/:id/settings/:section" element={<SettingsPage />} />
             <Route path="/projects/:id/requirements" element={<RequirementsPage />} />
             <Route path="/projects/:id/proposals" element={<ProposalsPage />} />
             <Route path="/tickets/:key/log" element={<LogPage />} />

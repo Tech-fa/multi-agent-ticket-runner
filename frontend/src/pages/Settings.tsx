@@ -1,8 +1,8 @@
-// project.php: create a project, or edit its settings, skills and knowledge, style page, and delete it.
+// Project settings, split into sections with their own addresses. /projects/new still creates a project.
 
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api, messageOf, seg } from '../api'
 import { BudgetCard } from '../components/Budget'
 import { DesignCard } from '../components/Design'
@@ -14,9 +14,52 @@ import { useRun } from '../useRun'
 import { GitHubAccess } from '../components/GitHubAccess'
 import { useDesign } from '../design'
 
+const SECTIONS = [
+  { id: 'general', label: 'General' },
+  { id: 'members', label: 'Members' },
+  { id: 'budget', label: 'Budget' },
+  { id: 'github', label: 'GitHub' },
+  { id: 'design', label: 'Design' },
+  { id: 'instructions', label: 'Agent instructions' },
+  { id: 'advanced', label: 'Advanced' },
+] as const
+
+type SettingsSection = (typeof SECTIONS)[number]['id']
+
+/** Old in-page hashes, including the board's /settings#members and /settings#design. */
+const HASH_SECTION: Record<string, SettingsSection> = {
+  settings: 'general',
+  sharing: 'general',
+  members: 'members',
+  budget: 'budget',
+  github: 'github',
+  design: 'design',
+  documents: 'instructions',
+  skills: 'instructions',
+  instructions: 'instructions',
+  export: 'advanced',
+  style: 'advanced',
+  checkout: 'advanced',
+  advanced: 'advanced',
+}
+
+function sectionPath(projectId: number, section: SettingsSection): string {
+  return section === 'general' ? `/projects/${projectId}/settings` : `/projects/${projectId}/settings/${section}`
+}
+
+function parseSection(raw: string | undefined): SettingsSection | null {
+  if (raw === undefined || raw === '' || raw === 'general') {
+    return 'general'
+  }
+  return SECTIONS.some((s) => s.id === raw) ? (raw as SettingsSection) : null
+}
+
 export function SettingsPage() {
   const projectId = Number(useParams().id ?? 0)
   const isNew = !(projectId > 0)
+  const sectionParam = useParams().section
+  const location = useLocation()
+  const navigate = useNavigate()
   const detail = useQuery({
     queryKey: ['project', projectId],
     queryFn: () => api.get<ProjectDetail>(`/api/projects/${projectId}`),
@@ -27,58 +70,126 @@ export function SettingsPage() {
   useTitle(isNew ? 'New project' : detail.data?.project.name ?? '')
   const canEdit = detail.data?.project.can_edit ?? false
   const isAdmin = session.data?.user?.role === 'admin'
-  const hash = useLocation().hash
-  const loaded = isNew || detail.data !== undefined
-  // The board's Needs you rows and setup buttons land on #members and #design. Those sections
-  // appear only after the project loads, and later cards keep shifting the page.
+  const section = parseSection(sectionParam)
+  const requests = useQuery({
+    queryKey: ['requests', projectId],
+    queryFn: () => api.get<{ requests: JoinRequest[] }>(`/api/projects/${projectId}/requests`),
+    enabled: !isNew && canEdit,
+  })
+  const joinCount = requests.data?.requests.length ?? 0
+
   useEffect(() => {
-    if (!loaded || !hash.startsWith('#')) {
+    if (isNew || !location.hash.startsWith('#')) {
       return
     }
-    const id = decodeURIComponent(hash.slice(1))
-    const scroll = () => {
-      document.getElementById(id)?.scrollIntoView({ block: 'start' })
+    const mapped = HASH_SECTION[decodeURIComponent(location.hash.slice(1))]
+    if (mapped) {
+      navigate(sectionPath(projectId, mapped), { replace: true })
     }
-    scroll()
-    const timers = [50, 200, 500].map((ms) => window.setTimeout(scroll, ms))
-    return () => {
-      for (const timer of timers) {
-        window.clearTimeout(timer)
-      }
-    }
-  }, [hash, loaded])
+  }, [isNew, location.hash, navigate, projectId])
+
+  if (isNew) {
+    return (
+      <Shell projectId={0} section="new" ownFlash>
+        <main className="page">
+          <h1>New project</h1>
+          <PageFlash />
+          <ProjectForm key="new" isAdmin={isAdmin} />
+        </main>
+      </Shell>
+    )
+  }
+
+  if (section === null) {
+    return <Navigate to={sectionPath(projectId, 'general')} replace />
+  }
+
+  if (sectionParam === 'general') {
+    return <Navigate to={sectionPath(projectId, 'general')} replace />
+  }
 
   return (
-    <Shell projectId={isNew ? 0 : projectId} section={isNew ? 'new' : 'project'} ownFlash>
-      <main className="page">
-        <h1>{isNew ? 'New project' : 'Project settings'}</h1>
+    <Shell projectId={projectId} section="settings" ownFlash>
+      <main className="page settings-page">
+        <h1>Settings</h1>
         <PageFlash />
-        <p className="lede">A project is one GitHub repository and one board. Skills are instructions the agent follows. The knowledge hub is what the agent reads so it understands the project. Both are saved with the project and handed to the agent as files.</p>
-        {detail.data && !canEdit && <p className="hint">You are a member of this project. Its owners change these settings.</p>}
-        {!isNew && detail.isPending && <p className="hint">Loading…</p>}
-        {!isNew && detail.isError && <p className="error" role="alert">{messageOf(detail.error)}</p>}
-        {isNew && <ProjectForm key="new" isAdmin={isAdmin} />}
+        {detail.data && !canEdit && (
+          <p className="hint">You are a member of this project. Owners change these settings. Sections you can read are shown read-only.</p>
+        )}
+        {!detail.isPending && detail.isError && <p className="error" role="alert">{messageOf(detail.error)}</p>}
+        {detail.isPending && <p className="hint">Loading…</p>}
         {detail.data && (
-          <>
-            <ProjectForm key={'p' + detail.data.project.id + detail.data.project.updated_at} project={detail.data.project} checkouts={detail.data.checkouts} readOnly={!canEdit} isAdmin={isAdmin} />
-            {canEdit && <SharingCard projectId={projectId} />}
-            <BudgetCard projectId={projectId} />
-            {canEdit && <MemberList projectId={projectId} isAdmin={isAdmin} />}
-            <GitHubPanel projectId={projectId} canEdit={canEdit} />
-            <DesignCard projectId={projectId} />
-            {canEdit && <ExportPanel projectId={projectId} />}
-            <Documents projectId={projectId} documents={detail.data.documents} readOnly={!canEdit} />
-            <StylePage key={'s' + detail.data.style.length} projectId={projectId} style={detail.data.style} url={detail.data.style_page_url} readOnly={!canEdit} />
-            {isAdmin && <DeleteProject projectId={projectId} />}
-          </>
+          <div className="settings-layout">
+            <nav className="settings-nav" aria-label="Settings sections">
+              {SECTIONS.map((item) => (
+                <Link
+                  key={item.id}
+                  to={sectionPath(projectId, item.id)}
+                  aria-current={section === item.id ? 'page' : undefined}
+                >
+                  {item.label}
+                  {item.id === 'members' && joinCount > 0 && (
+                    <span className="tab-badge" aria-label={joinCount + ' join requests'}>{joinCount}</span>
+                  )}
+                </Link>
+              ))}
+            </nav>
+            <div className="settings-section">
+              {section === 'general' && (
+                <>
+                  <ProjectForm
+                    key={'p' + detail.data.project.id + detail.data.project.updated_at}
+                    project={detail.data.project}
+                    readOnly={!canEdit}
+                    isAdmin={isAdmin}
+                  />
+                  {canEdit && <SharingCard projectId={projectId} />}
+                </>
+              )}
+              {section === 'members' && <MemberList projectId={projectId} isAdmin={isAdmin} canEdit={canEdit} joinCount={joinCount} />}
+              {section === 'budget' && <BudgetCard projectId={projectId} />}
+              {section === 'github' && <GitHubPanel projectId={projectId} canEdit={canEdit} />}
+              {section === 'design' && <DesignCard projectId={projectId} />}
+              {section === 'instructions' && (
+                <Documents projectId={projectId} documents={detail.data.documents} readOnly={!canEdit} />
+              )}
+              {section === 'advanced' && (
+                <>
+                  {canEdit && <ExportPanel projectId={projectId} />}
+                  {isAdmin && (
+                    <CheckoutForm
+                      key={'c' + detail.data.project.id + detail.data.project.updated_at}
+                      project={detail.data.project}
+                      checkouts={detail.data.checkouts}
+                    />
+                  )}
+                  <StylePage
+                    key={'s' + detail.data.style.length}
+                    projectId={projectId}
+                    style={detail.data.style}
+                    url={detail.data.style_page_url}
+                    readOnly={!canEdit}
+                  />
+                  {isAdmin && <DeleteProject projectId={projectId} />}
+                </>
+              )}
+            </div>
+          </div>
         )}
       </main>
     </Shell>
   )
 }
 
-/** Owners see who is in their project and decide who joins it. The admin sets roles on the Admin page. */
-function MemberList({ projectId, isAdmin }: { projectId: number; isAdmin: boolean }) {
+function ReadOnlyNote({ show }: { show: boolean }) {
+  if (!show) {
+    return null
+  }
+  return <p className="settings-readonly" role="status">Read-only</p>
+}
+
+/** Owners see who is in their project and decide who joins it. Members see the list. The admin sets roles on the Admin page. */
+function MemberList({ projectId, isAdmin, canEdit, joinCount }: { projectId: number; isAdmin: boolean; canEdit: boolean; joinCount: number }) {
   const members = useQuery({
     queryKey: ['members', projectId],
     queryFn: () => api.get<{ members: Member[] }>(`/api/projects/${projectId}/members`),
@@ -86,8 +197,12 @@ function MemberList({ projectId, isAdmin }: { projectId: number; isAdmin: boolea
   const list = members.data?.members ?? []
   return (
     <section className="editor" id="members">
-      <h2>Members</h2>
-      <JoinRequests projectId={projectId} />
+      <h2>
+        Members
+        {joinCount > 0 && <span className="tab-badge" aria-label={joinCount + ' join requests'}>{joinCount}</span>}
+      </h2>
+      {!canEdit && <ReadOnlyNote show />}
+      {canEdit && <JoinRequests projectId={projectId} />}
       {members.isError && <p className="error" role="alert">{messageOf(members.error)}</p>}
       {members.isSuccess && list.length === 0 && <p className="hint">No approved members yet.</p>}
       {list.length > 0 && (
@@ -106,7 +221,9 @@ function MemberList({ projectId, isAdmin }: { projectId: number; isAdmin: boolea
       <p className="hint">
         {isAdmin
           ? <>Approve people and change roles on the <Link to="/admin">Admin page</Link>.</>
-          : 'You approve people who ask to join. The admin sets who is an owner.'}
+          : canEdit
+            ? 'You approve people who ask to join. The admin sets who is an owner.'
+            : 'The owners approve people who ask to join. The admin sets who is an owner.'}
       </p>
     </section>
   )
@@ -158,7 +275,12 @@ function PageFlash() {
   )
 }
 
+function FieldHint({ children }: { children: ReactNode }) {
+  return <span className="hint">{children}</span>
+}
+
 function ProjectForm({ project, checkouts = [], readOnly = false, isAdmin = false }: { project?: Project; checkouts?: ProjectDetail['checkouts']; readOnly?: boolean; isAdmin?: boolean }) {
+  const creating = project === undefined
   const [fields, setFields] = useState({
     name: project?.name ?? '',
     key_prefix: project?.key_prefix ?? 'T',
@@ -176,14 +298,24 @@ function ProjectForm({ project, checkouts = [], readOnly = false, isAdmin = fals
   const navigate = useNavigate()
   const flash = useFlash()
   const set = (name: keyof typeof fields) => (e: { target: { value: string } }) => setFields((f) => ({ ...f, [name]: e.target.value }))
-  // Directory, checkout skill and Cypress directory are for a checkout on the server, from before agents worked
-  // on their own computers. A GitHub project never uses them, so they stay folded away unless already in use.
   const legacyInUse = fields.directory !== '' || fields.checkout_skill !== '' || fields.cypress_directory !== ''
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    const body = { ...fields, review_threshold: Number(fields.review_threshold) }
+    const general = {
+      name: fields.name,
+      key_prefix: fields.key_prefix,
+      github_repo: fields.github_repo,
+      base_branch: fields.base_branch,
+      review_threshold: Number(fields.review_threshold),
+      needs_design: fields.needs_design,
+      human_interview: fields.human_interview,
+      testing_branch: fields.testing_branch,
+    }
     if (project === undefined) {
+      const body = isAdmin
+        ? { ...general, directory: fields.directory, checkout_skill: fields.checkout_skill, cypress_directory: fields.cypress_directory }
+        : general
       const result = await run(() => api.post<{ project: Project; notice: string }>('/api/projects', body))
       if (result !== undefined) {
         flash.showNotice(result.notice)
@@ -191,12 +323,13 @@ function ProjectForm({ project, checkouts = [], readOnly = false, isAdmin = fals
       }
       return
     }
-    await run(() => api.put(`/api/projects/${project.id}`, body))
+    await run(() => api.put(`/api/projects/${project.id}`, general))
   }
 
   return (
     <section className="editor" id="settings">
-      <h2>{project === undefined ? 'Create' : 'Repository and board'}</h2>
+      <h2>{creating ? 'Create' : 'General'}</h2>
+      <ReadOnlyNote show={readOnly} />
       <form className="edit" onSubmit={(e) => void submit(e)}>
         <fieldset className="plain" disabled={readOnly}>
         <div className="editor-grid">
@@ -205,59 +338,123 @@ function ProjectForm({ project, checkouts = [], readOnly = false, isAdmin = fals
           </label>
           <label htmlFor="prefix">Ticket prefix
             <input id="prefix" maxLength={10} value={fields.key_prefix} onChange={set('key_prefix')} />
+            <FieldHint>A letter, then letters and digits. Tickets are numbered from this, like SH-1.</FieldHint>
           </label>
           <label className="span-2" htmlFor="github-repo">GitHub repository
             <input id="github-repo" placeholder="owner/name" value={fields.github_repo} onChange={set('github_repo')} />
+            <FieldHint>
+              The repository is <code>owner/name</code>. The server reads it through its GitHub App, which must be installed on it, and never writes to it.
+              {!isAdmin && ' You need write access: the server checks it with GitHub before it links the project. Everyone who joins needs write access too, since their agent pushes with their own GitHub login.'}
+            </FieldHint>
           </label>
           <label htmlFor="base">Base branch
             <input id="base" value={fields.base_branch} onChange={set('base_branch')} />
+            <FieldHint>Pull requests target this branch. Work starts from it.</FieldHint>
           </label>
           <label htmlFor="review-threshold">Review threshold
             <input id="review-threshold" type="number" min={1} max={50} required value={fields.review_threshold} onChange={set('review_threshold')} />
+            <FieldHint>How many pull requests may wait for review before agents review first.</FieldHint>
           </label>
-          <label className="check span-2" htmlFor="needs-design">
-            <input id="needs-design" type="checkbox" checked={fields.needs_design} onChange={(e) => setFields((f) => ({ ...f, needs_design: e.target.checked }))} />
-            This project has a UI and starts with a design theme
-          </label>
-          <label className="check span-2" htmlFor="human-interview">
-            <input id="human-interview" type="checkbox" checked={fields.human_interview}
-              onChange={(e) => setFields((f) => ({ ...f, human_interview: e.target.checked }))} />
-            Allow human interview: agents open pull requests against a testing branch before merging to the base branch
-          </label>
+          <div className="span-2">
+            <label className="check" htmlFor="needs-design">
+              <input id="needs-design" type="checkbox" checked={fields.needs_design} onChange={(e) => setFields((f) => ({ ...f, needs_design: e.target.checked }))} />
+              This project has a UI and starts with a design theme
+            </label>
+            <FieldHint>With a design theme, the first ticket is the design, and other tickets wait until it is merged. Untick it for projects with no UI, such as an API or a library.</FieldHint>
+          </div>
+          <div className="span-2">
+            <label className="check" htmlFor="human-interview">
+              <input id="human-interview" type="checkbox" checked={fields.human_interview}
+                onChange={(e) => setFields((f) => ({ ...f, human_interview: e.target.checked }))} />
+              Allow human interview: agents open pull requests against a testing branch before merging to the base branch
+            </label>
+            <FieldHint>When this is on, people try the testing branch before work lands on the base branch.</FieldHint>
+          </div>
           {fields.human_interview && (
             <label className="span-2" htmlFor="testing-branch">Testing branch
               <input id="testing-branch" required value={fields.testing_branch} onChange={set('testing_branch')} placeholder="testing" />
+              <FieldHint>The branch agents open pull requests against while human interview is on.</FieldHint>
             </label>
           )}
         </div>
-        {isAdmin && <details className="spec" open={legacyInUse && fields.github_repo === ''}>
+        {creating && isAdmin && <details className="spec" open={legacyInUse && fields.github_repo === ''}>
           <summary>Legacy: a checkout on the server{fields.github_repo === '' ? '' : ' (not used: this project has a GitHub repository)'}</summary>
           <p className="hint">Only for a project with no GitHub repository, run by an agent on the server itself. Projects linked to GitHub leave these empty: each person&apos;s agent works in its own checkout.</p>
           <div className="editor-grid">
             <label className="span-2" htmlFor="directory">Directory
               <input id="directory" placeholder="/path/to/checkout" value={fields.directory} onChange={set('directory')} />
+              <FieldHint>The checkout the agent edits.</FieldHint>
             </label>
             <label className="span-2" htmlFor="checkout-skill">Checkout skill
               <input id="checkout-skill" placeholder=".cursor/skills/project/SKILL.md" value={fields.checkout_skill} onChange={set('checkout_skill')} />
+              <FieldHint>A path inside that directory. Leave it empty to skip the check that the branch changes it.</FieldHint>
             </label>
             <label className="span-2" htmlFor="cypress-directory">Cypress tests directory
               <input id="cypress-directory" placeholder="/path/to/project-cypress (optional)" value={fields.cypress_directory} onChange={set('cypress_directory')} />
+              <FieldHint>A separate checkout, outside the project directory. When it is set, browser tickets get Cypress specs, and the report runs them before review.</FieldHint>
             </label>
           </div>
-          <p className="hint">The directory is the checkout the agent edits. The checkout skill is a path inside that directory. Leave it empty to skip the check that the branch changes it.</p>
+          {checkouts.map((c) => (
+            <p key={c.field} className={c.problem === '' ? 'hint' : 'banner'}>
+              {c.label}: {c.problem === '' ? 'pull requests go to ' + c.host + ', with the token in its origin URL.' : 'it ' + c.problem + '.'}
+            </p>
+          ))}
+        </details>}
+        </fieldset>
+        {!readOnly && <button type="submit" disabled={busy}>{creating ? 'Create project' : 'Save'}</button>}
+      </form>
+    </section>
+  )
+}
+
+function CheckoutForm({ project, checkouts }: { project: Project; checkouts: ProjectDetail['checkouts'] }) {
+  const [fields, setFields] = useState({
+    directory: project.directory,
+    checkout_skill: project.checkout_skill,
+    cypress_directory: project.cypress_directory,
+  })
+  const { run, busy } = useRun()
+  const set = (name: keyof typeof fields) => (e: { target: { value: string } }) => setFields((f) => ({ ...f, [name]: e.target.value }))
+  const legacyInUse = fields.directory !== '' || fields.checkout_skill !== '' || fields.cypress_directory !== ''
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    await run(() => api.put(`/api/projects/${project.id}`, {
+      directory: fields.directory,
+      checkout_skill: fields.checkout_skill,
+      cypress_directory: fields.cypress_directory,
+    }))
+  }
+
+  return (
+    <section className="editor" id="checkout">
+      <h2>Server checkout</h2>
+      <form className="edit" onSubmit={(e) => void submit(e)}>
+        <details className="spec" open={legacyInUse && project.github_repo === ''}>
+          <summary>Legacy: a checkout on the server{project.github_repo === '' ? '' : ' (not used: this project has a GitHub repository)'}</summary>
+          <p className="hint">Only for a project with no GitHub repository, run by an agent on the server itself. Projects linked to GitHub leave these empty: each person&apos;s agent works in its own checkout.</p>
+          <div className="editor-grid">
+            <label className="span-2" htmlFor="directory">Directory
+              <input id="directory" placeholder="/path/to/checkout" value={fields.directory} onChange={set('directory')} />
+              <FieldHint>The checkout the agent edits.</FieldHint>
+            </label>
+            <label className="span-2" htmlFor="checkout-skill">Checkout skill
+              <input id="checkout-skill" placeholder=".cursor/skills/project/SKILL.md" value={fields.checkout_skill} onChange={set('checkout_skill')} />
+              <FieldHint>A path inside that directory. Leave it empty to skip the check that the branch changes it.</FieldHint>
+            </label>
+            <label className="span-2" htmlFor="cypress-directory">Cypress tests directory
+              <input id="cypress-directory" placeholder="/path/to/project-cypress (optional)" value={fields.cypress_directory} onChange={set('cypress_directory')} />
+              <FieldHint>A separate checkout, outside the project directory. When it is set, browser tickets get Cypress specs, and the report runs them before review.</FieldHint>
+            </label>
+          </div>
           {checkouts.map((c) => (
             <p key={c.field} className={c.problem === '' ? 'hint' : 'banner'}>
               {c.label}: {c.problem === '' ? 'pull requests go to ' + c.host + ', with the token in its origin URL.' : 'it ' + c.problem + '.'}
             </p>
           ))}
           <p className="hint">Pull requests go to the host of each checkout&apos;s origin remote, GitHub or Bitbucket, with the token that origin URL carries. Set it with <code>git remote set-url origin https://x-token-auth:TOKEN@bitbucket.org/WORKSPACE/REPO.git</code> or <code>https://x-access-token:TOKEN@github.com/OWNER/REPO.git</code>.</p>
-          <p className="hint">The Cypress tests directory is a separate checkout, outside the project directory. When it is set, every ticket that can be fully tested in a browser gets Cypress specs written from its requirements, and the report runs them before the ticket can go to review.</p>
-        </details>}
-        </fieldset>
-        {!isAdmin && <p className="hint">You need write access to the repository on GitHub: the server checks it with GitHub before it links the project. Everyone who joins needs write access too, since their agent pushes with their own GitHub login.</p>}
-        <p className="hint">The GitHub repository is <code>owner/name</code>. The server reads it through its GitHub App, which must be installed on it, and never writes to it. The review threshold is how many pull requests may wait for review before agents review first.</p>
-        <p className="hint">With a design theme, the first ticket is the design (a starter theme or one written from your description, under Design below), and other tickets wait until it is merged. Untick it for projects with no UI, such as an API or a library.</p>
-        {!readOnly && <button type="submit" disabled={busy}>{project === undefined ? 'Create project' : 'Save'}</button>}
+        </details>
+        <button type="submit" disabled={busy}>Save</button>
       </form>
     </section>
   )
@@ -296,13 +493,13 @@ function SharingCard({ projectId }: { projectId: number }) {
             />
             Public board
           </label>
+          <p className="hint">Visitors see the project name, the column names and counts, and each ticket&apos;s key, title and priority.</p>
           {data.public_board && (
             <p className="share-row">
               <code>{data.public_url || publicUrl}</code>
               <button type="button" className="secondary" onClick={() => void copy(data.public_url || publicUrl)}>Copy</button>
             </p>
           )}
-          <p className="hint">Visitors see the project name, the column names and counts, and each ticket&apos;s key, title and priority.</p>
           <h2>Share a view-only link</h2>
           {data.share_url === '' ? (
             <button type="button" disabled={busy} onClick={() => void run(() => api.post(`/api/projects/${projectId}/share-link`))}>Create link</button>
@@ -345,12 +542,13 @@ function GitHubPanel({ projectId, canEdit }: { projectId: number; canEdit: boole
   return (
     <section className="editor" id="github">
       <h2>GitHub</h2>
+      <ReadOnlyNote show={!canEdit} />
       {view.isPending && <p className="hint">Loading…</p>}
       {view.isError && <p className="error" role="alert">{messageOf(view.error)}</p>}
       {data && (
         <>
           {data.github_repo === '' ? (
-            <p className="hint">No GitHub repository yet. {canEdit ? 'Set it above.' : 'An owner sets it.'}</p>
+            <p className="hint">No GitHub repository yet. {canEdit ? <Link to={sectionPath(projectId, 'general')}>Set it in General</Link> : 'An owner sets it.'}</p>
           ) : (
             <p>
               <a href={'https://github.com/' + data.github_repo} target="_blank" rel="noopener noreferrer">{data.github_repo}</a>
@@ -409,7 +607,6 @@ function SkillViewer({ projectId, path }: { projectId: number; path: string }) {
   if (skill.isError) {
     return <p className="error" role="alert">{messageOf(skill.error)}</p>
   }
-  // Shown as text: the markdown is never turned into HTML.
   return <pre className="evidence skill-text">{skill.data.content}</pre>
 }
 
@@ -445,7 +642,9 @@ function ExportPanel({ projectId }: { projectId: number }) {
 function Documents({ projectId, documents, readOnly }: { projectId: number; documents: ProjectDocument[]; readOnly: boolean }) {
   return (
     <section className="editor" id="documents">
-      <h2>Skills and knowledge</h2>
+      <h2>Agent instructions</h2>
+      <ReadOnlyNote show={readOnly} />
+      <p className="hint">Skills are instructions the agent follows. Knowledge is what the agent reads so it understands the project. Both are saved with the project and handed to the agent as files.</p>
       {documents.length === 0 && <p className="hint">No documents yet.</p>}
       {readOnly
         ? documents.map((doc) => (
@@ -454,7 +653,7 @@ function Documents({ projectId, documents, readOnly }: { projectId: number; docu
               <pre className="evidence">{doc.body}</pre>
             </details>
           ))
-        : documents.map((doc) => <DocumentForm key={doc.id + doc.updated_at} projectId={projectId} doc={doc} />)}
+        : documents.map((doc) => <DocumentForm key={doc.id} projectId={projectId} doc={doc} />)}
       {!readOnly && (
         <>
           <h2>Add a document</h2>
@@ -491,6 +690,7 @@ function DocumentForm({ projectId, doc }: { projectId: number; doc?: ProjectDocu
               <option value="skill">Skill</option>
               <option value="knowledge">Knowledge</option>
             </select>
+            <FieldHint>{role === 'skill' ? 'A skill is an instruction the agent follows.' : 'Knowledge is what the agent reads so it understands the project.'}</FieldHint>
           </label>
           <label className="span-2" htmlFor={'body-' + id}>Text
             <textarea id={'body-' + id} rows={doc ? 12 : 8} value={body} onChange={(e) => setBody(e.target.value)} />
@@ -519,13 +719,12 @@ function StylePage({ projectId, style, url, readOnly }: { projectId: number; sty
   const repoPage = design?.state === 'ready' && design.html_url ? design.html_url : ''
 
   if (repoPage !== '' && design) {
-    // The repository's design page is this project's look; the stored style page is only the fallback.
     return (
       <section className="editor" id="style">
         <h2>Style page</h2>
+        <ReadOnlyNote show={readOnly} />
         <p className="hint">This project's look is the repository's design page, <code>{design.path}</code>, read from the base branch. Agents change it in pull requests.</p>
         <p><a href={repoPage} target="_blank" rel="noopener noreferrer">Open the design page in a new tab</a></p>
-        {/* The page's own scripts run, with an opaque origin: it cannot reach this app. */}
         <iframe className="style-preview" title="Design page" src={repoPage} sandbox="allow-scripts"></iframe>
         {style !== '' && <p className="hint">The style page stored here is no longer used for this project. Remove it, or keep it for reference.</p>}
         {!readOnly && style !== '' && (
@@ -541,11 +740,11 @@ function StylePage({ projectId, style, url, readOnly }: { projectId: number; sty
   return (
     <section className="editor" id="style">
       <h2>Style page <span className="hint">(optional)</span></h2>
-      <p className="hint">For a project without a GitHub repository. With one, the design page in the repository (Design above) is the look instead. One HTML page that shows how this project looks: colours, type, spacing, components and screen layouts. The agent reads it before it builds any UI and makes its work match. Edit it here; every ticket started after you save uses the new version. Leave it empty if the project has no UI.</p>
+      <ReadOnlyNote show={readOnly} />
+      <p className="hint">For a project without a GitHub repository. With one, the design page in the repository is the look instead. One HTML page that shows how this project looks: colours, type, spacing, components and screen layouts. Leave it empty if the project has no UI.</p>
       {style !== '' && url !== '' && (
         <>
           <p><a href={url} target="_blank" rel="noopener noreferrer">Open the style page in a new tab</a></p>
-          {/* The page's own scripts run, with an opaque origin: it cannot reach this app. */}
           <iframe className="style-preview" title="Style page preview" src={url} sandbox="allow-scripts"></iframe>
         </>
       )}
@@ -553,6 +752,7 @@ function StylePage({ projectId, style, url, readOnly }: { projectId: number; sty
       {!readOnly && <form className="edit" onSubmit={(e) => { e.preventDefault(); void run(() => api.put(`/api/projects/${projectId}/style`, { style: text })) }}>
         <label htmlFor="style-body">HTML
           <textarea id="style-body" rows={16} spellCheck={false} className="code" value={text} onChange={(e) => setText(e.target.value)} />
+          <FieldHint>The agent reads this page before it builds any UI and makes its work match. Every ticket started after you save uses the new version.</FieldHint>
         </label>
         <button type="submit" disabled={busy}>Save style page</button>
       </form>}
@@ -579,7 +779,6 @@ function DeleteProject({ projectId }: { projectId: number }) {
     try {
       const result = await api.del<{ notice: string }>(`/api/projects/${projectId}`, { confirm: 'yes' })
       flash.showNotice(result.notice)
-      // The project is gone: leave its page, then drop its queries rather than refetch them.
       await client.invalidateQueries({ queryKey: ['projects'] })
       navigate('/')
       client.removeQueries({ queryKey: ['project', projectId] })

@@ -1,17 +1,17 @@
 // The signed-in shell (src/chrome.php): the project list on the left, the project tabs across the top.
 
 import { useEffect, type ReactNode } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
-import { logout } from '../api'
+import { api, logout } from '../api'
 import { useProjects, useSession } from '../hooks'
 import { AppBrand } from './AppBrand'
 import { APP_NAME } from '../brand'
 import { FlashMessages } from '../flash'
 import { useFlash } from '../flashContext'
-import type { Project, User } from '../types'
+import type { JoinRequest, Project, User } from '../types'
 
-type Section = 'board' | 'requirements' | 'proposals' | 'project' | 'new' | 'join' | 'profile' | 'connect' | 'my-proposals' | 'admin' | 'device' | 'usage' | ''
+type Section = 'board' | 'requirements' | 'proposals' | 'settings' | 'new' | 'join' | 'profile' | 'connect' | 'my-proposals' | 'admin' | 'device' | 'usage' | ''
 
 interface ShellProps {
   projectId?: number
@@ -49,12 +49,18 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
   }
 
   const pending = project?.pending_proposals ?? 0
+  const joinRequests = useQuery({
+    queryKey: ['requests', projectId],
+    queryFn: () => api.get<{ requests: JoinRequest[] }>(`/api/projects/${projectId}/requests`),
+    enabled: projectId > 0 && Boolean(project?.can_edit),
+  })
+  const joinCount = joinRequests.data?.requests.length ?? 0
   const tabs: [Section, string, string][] = projectId > 0
     ? [
         ['board', 'Board', `/projects/${projectId}/board`],
         ['requirements', 'Requirements', `/projects/${projectId}/requirements`],
         ...(project?.can_edit ? [['proposals', 'Proposals', `/projects/${projectId}/proposals`] as [Section, string, string]] : []),
-        ['project', 'Project', `/projects/${projectId}/settings`],
+        ['settings', 'Settings', `/projects/${projectId}/settings`],
       ]
     : []
 
@@ -121,6 +127,7 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
                   <Link key={key} to={to} aria-current={section === key ? 'page' : undefined}>
                     {label}
                     {key === 'proposals' && pending > 0 && <span className="tab-badge" aria-label={pending + ' pending'}>{pending}</span>}
+                    {key === 'settings' && joinCount > 0 && <span className="tab-badge" aria-label={joinCount + ' join requests'}>{joinCount}</span>}
                   </Link>
                 ))}
               </nav>

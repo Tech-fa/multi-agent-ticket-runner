@@ -237,7 +237,7 @@ export function BoardPage() {
         <>
           {data.runner_error !== '' && <p className="banner" role="alert">{data.runner_error}</p>}
           {data.checkout_problems.map((p) => (
-            <p className="banner" role="alert" key={p.field}>{p.message} <Link to={`/projects/${projectId}/settings`}>Open project settings</Link>.</p>
+            <p className="banner" role="alert" key={p.field}>{p.message} <Link to={`/projects/${projectId}/settings/advanced`}>Open project settings</Link>.</p>
           ))}
           {epicRow ? (
             <header className="epic-banner">
@@ -423,7 +423,7 @@ function NeedsYou({ projectId, columns, canEdit, pendingProposals, joinRequests 
         text: joinRequests.length === 1
           ? joinRequests[0].user.login + ' asked to join'
           : joinRequests.length + ' people asked to join',
-        to: `/projects/${projectId}/settings#members`,
+        to: `/projects/${projectId}/settings/members`,
       })
     }
   }
@@ -462,7 +462,7 @@ function SetupNotice({ projectId, missingRepo, missingDesign, noAgent, canEdit }
         This project has no repository yet.{' '}
         {canEdit
           ? <Link className="button-link" to={`/projects/${projectId}/settings`}>Set the repository</Link>
-          : <Link className="button-link" to={`/projects/${projectId}/settings`}>Open project settings</Link>}
+          : <Link className="button-link" to={`/projects/${projectId}/settings`}>Open settings</Link>}
       </p>
     )
   }
@@ -471,8 +471,8 @@ function SetupNotice({ projectId, missingRepo, missingDesign, noAgent, canEdit }
       <p className="banner setup-banner" role="status">
         This project has no design theme yet.{' '}
         {canEdit
-          ? <Link className="button-link" to={`/projects/${projectId}/settings#design`}>Set up the design</Link>
-          : <Link className="button-link" to={`/projects/${projectId}/settings#design`}>Propose a design</Link>}
+          ? <Link className="button-link" to={`/projects/${projectId}/settings/design`}>Set up the design</Link>
+          : <Link className="button-link" to={`/projects/${projectId}/settings/design`}>Propose a design</Link>}
       </p>
     )
   }
