@@ -9,7 +9,7 @@ import pytest
 from typer.testing import CliRunner
 
 from helpers import fake_agent
-from trun_cli import adapters, config, jobrun
+from trun_cli import adapters, config, gh, jobrun
 from trun_cli.main import app as trun_app
 
 pytest_plugins = ["test_jobrun"]
@@ -41,6 +41,9 @@ def test_config_model_helpers():
     assert config.agent_extra_args({}, "implement") == []
     assert config.args_has_model_flag(["--foo", "--model", "x"])
     assert config.model_for_job({"model": "m"}, "draft") == "m"
+    assert config.work_model_bit({"model": "opus"}) == ", model opus"
+    assert config.work_model_bit({"model": "opus", "review_model": "haiku"}) == ", model opus (reviews haiku)"
+    assert config.work_model_bit({}) == ""
 
 
 def test_agent_cli_saves_and_clears_models(tmp_path, monkeypatch, trun_home):
@@ -102,6 +105,19 @@ def test_job_passes_model_for_kind(machine, kind, model_cfg, expected_flag):  # 
     log = _argv_from_log(r.ws.root)
     assert f"--model {expected_flag}" in log
     assert log.count("--model") == 1
+
+
+def test_work_start_line_names_model(tmp_path, monkeypatch, trun_home):
+    monkeypatch.setenv("PATH", str(fake_bin(tmp_path, "claude")) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setattr(gh, "gh_bin", lambda: "/usr/bin/gh")
+    monkeypatch.setenv("TRUN_TOKEN", "tr_x")
+    config.update(server="https://t.example", agent="claude", accepted_unattended=True)
+    config.set_agent_setting("claude", model="opus", review_model="haiku")
+    monkeypatch.setattr("trun_cli.client.Api.next_job", lambda self, *a, **kw: None)
+    monkeypatch.setattr("trun_cli.client.Api.projects", lambda self: [{"id": 1, "name": "Test"}])
+    out = cli("work", "--once", "-y")
+    assert out.exit_code == 0, out.output
+    assert "trun work: claude, model opus (reviews haiku)" in out.output
 
 
 def test_review_job_uses_review_model_argv(machine):  # noqa: F811

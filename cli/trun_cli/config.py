@@ -142,6 +142,17 @@ def agent_extra_args(settings: dict[str, Any], kind: str) -> list[str]:
     return [*args, "--model", model] if model else args
 
 
+def work_model_bit(settings: dict[str, Any]) -> str:
+    """Suffix for `trun work`'s start line when a model is configured, else ""."""
+    impl = model_for_job(settings, "implement")
+    rev = model_for_job(settings, "review")
+    if impl and rev and rev != impl:
+        return f", model {impl} (reviews {rev})"
+    if impl or rev:
+        return f", model {impl or rev}"
+    return ""
+
+
 def set_agent_setting(agent: str, **values: Any) -> dict[str, Any]:
     config = load()
     agents = dict(config.get("agents") or {})

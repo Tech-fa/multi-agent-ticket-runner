@@ -425,7 +425,8 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
     backoff = BACKOFF_START
     budget_said = False  # the "budget reached" line is printed once per pause, not at every re-check
     slug = project_slug(str(work_project.get("name") or ""))
-    say(f"trun work: {settings.agent} on {settings.machine}, project {work_project.get('name')} ({slug}), "
+    model_bit = config.work_model_bit(config.agent_settings(cfg, settings.agent))
+    say(f"trun work: {settings.agent}{model_bit} on {settings.machine}, project {work_project.get('name')} ({slug}), "
         f"{parallel} at a time, server {api.server}. Ctrl-C stops.")
     try:
         while not stop.is_set():
