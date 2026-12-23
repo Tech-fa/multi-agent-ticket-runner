@@ -33,7 +33,7 @@ The built app has no inline script or style, as the API's Content-Security-Polic
 | `/login` | Sign in |
 | `/` | The current project's board, or "Create a project" |
 | `/projects/new` | Create a project |
-| `/projects/:id/board` | Board. `?epic=E01` filters by epic, `?edit=KEY` opens a ticket, `?new=1` (with `&bug_of=KEY`) adds one, `#card-KEY` scrolls to a card |
+| `/projects/:id/board` | Board. `?epic=E01` filters by epic, `?edit=KEY` opens a ticket, `?edit=KEY&form=1` edits it, `?new=1` (with `&bug_of=KEY`) adds one, `#card-KEY` scrolls to a card |
 | `/projects/:id/settings` | Project settings, skills and knowledge, style page, delete |
 | `/projects/:id/requirements` | Requirement catalogue, filters (`?state=`, `?kind=`) and agent drafts |
 | `/projects/:id/map` | Overview, architecture, build path, critical path, explorer (`#ITEM-ID`), glossary |

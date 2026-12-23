@@ -38,3 +38,12 @@ export function age(iso: string): string {
   }
   return 'just now'
 }
+
+/** Full local date and time, for the hover title of a relative age. */
+export function fullWhen(iso: string): string {
+  const then = Date.parse(iso)
+  if (Number.isNaN(then)) {
+    return iso
+  }
+  return new Date(then).toLocaleString()
+}

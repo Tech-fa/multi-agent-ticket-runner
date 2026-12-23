@@ -529,7 +529,7 @@ a.button-link:hover { background: #0055cc; }
     width: 17.5rem;
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
+    gap: 0.4rem;
     align-self: flex-start;
     padding: 0 0.5rem 0.5rem;
     background: var(--column);
@@ -617,13 +617,32 @@ a.button-link:hover { background: #0055cc; }
 
 .card {
     display: grid;
-    gap: 0.35rem;
-    padding: 0.5rem 0.625rem 0.45rem;
+    gap: 0.25rem;
+    padding: 0.4rem 0.55rem 0.4rem;
     background: var(--paper);
     border-radius: 0.25rem;
     box-shadow: var(--shadow);
     overflow-wrap: anywhere;
     scroll-margin-top: 2rem;
+    cursor: pointer;
+}
+
+.card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.card-movable { cursor: grab; }
+
+.card-dragging { opacity: 0.55; }
+
+.card-drop-before { box-shadow: inset 0 2px 0 var(--accent), var(--shadow); }
+
+.card-drop-after { box-shadow: inset 0 -2px 0 var(--accent), var(--shadow); }
+
+.card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.35rem;
+    min-width: 0;
 }
 
 .card:target { outline: 2px solid var(--accent); }

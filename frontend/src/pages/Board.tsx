@@ -1,7 +1,7 @@
 // The board: banners, the epic bar, columns (including Human approval), and the ticket, import and stop dialogs. Polls every 10 s,
 // since agents pick up tickets at any time.
 
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, messageOf, seg } from '../api'
@@ -16,27 +16,47 @@ import { CardView } from './Card'
 import { ImportDialog } from './ImportDialog'
 import { EpicDialog } from './EpicDialog'
 import { TicketDialog } from './TicketDialog'
+import { TicketView } from './TicketView'
+
+/** Where a dragged card should land: insert-before or insert-after the target, as a 1-based place. */
+function dropPosition(fromPos: number, targetPos: number, after: boolean): number {
+  if (fromPos === targetPos) {
+    return fromPos
+  }
+  if (!after) {
+    return fromPos < targetPos ? targetPos - 1 : targetPos
+  }
+  return fromPos < targetPos ? targetPos : targetPos + 1
+}
 
 export function BoardPage() {
   const projectId = Number(useParams().id)
   const [params] = useSearchParams()
   const epic = params.get('epic') ?? ''
   const editKey = params.get('edit') ?? ''
+  const formOpen = params.get('form') === '1'
   const isNew = params.get('new') === '1'
   const bugOf = params.get('bug_of') ?? ''
   const [importOpen, setImportOpen] = useState(false)
   const [epicOpen, setEpicOpen] = useState(false)
   const [stopKey, setStopKey] = useState('')
   const [showAllDone, setShowAllDone] = useState(false)
+  const [menuKey, setMenuKey] = useState('')
+  const [dragKey, setDragKey] = useState('')
+  const [dropHint, setDropHint] = useState<{ key: string; after: boolean } | null>(null)
   const location = useLocation()
   const navigate = useNavigate()
+  const { run } = useRun()
+  // Keep the 10-second refresh from closing an open menu or interrupting a drag.
+  const holdRefresh = menuKey !== '' || dragKey !== ''
 
   const board = useQuery({
     queryKey: ['board', projectId, epic],
     queryFn: () => api.get<Board>(`/api/projects/${projectId}/board`, { epic }),
     enabled: projectId > 0,
     // Agents pick up tickets at any time: refresh so the board, heartbeat ages and stale flags stay current.
-    refetchInterval: 10_000,
+    refetchInterval: holdRefresh ? false : 10_000,
+    refetchOnWindowFocus: !holdRefresh,
     placeholderData: (prev) => prev,
   })
   const data = board.data
@@ -59,10 +79,11 @@ export function BoardPage() {
       return
     }
     const q = new URLSearchParams(location.search)
-    if (q.has('edit') || q.has('new') || q.has('bug_of')) {
+    if (q.has('edit') || q.has('new') || q.has('bug_of') || q.has('form')) {
       q.delete('edit')
       q.delete('new')
       q.delete('bug_of')
+      q.delete('form')
       scrolledToHash.current = ''
       const search = q.toString()
       navigate(
@@ -113,6 +134,56 @@ export function BoardPage() {
     queryFn: () => api.get<{ requests: JoinRequest[] }>(`/api/projects/${projectId}/requests`),
     enabled: canEdit && projectId > 0,
   })
+
+  const closeMenu = useCallback(() => setMenuKey(''), [])
+  const openMenu = useCallback((key: string) => setMenuKey(key), [])
+
+  const endDrag = useCallback(() => {
+    setDragKey('')
+    setDropHint(null)
+  }, [])
+
+  async function placeCard(fromKey: string, position: number) {
+    if (fromKey === '') {
+      return
+    }
+    await run(() => api.post(`/api/tickets/${seg(fromKey)}/move`, { direction: 'place', position: String(position) }))
+  }
+
+  function ticketsInColumn(status: string): Card[] {
+    return data?.columns.find((col) => col.status === status)?.tickets ?? []
+  }
+
+  function onDropOnCard(fromKey: string, targetKey: string, after: boolean) {
+    const from = (data?.columns ?? []).flatMap((col) => col.tickets).find((t) => t.key === fromKey)
+    const target = (data?.columns ?? []).flatMap((col) => col.tickets).find((t) => t.key === targetKey)
+    endDrag()
+    if (!from || !target || from.status !== target.status || from.key === target.key || !from.movable) {
+      return
+    }
+    const col = ticketsInColumn(from.status)
+    const fromPos = col.findIndex((t) => t.key === from.key) + 1
+    const targetPos = col.findIndex((t) => t.key === target.key) + 1
+    if (fromPos < 1 || targetPos < 1) {
+      return
+    }
+    void placeCard(fromKey, dropPosition(fromPos, targetPos, after))
+  }
+
+  function onDropOnColumn(event: DragEvent<HTMLElement>, status: string) {
+    event.preventDefault()
+    if (event.target instanceof Element && event.target.closest('.card')) {
+      return
+    }
+    const fromKey = event.dataTransfer.getData('text/plain') || dragKey
+    const from = ticketsInColumn(status).find((t) => t.key === fromKey)
+    const size = ticketsInColumn(status).length
+    endDrag()
+    if (!from || !from.movable || size === 0) {
+      return
+    }
+    void placeCard(fromKey, size)
+  }
   const actions = project ? (
     canEdit
       ? <OwnerControls onImport={() => setImportOpen(true)} onEpic={() => setEpicOpen(true)} onAdd={() => setQuery({ new: '1' })} />
@@ -180,7 +251,13 @@ export function BoardPage() {
               const doneCapped = col.status === 'done' && !showAllDone && col.tickets.length > DONE_PREVIEW
               const visible = doneCapped ? col.tickets.slice(0, DONE_PREVIEW) : col.tickets
               return (
-              <section key={col.status} className={'column column-' + col.status + (empty ? ' column-empty' : '')} aria-label={col.label}>
+              <section
+                key={col.status}
+                className={'column column-' + col.status + (empty ? ' column-empty' : '')}
+                aria-label={col.label}
+                onDragOver={canEdit && data.epic_filter === '' && col.status !== 'in_progress' ? (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move' } : undefined}
+                onDrop={canEdit && data.epic_filter === '' && col.status !== 'in_progress' ? (e) => onDropOnColumn(e, col.status) : undefined}
+              >
                 <h2><span className="status-dot" aria-hidden="true"></span><span className="column-name">{col.label}</span> <span className="count">{col.count}</span></h2>
                 {!empty && col.status === 'todo' && (
                   <p className="hint">
@@ -196,13 +273,16 @@ export function BoardPage() {
                       ? { ...card, blockers: [{ key: designKey, status: statusByKey[designKey] ?? 'todo' }, ...card.blockers] }
                       : card}
                     projectId={projectId}
-                    columnSize={col.tickets.length}
-                    statusByKey={statusByKey}
-                    glossary={data.glossary}
-                    onEdit={(key) => setQuery({ edit: key })}
-                    onStop={setStopKey}
+                    onOpen={(key) => setQuery({ edit: key })}
                     canEdit={canEdit}
-                    canPropose={canPropose}
+                    menuOpen={menuKey === card.key}
+                    onMenuOpen={(key) => { if (key === '') closeMenu(); else openMenu(key) }}
+                    dragging={dragKey === card.key}
+                    dropHint={dropHint?.key === card.key ? (dropHint.after ? 'after' : 'before') : ''}
+                    onDragStart={setDragKey}
+                    onDragEnd={endDrag}
+                    onDragOverCard={(key, after) => setDropHint({ key, after })}
+                    onDropOnCard={onDropOnCard}
                   />
                 ))}
                 {doneCapped && (
@@ -214,7 +294,21 @@ export function BoardPage() {
           </div>
         </>
       )}
-      {(canEdit || canPropose) && (editKey !== '' || isNew) && projectId > 0 && (
+      {editKey !== '' && !formOpen && !isNew && projectId > 0 && (
+        <TicketView
+          ticketKey={editKey}
+          projectId={projectId}
+          statusByKey={statusByKey}
+          glossary={data?.glossary ?? {}}
+          canEdit={canEdit}
+          canPropose={canPropose}
+          onClose={() => setQuery({}, editKey)}
+          onEdit={(key) => setQuery({ edit: key, form: '1' })}
+          onStop={setStopKey}
+          onReportBug={(key) => setQuery({ new: '1', bug_of: key })}
+        />
+      )}
+      {(canEdit || canPropose) && ((editKey !== '' && formOpen) || isNew) && projectId > 0 && (
         <TicketDialog
           key={editKey + '|' + (isNew ? 'new' : '') + '|' + bugOf}
           projectId={projectId}
