@@ -119,7 +119,7 @@ def test_github_identity_exchanges_the_code_then_reads_the_user(monkeypatch):
         return httpx.Response(404)
 
     got = github_identity("abc", "https://t/cb", transport=httpx.MockTransport(handler))
-    assert got == {"id": 7, "login": "octo", "name": None, "avatar_url": "https://a/7"}
+    assert got == {"id": 7, "login": "octo", "name": None, "avatar_url": "https://a/7", "email": "x"}
     assert [c.url.host for c in calls] == ["github.com", "api.github.com"]
     sent = parse_qs(calls[0].content.decode())
     assert sent["code"] == ["abc"] and sent["client_id"] == ["cid"] and sent["client_secret"] == ["csecret"]
