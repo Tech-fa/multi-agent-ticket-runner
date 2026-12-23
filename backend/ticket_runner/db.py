@@ -563,6 +563,7 @@ TABLES: dict[str, str] = {
         login CITEXT NOT NULL UNIQUE,
         name TEXT NOT NULL DEFAULT '',
         avatar_url TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL DEFAULT '',
         role TEXT NOT NULL DEFAULT 'user',
         created_at TEXT NOT NULL,
         last_login_at TEXT NOT NULL DEFAULT ''

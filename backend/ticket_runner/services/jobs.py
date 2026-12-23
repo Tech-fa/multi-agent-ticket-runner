@@ -1229,6 +1229,10 @@ def report_done(db: Connection, user: dict, run_id: str, pr_urls: Any, test_cmd:
         if row is not None:
             on_pr_state_changed(db, row, now)
     stored = to_str(fetch_value(db, "SELECT status FROM tickets WHERE ticket_key = :k", {"k": str(ticket["ticket_key"])}))
+    if stored == "human_approval":
+        from .email import notify_human_approval
+
+        notify_human_approval(db, int(project["id"]), str(ticket["ticket_key"]), str(ticket.get("summary") or ""))
     notice = str(ticket["ticket_key"]) + (" waits for human approval." if stored == "human_approval"
                                           else " is in review, waiting for CI.")
     return {"run_id": run_id, "key": str(ticket["ticket_key"]), "status": stored,
@@ -1422,6 +1426,8 @@ def report_review(db: Connection, user: dict, run_id: str, outcome: str, merged:
         raise ValueError("Not reported. " + " ".join(problems))
     note = trim(to_str(note))[:4000]
     stamp = _stamp(now)
+    marked_done = False
+    key = ""
     with transaction(db):
         ticket = _run_ticket(db, run, "in_review", "review_run_id")
         _store_usage(db, run_id, cleaned)
@@ -1429,7 +1435,7 @@ def report_review(db: Connection, user: dict, run_id: str, outcome: str, merged:
             upsert_pr(db, repo, pr)
         key = str(ticket["ticket_key"])
         if merged:
-            _mark_done(db, ticket, now)
+            marked_done = _mark_done(db, ticket, now)
             result, status = "merged", "done"
         elif outcome in ("approved", "commented_approve"):
             # The review's own comments are not feedback: the epoch moves past them.
@@ -1452,6 +1458,10 @@ def report_review(db: Connection, user: dict, run_id: str, outcome: str, merged:
             result, status = "changes_requested", "todo"
         _close_run(db, run_id, result, now, note)
         log_event(db, int(project["id"]), key, user, "review_" + result, {"run_id": run_id, "note": note})
+    if marked_done:
+        from .email import notify_ticket_done_row
+
+        notify_ticket_done_row(db, ticket)
     notice = key + ": " + result.replace("_", " ") + "."
     if result == "approved":
         notice = key + ": approved. A merge job merges it when CI is green and it is mergeable."
@@ -1531,14 +1541,19 @@ def report_merge(db: Connection, user: dict, run_id: str, merged: bool, error: s
         if cleaned:
             _store_usage(db, run_id, cleaned)
         raise ValueError("Not reported. " + " ".join(problems))
+    marked_done = False
     with transaction(db):
         ticket = _run_ticket(db, run, "in_review", "merge_run_id")
         _store_usage(db, run_id, cleaned)
         for pr in prs:
             upsert_pr(db, repo, pr)
-        _mark_done(db, ticket, now)
+        marked_done = _mark_done(db, ticket, now)
         _close_run(db, run_id, "merged", now)
         log_event(db, int(project["id"]), key, user, "job_merged", {"run_id": run_id})
+    if marked_done:
+        from .email import notify_ticket_done_row
+
+        notify_ticket_done_row(db, ticket)
     return {"run_id": run_id, "key": key, "status": "done", "notice": key + ": merged."}
 
 
@@ -1623,12 +1638,13 @@ def report_draft(db: Connection, user: dict, run_id: str, answer: Any, usage: An
 
 # --- the CI gate ---------------------------------------------------------------------------------------------------
 
-def _mark_done(db: Connection, ticket: dict, now: datetime) -> None:
+def _mark_done(db: Connection, ticket: dict, now: datetime) -> bool:
     """Merged: the ticket is done. No local worktree to apply: the merge happened on GitHub."""
-    db.execute(f"""UPDATE tickets SET status = 'done', claim_boost = 0, queue_order = NULL, {CLEAR_CLAIM}, {CLEAR_REVIEWER},
+    cur = db.execute(f"""UPDATE tickets SET status = 'done', claim_boost = 0, queue_order = NULL, {CLEAR_CLAIM}, {CLEAR_REVIEWER},
                    {CLEAR_APPROVAL}, merge_failures = 0, updated_at = :now
                    WHERE id = :id AND status IN ('in_review', 'todo', 'in_progress')""",
-               {"now": _stamp(now), "id": int(ticket["id"])})
+                     {"now": _stamp(now), "id": int(ticket["id"])})
+    return cur.rowcount == 1
 
 
 def _close_review_run(db: Connection, ticket: dict, outcome: str, now: datetime) -> None:
@@ -1732,7 +1748,10 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
             return ""
         ticket = current
         if all(r.get("merged") for r in rows):
-            _mark_done(db, ticket, now)
+            if _mark_done(db, ticket, now):
+                from .email import notify_ticket_done_row
+
+                notify_ticket_done_row(db, ticket)
             _close_review_run(db, ticket, "merged", now)
             log_event(db, pid, key, None, "merged", {"pr": [r["number"] for r in rows]})
             return "done"

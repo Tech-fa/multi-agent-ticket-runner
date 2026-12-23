@@ -271,6 +271,14 @@ def report_ticket(db: Connection, key: str, status: str, pr_urls: list, note: st
         )
     if cur.rowcount != 1:
         raise ValueError("Only an in-progress ticket can be reported.")
+    if status == "done":
+        row = load_ticket(db, key)
+        from .email import notify_human_approval, notify_ticket_done
+
+        if next_status == "human_approval":
+            notify_human_approval(db, int(row["project_id"]), key, str(row.get("summary") or ""))
+        elif next_status == "done":
+            notify_ticket_done(db, int(row["project_id"]), key, str(row.get("summary") or ""))
 
 
 def stop_running_ticket(db: Connection, key: str, reason: str = "Stopped from the board.") -> None:
