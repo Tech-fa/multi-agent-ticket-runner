@@ -276,7 +276,7 @@ It returns:
  checkout_problems: [{field, label, problem, message}],
  epic_filter: "" | "E01",              // unknown epics are ignored
  epics: [{id, name, description, hue, done, total}],
- columns: [{status, label, count, tickets: Card[]}],   // todo, in_progress, in_review, need_help, done, in that order and in board order
+ columns: [{status, label, count, tickets: Card[]}],   // todo, in_progress, ready_for_review, in_review, human_approval, need_help, done (ready_for_review and in_review show tickets whose status is in_review)
  total, requirements: {id: text}, glossary: {term: definition}}
 ```
 

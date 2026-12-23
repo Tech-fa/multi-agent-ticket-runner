@@ -357,11 +357,20 @@ def ticket_columns() -> dict[str, str]:
     return {
         "todo": "To do",
         "in_progress": "In progress",
+        "ready_for_review": "Ready for review",
         "in_review": "In review",
         "human_approval": "Human approval",
         "need_help": "Blocked / need help",
         "done": "Done",
     }
+
+
+def board_column_key(ticket: dict) -> str:
+    """The board column for a ticket (virtual columns split in_review by whether someone is reviewing)."""
+    status = trim(to_str(ticket.get("status")))
+    if status != "in_review":
+        return status
+    return "in_review" if ticket.get("reviewer_user_id") is not None else "ready_for_review"
 
 
 _BLOCKED_FROM = frozenset({"in_progress", "in_review"})

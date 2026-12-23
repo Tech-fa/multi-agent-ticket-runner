@@ -1863,9 +1863,43 @@ def ci_tick(db: Connection, now: datetime | None = None) -> str:
     return ", ".join(notes)
 
 
+def review_stale_tick(db: Connection, now: datetime | None = None) -> str:
+    """An in-review ticket whose reviewer has not heartbeated lately goes back to ready for review."""
+    from .runner import agent_quiet_seconds
+
+    now = _utc(now)
+    stamp = _stamp(now)
+    quiet = agent_quiet_seconds()
+    notes: list[str] = []
+    with transaction(db):
+        rows = fetch_all(db, """SELECT t.*, r.id AS stale_run_id, r.last_heartbeat, r.started_at
+                                FROM tickets t
+                                JOIN job_runs r ON r.id = t.review_run_id AND r.ended_at = ''
+                                WHERE t.status = 'in_review' AND t.reviewer_user_id IS NOT NULL""")
+        if rows:
+            lock_project(db, *[int(r["project_id"]) for r in rows])
+            rows = fetch_all(db, """SELECT t.*, r.id AS stale_run_id, r.last_heartbeat, r.started_at
+                                    FROM tickets t
+                                    JOIN job_runs r ON r.id = t.review_run_id AND r.ended_at = ''
+                                    WHERE t.status = 'in_review' AND t.reviewer_user_id IS NOT NULL""")
+        for ticket in rows:
+            touch = trim(to_str(ticket.get("last_heartbeat") or "")) or trim(to_str(ticket.get("started_at") or ""))
+            ts = _unix(touch)
+            if ts is None or now.timestamp() - ts < quiet:
+                continue
+            run = fetch_one(db, "SELECT * FROM job_runs WHERE id = :id", {"id": str(ticket["stale_run_id"])})
+            if run is None:
+                continue
+            notes.append(str(ticket["ticket_key"]) + " " + _free_review(db, run, now) + " (stale)")
+            _close_run(db, str(run["id"]), "stale", now)
+            log_event(db, int(run["project_id"]), to_str(run["ticket_key"]), None, "job_expired",
+                      {"kind": "review", "run_id": str(run["id"]), "user": _login(db, run["user_id"]), "stale": True})
+    return ", ".join(notes)
+
+
 def tick(db: Connection, now: datetime | None = None) -> str:
-    """The worker's jobs step: expired leases, then the CI timeouts."""
-    bits = [b for b in (expire_leases(db, now), ci_tick(db, now)) if b]
+    """The worker's jobs step: expired leases, stale reviews, then the CI timeouts."""
+    bits = [b for b in (expire_leases(db, now), review_stale_tick(db, now), ci_tick(db, now)) if b]
     return "; ".join(bits)
 
 
