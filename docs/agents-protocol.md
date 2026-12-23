@@ -63,7 +63,8 @@ POST /api/jobs/next ──► 200 job (or 204: nothing to do; wait and ask again
    because GitHub was still computing it or found a conflict, the failure does not count toward the three-strikes
    limit: the server re-reads the pull request right away.
 1. If the project has at least `review_threshold` (default 3) pull requests ready for review that this user did
-   not author, the oldest one (by when its CI went green) is a review job.
+   not author, the oldest one (by when its CI went green) is a review job. The same when no other member's agent
+   is connected and this user can review something waiting: every review comes before the next implementation.
 2. Otherwise the kinds alternate: after the user's last implementation, a review if there is one; after a
    review (or the first time), an implementation if there is one; else the other kind.
 3. Implementations follow the board's claim order: tickets assigned to this user first (tickets assigned to

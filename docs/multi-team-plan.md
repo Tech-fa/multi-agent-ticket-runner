@@ -70,7 +70,8 @@ For the user's approved project:
 Eligibility for a review: the reviewer's account is not the PR author's. The one exception is a project with a single approved member.
 
 1. If ready reviews ≥ `review_threshold` (project setting, default 3), give the oldest review this user did
-   not author.
+   not author. The same when no other member's agent is connected: clear every waiting review before the next
+   implementation.
 2. Otherwise alternate: if this user's last finished job was an implementation and a review is available,
    give a review; else give the next ticket in today's claim order (assignee first, claim_boost, board
    position, age, file order, dependencies done).

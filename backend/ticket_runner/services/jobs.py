@@ -389,7 +389,9 @@ def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = 
     """Claim the next job for this user, or None when there is nothing to do. One transaction, so two agents
     never get the same job.
 
-    - Reviews come first when the project has at least review_threshold of them waiting (the oldest first).
+    - Reviews come first when the project has at least review_threshold of them waiting (the oldest first), or
+      when no other member's agent is connected and this user can review something waiting (drain reviews before
+      new tickets).
     - Otherwise the kinds alternate: after an implementation a review, after a review (or with no history) an
       implementation; when the preferred kind has nothing, the other.
     - A draft only when there is neither.
@@ -490,7 +492,8 @@ def _next_job(db: Connection, user: dict, machine: str, agent: str, wanted: list
 
                 alone = not other_reviewer_connected(db, pid, uid, now)
             reviews = eligible_reviews(db, pid, uid, alone, can) if "review" in wanted else []
-            if reviews and len(reviews) >= max(1, to_int(project.get("review_threshold") or 3)):
+            threshold = max(1, to_int(project.get("review_threshold") or 3))
+            if reviews and (alone or len(reviews) >= threshold):
                 order = ["review", "implement"]
             elif last_finished_kind(db, uid, pid) == "implement":
                 order = ["review", "implement"]

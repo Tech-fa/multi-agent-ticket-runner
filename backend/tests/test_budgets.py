@@ -158,8 +158,8 @@ def test_next_job_refuses_token_jobs_when_exceeded(team):
             test_jobs.nxt(db, alice, **({"kinds": kinds} if kinds else {}))
         assert e.value.status["exceeded"] is True and "Token budget reached" in str(e.value)
     assert test_jobs.nxt(db, alice, kinds=["merge"]) is None  # only merges asked for: no budget question
-    # Bob has no budget: he still gets work.
-    assert test_jobs.nxt(db, bob)["kind"] == "implement"
+    # Bob has no budget: he still gets work (alone, so the waiting review comes first).
+    assert test_jobs.nxt(db, bob)["kind"] == "review"
 
 
 def test_next_job_still_hands_out_merges_when_exceeded(team):
