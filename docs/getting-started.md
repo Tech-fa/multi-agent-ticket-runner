@@ -231,7 +231,7 @@ it defines; it removes nothing. A minimal file, `requirements.json`:
 
 Check it first (nothing changes), then import:
 
-- **Web:** *Requirements → Import requirements*, pick the file, *Check*, then *Import*.
+- **Web:** *Requirements → More → Import*, pick the file, *Check*, then *Import*.
 - **trun:**
 
   ```sh
