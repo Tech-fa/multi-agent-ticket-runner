@@ -129,6 +129,19 @@ def test_github_identity_exchanges_the_code_then_reads_the_user(monkeypatch):
         github_identity("abc", "https://t/cb", transport=refused)
 
 
+def test_upsert_github_user_keeps_email_when_github_omits_it():
+    from ticket_runner.services.users import upsert_github_user
+
+    db = open_database()
+    try:
+        upsert_github_user(db, {"id": 42, "login": "keep", "name": "", "avatar_url": "", "email": "keep@example.com"})
+        upsert_github_user(db, {"id": 42, "login": "keep", "name": "", "avatar_url": ""})
+        row = db.execute("SELECT email FROM users WHERE github_id = 42").fetchone()
+        assert row["email"] == "keep@example.com"
+    finally:
+        db.close()
+
+
 def test_github_is_off_without_client_settings(client, monkeypatch):
     monkeypatch.delenv("GITHUB_CLIENT_SECRET")
     assert client.get("/api/session").json()["github_enabled"] is False

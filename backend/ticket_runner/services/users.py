@@ -112,8 +112,8 @@ def _free_login(db: Connection, login: str, keep_id: int | None) -> None:
 
 
 def upsert_github_user(db: Connection, identity: dict[str, Any]) -> dict:
-    """Create or update the user for a GitHub identity ({id, login, name, avatar_url}). Sets the role from
-    ADMIN_GITHUB_LOGINS and the last login time."""
+    """Create or update the user for a GitHub identity ({id, login, name, avatar_url, email?}). Sets the role from
+    ADMIN_GITHUB_LOGINS and the last login time. Email is updated only when GitHub sends one (public profile email)."""
     try:
         github_id = int(identity.get("id") or 0)
     except (TypeError, ValueError):
@@ -123,7 +123,7 @@ def upsert_github_user(db: Connection, identity: dict[str, Any]) -> dict:
         raise ValueError("GitHub did not say who you are.")
     name = str(identity.get("name") or "").strip()
     avatar = str(identity.get("avatar_url") or "").strip()
-    email = str(identity.get("email") or "").strip()
+    email = str(identity.get("email") or "").strip() if "email" in identity else ""
     role = "admin" if login.lower() in admin_logins() else "user"
     now = now_iso()
     with transaction(db):
@@ -131,12 +131,19 @@ def upsert_github_user(db: Connection, identity: dict[str, Any]) -> dict:
         existing = fetch_one(db, "SELECT id FROM users WHERE github_id = :gid", {"gid": github_id})
         _free_login(db, login, int(existing["id"]) if existing else None)
         if existing:
-            db.execute(
-                """UPDATE users SET login = :login, name = :name, avatar_url = :avatar, email = :email, role = :role,
-                   last_login_at = :now WHERE id = :id""",
-                {"login": login, "name": name, "avatar": avatar, "email": email, "role": role, "now": now,
-                 "id": int(existing["id"])},
-            )
+            if "email" in identity:
+                db.execute(
+                    """UPDATE users SET login = :login, name = :name, avatar_url = :avatar, email = :email, role = :role,
+                       last_login_at = :now WHERE id = :id""",
+                    {"login": login, "name": name, "avatar": avatar, "email": email, "role": role, "now": now,
+                     "id": int(existing["id"])},
+                )
+            else:
+                db.execute(
+                    """UPDATE users SET login = :login, name = :name, avatar_url = :avatar, role = :role,
+                       last_login_at = :now WHERE id = :id""",
+                    {"login": login, "name": name, "avatar": avatar, "role": role, "now": now, "id": int(existing["id"])},
+                )
             user_id = int(existing["id"])
         else:
             cur = db.execute(
