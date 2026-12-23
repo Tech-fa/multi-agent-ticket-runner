@@ -8,6 +8,7 @@ import { ApiError, api, messageOf } from '../api'
 import { Avatar, Shell } from '../components/Shell'
 import { useTitle } from '../hooks'
 import { isLong, lineDiff } from '../lineDiff'
+import { priorityChoices, priorityLabel } from '../priority'
 import { age } from '../proposing'
 import type { Proposal, ProjectProposals, RequirementsPage, TicketInput } from '../types'
 import { useRun } from '../useRun'
@@ -234,7 +235,7 @@ function StaleBanner({ proposal: p }: { proposal: Proposal }) {
         now += ' Note: ' + String(current.help_note)
       }
     } else {
-      now = 'Now: “' + String(current.text ?? '') + '”' + (current.kind ? ' (' + String(current.kind) + (current.priority ? ', ' + String(current.priority) : '') + ')' : '') + '.'
+      now = 'Now: “' + String(current.text ?? '') + '”' + (current.kind ? ' (' + String(current.kind) + (current.priority ? ', ' + priorityLabel(String(current.priority)) : '') + ')' : '') + '.'
     }
   }
   return (
@@ -296,7 +297,7 @@ function EditThenApprove({ proposal: p, onDone }: { proposal: Proposal; onDone: 
   }
 
   const kinds = reqs.data?.kinds ?? {}
-  const priorities = reqs.data?.priorities ?? {}
+  const priorities = priorityChoices(reqs.data?.priorities ?? {})
   return (
     <form className="req-form proposal-edit" onSubmit={(e) => void submit(e)}>
       {p.kind === 'ticket_requeue' && (

@@ -11,6 +11,7 @@ import { SearchLink, type SearchOption } from '../components/SearchLink'
 import { WhyField } from '../components/WhyField'
 import { EpicDialog } from './EpicDialog'
 import { useFlash } from '../flashContext'
+import { priorityLabel } from '../priority'
 import { SENT, isProposed, withReason } from '../proposing'
 import type { CriterionRow, FormOptions, MetricRow, NewTicketForm, Proposal, Proposed, TicketDetail, TicketInput } from '../types'
 
@@ -404,7 +405,7 @@ function TicketForm({ projectId, editKey, initial, options, neededBy, onClose, o
             <label htmlFor="edit-priority">Priority
               <select id="edit-priority" value={input.priority} onChange={(e) => set('priority', e.target.value)}>
                 <option value="">None</option>
-                {options.priorities.map((p) => <option key={p} value={p}>{p}</option>)}
+                {options.priorities.map((p) => <option key={p} value={p}>{priorityLabel(p)}</option>)}
               </select>
             </label>
             {bugShownAbove && bugField}
@@ -478,7 +479,7 @@ function TicketForm({ projectId, editKey, initial, options, neededBy, onClose, o
               <label className="check" htmlFor="edit-human-approval">
                 <input id="edit-human-approval" type="checkbox" checked={input.human_approval ?? false}
                   onChange={(e) => set('human_approval', e.target.checked)} />
-                Needs human approval before review (or inherited from the epic on import)
+                I want to approve this before it is reviewed
               </label>
             </MoreGroup>
             <MoreGroup title="Background">

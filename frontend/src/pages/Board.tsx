@@ -8,6 +8,7 @@ import { api, messageOf, seg } from '../api'
 import { DesignBanner } from '../components/Design'
 import { Dialog } from '../components/Dialog'
 import { GetStarted } from '../components/GetStarted'
+import { MoreMenu } from '../components/MoreMenu'
 import { Shell } from '../components/Shell'
 import { useMyAgent, useSession, useTitle } from '../hooks'
 import type { Board, Card, JoinRequest, ProjectAgents } from '../types'
@@ -293,7 +294,7 @@ export function BoardPage() {
             pendingProposals={canEdit ? (data.pending_proposals ?? 0) : 0}
             joinRequests={canEdit ? (joinRequests.data?.requests ?? []) : []}
           />
-          {data.total === 0 && <p className="lede">{canEdit ? 'No tickets yet. Use the plus button to add one, or import a work items file.' : canPropose ? 'No tickets yet. Use the plus button to propose one.' : 'No tickets yet.'}</p>}
+          {data.total === 0 && <p className="lede">{canEdit ? 'No tickets yet. Use Add ticket, or import a work items file from More.' : canPropose ? 'No tickets yet. Use Propose a ticket.' : 'No tickets yet.'}</p>}
           <div className={data.epic_filter !== '' ? 'board has-epic' : 'board'}>
             {data.columns.map((col) => {
               const empty = col.tickets.length === 0
@@ -519,14 +520,23 @@ function AgentsBar({ agents }: { agents: ProjectAgents | undefined }) {
   )
 }
 
+function AddTicketButton({ label, onAdd }: { label: string; onAdd: () => void }) {
+  return (
+    <button type="button" className="create-btn" onClick={onAdd}>
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" /></svg>
+      {label}
+    </button>
+  )
+}
+
 function OwnerControls({ onImport, onEpic, onAdd }: { onImport: () => void; onEpic: () => void; onAdd: () => void }) {
   return (
     <>
-      <button type="button" className="secondary" onClick={onImport}>Import</button>
-      <button type="button" className="secondary" onClick={onEpic}>Add epic</button>
-      <button type="button" className="create-btn" aria-label="Add ticket" title="Add ticket" onClick={onAdd}>
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" /></svg>
-      </button>
+      <AddTicketButton label="Add ticket" onAdd={onAdd} />
+      <MoreMenu>
+        <button type="button" role="menuitem" className="text" onClick={onImport}>Import</button>
+        <button type="button" role="menuitem" className="text" onClick={onEpic}>Add epic</button>
+      </MoreMenu>
     </>
   )
 }
@@ -535,11 +545,11 @@ function OwnerControls({ onImport, onEpic, onAdd }: { onImport: () => void; onEp
 function MemberControls({ onImport, onEpic, onAdd }: { onImport: () => void; onEpic: () => void; onAdd: () => void }) {
   return (
     <>
-      <button type="button" className="secondary" onClick={onImport} title="Propose an import. An owner approves it.">Import</button>
-      <button type="button" className="secondary" onClick={onEpic} title="Propose an epic. An owner approves it.">Add epic</button>
-      <button type="button" className="create-btn" aria-label="Propose a ticket" title="Propose a ticket" onClick={onAdd}>
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" /></svg>
-      </button>
+      <AddTicketButton label="Propose a ticket" onAdd={onAdd} />
+      <MoreMenu>
+        <button type="button" role="menuitem" className="text" title="Propose an import. An owner approves it." onClick={onImport}>Import</button>
+        <button type="button" role="menuitem" className="text" title="Propose an epic. An owner approves it." onClick={onEpic}>Add epic</button>
+      </MoreMenu>
     </>
   )
 }
@@ -561,7 +571,7 @@ function StopDialog({ ticketKey, onClose }: { ticketKey: string; onClose: () => 
           <p>The agent stops now and <strong>{ticketKey}</strong> goes back to to do. The conversation is kept. If this project is still running, the ticket can be picked up again.</p>
           <div className="modal-actions">
             <button type="button" className="ghost" onClick={onClose} data-autofocus>Cancel</button>
-            <button type="submit" className="danger" disabled={busy}>Stop and return to to do</button>
+            <button type="submit" className="danger" disabled={busy}>Stop and send back to To do</button>
           </div>
         </div>
       </form>

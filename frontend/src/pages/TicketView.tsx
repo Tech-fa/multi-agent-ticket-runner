@@ -9,6 +9,7 @@ import { Avatar } from '../components/Shell'
 import { Dialog } from '../components/Dialog'
 import { Linkified } from '../components/Linkified'
 import { age, fullWhen } from '../proposing'
+import { priorityLabel } from '../priority'
 import type { Card, FileInfo, HistoryEvent, TicketDetail, TicketRun, TicketRuns, UsageTotal } from '../types'
 import { useRun } from '../useRun'
 import { JobLine } from './JobLine'
@@ -131,7 +132,7 @@ function TicketBody({ card, projectId, statusByKey, glossary, canEdit, canPropos
           >{card.epic_name}</Link>
         )}
         {card.phase !== null && <span className="chip">Phase {card.phase}</span>}
-        {card.priority !== '' && <span className={['must', 'should', 'could'].includes(card.priority) ? 'chip chip-' + card.priority : 'chip'}>{card.priority}</span>}
+        {card.priority !== '' && <span className={['must', 'should', 'could'].includes(card.priority) ? 'chip chip-' + card.priority : 'chip'}>{priorityLabel(card.priority)}</span>}
         {card.estimate_days !== null && <span className="chip">{card.estimate_label}d</span>}
         {ciLabel !== '' && <span className={'chip chip-ci-' + card.ci_state}>{ciLabel}</span>}
         {card.status === 'in_review' && card.approved_by && (
@@ -195,7 +196,7 @@ function TicketBody({ card, projectId, statusByKey, glossary, canEdit, canPropos
           <button type="button" className="secondary" onClick={() => onReportBug(card.key)}>Report a bug in this ticket</button>
         )}
         {canEdit && inProgress && (
-          <button type="button" className="danger" onClick={() => onStop(card.key)}>Stop and return to to do</button>
+          <button type="button" className="danger" onClick={() => onStop(card.key)}>Stop and send back to To do</button>
         )}
       </div>
       {inProgress && <p className="hint">{card.key} is in progress. It cannot be edited, reordered, or deleted until it finishes or needs help.</p>}

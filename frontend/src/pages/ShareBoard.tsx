@@ -5,6 +5,7 @@ import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-
 import { publicGet } from '../api'
 import { Dialog } from '../components/Dialog'
 import { useSession, useTitle } from '../hooks'
+import { priorityLabel } from '../priority'
 import type { PublicBoard, ShareTicket } from '../types'
 import { PublicChrome, PublicColumns, UnavailableBoard } from './PublicBoard'
 
@@ -103,7 +104,7 @@ function ShareTicketView({ ticket }: { ticket: ShareTicket }) {
       <h2 className="issue-summary">{ticket.title}</h2>
       <p>
         <span className="chip">{ticket.status}</span>
-        {ticket.priority !== '' && <span className={'chip chip-' + ticket.priority}>{ticket.priority}</span>}
+        {ticket.priority !== '' && <span className={'chip chip-' + ticket.priority}>{priorityLabel(ticket.priority)}</span>}
         {ticket.epic !== '' && <span className="chip">{ticket.epic}</span>}
       </p>
       {ticket.details !== '' && <p className="pre-line">{ticket.details}</p>}

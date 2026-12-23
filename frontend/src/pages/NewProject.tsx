@@ -308,7 +308,7 @@ export function NewProjectForm() {
               {errors.base_branch && <p className="field-error" id="base-error" role="alert">{errors.base_branch}</p>}
             </div>
             <div>
-              <label htmlFor="review-threshold">Review threshold
+              <label htmlFor="review-threshold">Start reviewing when this many pull requests wait
                 <input
                   id="review-threshold"
                   type="number"

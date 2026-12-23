@@ -7,6 +7,7 @@ import { api, githubStartUrl, messageOf, publicGet } from '../api'
 import { Dialog } from '../components/Dialog'
 import { useSession, useTitle } from '../hooks'
 import { site } from '../landing/site'
+import { priorityLabel } from '../priority'
 import type { PublicBoard as PublicBoardData } from '../types'
 
 const UNAVAILABLE = 'This board is not available.'
@@ -122,7 +123,7 @@ export function PublicColumns({ board, onOpen }: { board: PublicBoardData; onOpe
               <>
                 <span className="public-key">{ticket.key}</span>
                 <span className="public-title">{ticket.title}</span>
-                {ticket.priority !== '' && <span className={'chip chip-' + ticket.priority}>{ticket.priority}</span>}
+                {ticket.priority !== '' && <span className={'chip chip-' + ticket.priority}>{priorityLabel(ticket.priority)}</span>}
               </>
             )
             return onOpen ? (
