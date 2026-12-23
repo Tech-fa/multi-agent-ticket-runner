@@ -364,7 +364,7 @@ A project can have one style page. It is optional. It is a single HTML document 
 
 ## Adding a ticket (changed)
 
-The plus button opens the full ticket form, the same one used to edit a ticket, instead of a title-and-details box.
+Add ticket opens the full ticket form, the same one used to edit a ticket, instead of a title-and-details box.
 
 - Fields: title, epic, phase, priority, estimate, details, short name, goal, why, what it provides, dependencies, requirements, scope, deliverables, decisions, what done looks like, human checks, definition of done, acceptance criteria, metrics and files.
 - **Requirements**: one id per line. When the project has a requirements list (from the work items file), a new id must be in it, and each id's text is shown under the box.

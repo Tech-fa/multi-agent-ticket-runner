@@ -352,7 +352,7 @@ function ProjectForm({ project, checkouts = [], readOnly = false, isAdmin = fals
             <input id="base" value={fields.base_branch} onChange={set('base_branch')} />
             <FieldHint>Pull requests target this branch. Work starts from it.</FieldHint>
           </label>
-          <label htmlFor="review-threshold">Review threshold
+          <label htmlFor="review-threshold">Start reviewing when this many pull requests wait
             <input id="review-threshold" type="number" min={1} max={50} required value={fields.review_threshold} onChange={set('review_threshold')} />
             <FieldHint>How many pull requests may wait for review before agents review first.</FieldHint>
           </label>
@@ -367,14 +367,14 @@ function ProjectForm({ project, checkouts = [], readOnly = false, isAdmin = fals
             <label className="check" htmlFor="human-interview">
               <input id="human-interview" type="checkbox" checked={fields.human_interview}
                 onChange={(e) => setFields((f) => ({ ...f, human_interview: e.target.checked }))} />
-              Allow human interview: agents open pull requests against a testing branch before merging to the base branch
+              Test on a separate branch before merging
             </label>
             <FieldHint>When this is on, people try the testing branch before work lands on the base branch.</FieldHint>
           </div>
           {fields.human_interview && (
             <label className="span-2" htmlFor="testing-branch">Testing branch
               <input id="testing-branch" required value={fields.testing_branch} onChange={set('testing_branch')} placeholder="testing" />
-              <FieldHint>The branch agents open pull requests against while human interview is on.</FieldHint>
+              <FieldHint>The branch agents open pull requests against while this is on.</FieldHint>
             </label>
           )}
         </div>

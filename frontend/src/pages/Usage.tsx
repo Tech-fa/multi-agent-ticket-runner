@@ -64,12 +64,14 @@ export function UsagePage() {
     <Shell section="usage">
       <main className="page usage-page">
         <h1>Usage</h1>
-        <p className="lede">
-          Tokens the agents used on jobs, as <code>trun</code> measured them (or the agent reported them).
-          {data?.scope === 'member' && ' You see your own runs, and your project’s total.'}
-          {data?.scope === 'owner' && ' You see everyone’s runs in the projects you own, and your own elsewhere.'}
-          {' '}Days are UTC.
-        </p>
+        {!(data && totals && totals.runs === 0) && (
+          <p className="lede">
+            Tokens the agents used on jobs, as <code>trun</code> measured them (or the agent reported them).
+            {data?.scope === 'member' && ' You see your own runs, and your project’s total.'}
+            {data?.scope === 'owner' && ' You see everyone’s runs in the projects you own, and your own elsewhere.'}
+            {' '}Days are UTC.
+          </p>
+        )}
         <BudgetLine projectId={Number(projectId) || 0} />
 
         <form className="usage-filters" onSubmit={(e) => e.preventDefault()} aria-label="Filters">
@@ -114,7 +116,11 @@ export function UsagePage() {
         {report.isError && <p className="error" role="alert">{messageOf(report.error)}</p>}
         {report.isPending && <p className="hint">Loading…</p>}
 
-        {data && totals && (
+        {data && totals && totals.runs === 0 && (
+          <p className="lede">No runs in this period. <Link to="/connect">Connect an agent</Link> to record token usage.</p>
+        )}
+
+        {data && totals && totals.runs > 0 && (
           <>
             <section className="stat-tiles" aria-label="Totals">
               <Tile label="Total tokens" value={compact(totals.total)} title={full(totals.total) + ' tokens'} />

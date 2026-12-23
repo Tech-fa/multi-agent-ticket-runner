@@ -6,6 +6,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, seg } from '../api'
 import { Linkified } from '../components/Linkified'
+import { priorityLabel } from '../priority'
 import type { Card, Member } from '../types'
 import { useRun } from '../useRun'
 import { JobLine } from './JobLine'
@@ -188,7 +189,7 @@ export function CardView({
               title={card.epic + (card.epic_description !== '' ? ' — ' + card.epic_description : '')}
             >{card.epic_name}</Link>
           )}
-          {card.priority !== '' && <span className={['must', 'should', 'could'].includes(card.priority) ? 'chip chip-' + card.priority : 'chip'}>{card.priority}</span>}
+          {card.priority !== '' && <span className={['must', 'should', 'could'].includes(card.priority) ? 'chip chip-' + card.priority : 'chip'}>{priorityLabel(card.priority)}</span>}
         </div>
       )}
       {card.blockers.length > 0 ? (
@@ -229,7 +230,7 @@ export function CardView({
             value={answer}
             onChange={(e) => setAnswer(e.target.value)}
           />
-          <button type="submit" disabled={busy}>Add details and move to to do</button>
+          <button type="submit" disabled={busy}>Add details and send back to To do</button>
         </form>
       )}
       {card.status === 'need_help' && !(card.can_answer ?? canEdit) && (
