@@ -58,6 +58,8 @@ export function TicketView({ ticketKey, projectId, statusByKey, glossary, canEdi
   })
   const card = detail.data?.ticket
   const title = card ? card.key : ticketKey
+  const inProgress = card?.status === 'in_progress'
+  const canChange = Boolean(card) && (canEdit || canPropose) && !inProgress
 
   return (
     <Dialog title={title} onClose={onClose} wide className="modal-ticket">
@@ -71,27 +73,32 @@ export function TicketView({ ticketKey, projectId, statusByKey, glossary, canEdi
             statusByKey={statusByKey}
             glossary={glossary}
             canEdit={canEdit}
-            canPropose={canPropose}
-            onEdit={onEdit}
-            onStop={onStop}
-            onReportBug={onReportBug}
           />
         )}
       </div>
+      {card && (canChange || (canEdit && inProgress)) && (
+        <div className="modal-ticket-foot">
+          {canChange && (
+            <button type="button" onClick={() => onEdit(card.key)}>{canEdit ? 'Edit' : 'Propose changes'}</button>
+          )}
+          {canChange && (
+            <button type="button" className="secondary" onClick={() => onReportBug(card.key)}>Report a bug in this ticket</button>
+          )}
+          {canEdit && inProgress && (
+            <button type="button" className="danger" onClick={() => onStop(card.key)}>Stop and return to to do</button>
+          )}
+        </div>
+      )}
     </Dialog>
   )
 }
 
-function TicketBody({ card, projectId, statusByKey, glossary, canEdit, canPropose, onEdit, onStop, onReportBug }: {
+function TicketBody({ card, projectId, statusByKey, glossary, canEdit }: {
   card: Card
   projectId: number
   statusByKey: Record<string, string>
   glossary: Record<string, string>
   canEdit: boolean
-  canPropose: boolean
-  onEdit: (key: string) => void
-  onStop: (key: string) => void
-  onReportBug: (key: string) => void
 }) {
   const { run, busy } = useRun()
   const board = `/projects/${projectId}/board`
@@ -99,7 +106,6 @@ function TicketBody({ card, projectId, statusByKey, glossary, canEdit, canPropos
   const ctx = spec && typeof spec.context === 'object' && spec.context !== null && !Array.isArray(spec.context) ? spec.context : null
   const inProgress = card.status === 'in_progress'
   const editable = canEdit && !inProgress
-  const canChange = (canEdit || canPropose) && !inProgress
   const builds = Array.isArray(ctx?.builds_on) ? ctx.builds_on : []
   const needed = Array.isArray(ctx?.needed_by) ? ctx.needed_by : []
   const terms = strings(ctx?.terms)
@@ -187,17 +193,6 @@ function TicketBody({ card, projectId, statusByKey, glossary, canEdit, canPropos
             : <span key={i}>{pr.label}</span>)}
         </p>
       )}
-      <div className="ticket-view-actions">
-        {canChange && (
-          <button type="button" onClick={() => onEdit(card.key)}>{canEdit ? 'Edit' : 'Propose changes'}</button>
-        )}
-        {canChange && (
-          <button type="button" className="secondary" onClick={() => onReportBug(card.key)}>Report a bug in this ticket</button>
-        )}
-        {canEdit && inProgress && (
-          <button type="button" className="danger" onClick={() => onStop(card.key)}>Stop and return to to do</button>
-        )}
-      </div>
       {inProgress && <p className="hint">{card.key} is in progress. It cannot be edited, reordered, or deleted until it finishes or needs help.</p>}
       {spec?.goal && <p className="why"><strong>Goal:</strong> {String(spec.goal)}</p>}
       {ctx?.why && <p className="why"><strong>Why:</strong> {String(ctx.why)}</p>}

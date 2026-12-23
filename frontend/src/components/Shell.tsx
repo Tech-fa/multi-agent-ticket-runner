@@ -1,12 +1,13 @@
 // The signed-in shell (src/chrome.php): the project list on the left, the project tabs across the top.
+// Below 52rem the side menu becomes a slim top bar; the menu button opens the full menu over the page.
 
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { api, logout } from '../api'
-import { useProjects, useSession } from '../hooks'
+import { useNarrow, useProjects, useSession } from '../hooks'
 import { AppBrand } from './AppBrand'
-import { APP_NAME } from '../brand'
+import { APP_NAME, LOGO_SRC } from '../brand'
 import { FlashMessages } from '../flash'
 import { useFlash } from '../flashContext'
 import type { JoinRequest, Project, User } from '../types'
@@ -30,12 +31,40 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
   const list = projects.data?.projects ?? []
   const project: Project | undefined = list.find((p) => p.id === projectId)
   const navigate = useNavigate()
+  const location = useLocation()
   const queryClient = useQueryClient()
   const flash = useFlash()
+  const narrow = useNarrow()
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuBtn = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     document.body.className = 'app'
   }, [])
+
+  useEffect(() => {
+    setMenuOpen(false)
+  }, [location.pathname, location.search])
+
+  useEffect(() => {
+    if (!narrow) {
+      setMenuOpen(false)
+    }
+  }, [narrow])
+
+  useEffect(() => {
+    if (!menuOpen) {
+      return
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setMenuOpen(false)
+        menuBtn.current?.focus()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [menuOpen])
 
   async function signOut() {
     try {
@@ -64,9 +93,37 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
       ]
     : []
 
+  function closeMenu() {
+    setMenuOpen(false)
+  }
+
+  function onMenuClick(event: MouseEvent<HTMLElement>) {
+    if (event.target instanceof Element && event.target.closest('a, button')) {
+      closeMenu()
+    }
+  }
+
   return (
-    <div className="shell">
-      <aside className="sidenav">
+    <div className={'shell' + (menuOpen ? ' menu-open' : '')}>
+      <header className="mobile-bar">
+        <Link className="mobile-bar-brand" to="/" aria-label={APP_NAME}>
+          <img src={LOGO_SRC} alt="" width={28} height={28} />
+        </Link>
+        <p className="mobile-bar-project">{project?.name ?? APP_NAME}</p>
+        <button
+          ref={menuBtn}
+          type="button"
+          className="menu-btn"
+          aria-label="Menu"
+          aria-expanded={menuOpen}
+          aria-controls="app-menu"
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          <span className="menu-btn-bars" aria-hidden="true"></span>
+        </button>
+      </header>
+      {menuOpen && <button type="button" className="menu-backdrop" aria-label="Close menu" onClick={closeMenu} />}
+      <aside className="sidenav" id="app-menu" hidden={narrow && !menuOpen} onClick={narrow ? onMenuClick : undefined}>
         <Link className="sidenav-brand" to="/"><AppBrand /></Link>
         <p className="sidenav-kicker" id="projects-label">Projects</p>
         <nav className="sidenav-scroll" aria-labelledby="projects-label">
@@ -118,7 +175,7 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
         </div>
       </aside>
       <div className="workspace">
-        <header className="topbar">
+        <header className={'topbar' + (tabs.length === 0 && !actions ? ' topbar-empty' : '')}>
           <div className="topbar-lead">
             <p className="project-heading">{project?.name ?? APP_NAME}</p>
             {tabs.length > 0 && (
