@@ -2,12 +2,14 @@
 // An owner saves directly; a member proposes (mode "propose"); an owner can edit a proposal then approve it
 // (mode "approve").
 
-import { useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { ApiError, api, messageOf, seg } from '../api'
 import { Dialog } from '../components/Dialog'
+import { SearchLink, type SearchOption } from '../components/SearchLink'
 import { WhyField } from '../components/WhyField'
+import { EpicDialog } from './EpicDialog'
 import { useFlash } from '../flashContext'
 import { SENT, isProposed, withReason } from '../proposing'
 import type { CriterionRow, FormOptions, MetricRow, NewTicketForm, Proposal, Proposed, TicketDetail, TicketInput } from '../types'
@@ -137,6 +139,7 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
   const client = useQueryClient()
   const [deleting, setDeleting] = useState(false)
   const [why, setWhy] = useState('')
+  const [epicOpen, setEpicOpen] = useState(false)
   const proposing = mode === 'propose'
   const approving = mode === 'approve'
 
@@ -157,19 +160,44 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
     }))
 
   const choices = options.dependency_groups.flatMap((g) => g.tickets)
-    .slice()
-    .sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true, sensitivity: 'base' }))
-  const knownKeys = new Set(choices.map((c) => c.key))
+  const knownKeys = useMemo(() => new Set(choices.map((c) => c.key)), [choices])
   const missingDeps = input.depends_on.filter((d) => !knownKeys.has(d))
-  const epicIds = new Set(options.epics.map((e) => e.id))
   const reqIds = requirementIds(input.requirements)
   const hasCatalogue = Object.keys(options.requirements).length > 0
 
-  function onDependencies(selected: string[]) {
-    // Ones already listed keep their order; a new one goes at the end.
-    const kept = input.depends_on.filter((d) => selected.includes(d))
-    set('depends_on', [...kept, ...selected.filter((d) => !kept.includes(d))])
-  }
+  const epicOptions = useMemo((): SearchOption[] => {
+    const opts = options.epics.map((e) => ({ value: e.id, label: e.id + ' ' + e.name }))
+    if (input.epic !== '' && !options.epics.some((e) => e.id === input.epic)) {
+      opts.unshift({ value: input.epic, label: input.epic + ' (not in the epic list)' })
+    }
+    return opts
+  }, [options.epics, input.epic])
+
+  const dependencyOptions = useMemo((): SearchOption[] => {
+    const opts: SearchOption[] = []
+    for (const g of options.dependency_groups) {
+      for (const t of g.tickets) {
+        if (t.key === editKey) {
+          continue
+        }
+        opts.push({ value: t.key, label: t.key + ' ' + t.summary, group: g.label })
+      }
+    }
+    for (const d of missingDeps) {
+      opts.push({ value: d, label: d + ' (not on the board)', group: 'Not on the board' })
+    }
+    return opts
+  }, [options.dependency_groups, missingDeps, editKey])
+
+  const bugOptions = useMemo((): SearchOption[] => {
+    const opts = choices
+      .filter((c) => c.key !== editKey)
+      .map((c) => ({ value: c.key, label: c.key + ' ' + c.summary }))
+    if (input.bug_of !== '' && !knownKeys.has(input.bug_of)) {
+      opts.unshift({ value: input.bug_of, label: input.bug_of })
+    }
+    return opts
+  }, [choices, input.bug_of, editKey, knownKeys])
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -270,25 +298,38 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
             <input id="edit-summary" maxLength={250} required autoFocus {...text('summary')} />
           </label>
           <label className="span-2" htmlFor="edit-bug-of">Bug in ticket
-            <select id="edit-bug-of" value={input.bug_of} onChange={(e) => set('bug_of', e.target.value)}>
-              <option value="">None, this is not a bug in another ticket</option>
-              {input.bug_of !== '' && !knownKeys.has(input.bug_of) && <option value={input.bug_of}>{input.bug_of}</option>}
-              {choices.map((c) => <option key={c.key} value={c.key}>{c.key + ' ' + c.summary}</option>)}
-            </select>
+            <SearchLink
+              id="edit-bug-of"
+              multiple={false}
+              value={input.bug_of}
+              values={[]}
+              options={bugOptions}
+              placeholder="Search tickets…"
+              emptyHint="No tickets match. Leave empty if this is not a bug in another ticket."
+              onChange={(next) => set('bug_of', typeof next === 'string' ? next : '')}
+            />
           </label>
           <p className="hint span-2">The agent gets that ticket's agent log, pull requests and commits, so it can see what was changed and why.</p>
           <div className="meta-4 span-2">
-            <label htmlFor="edit-epic">Epic
-              {options.epics.length === 0
-                ? <input id="edit-epic" maxLength={20} {...text('epic')} />
-                : (
-                  <select id="edit-epic" value={input.epic} onChange={(e) => set('epic', e.target.value)}>
-                    <option value="">None</option>
-                    {input.epic !== '' && !epicIds.has(input.epic) && <option value={input.epic}>{input.epic}</option>}
-                    {options.epics.map((ep) => <option key={ep.id} value={ep.id}>{ep.id + ' ' + ep.name}</option>)}
-                  </select>
-                )}
-            </label>
+            <div>
+              <label htmlFor="edit-epic">Epic
+                <SearchLink
+                  id="edit-epic"
+                  multiple={false}
+                  value={input.epic}
+                  values={[]}
+                  options={epicOptions}
+                  placeholder="Search epics…"
+                  emptyHint={options.epics.length === 0 ? 'No epics yet. Add one below.' : 'No epics match.'}
+                  onChange={(next) => set('epic', typeof next === 'string' ? next : '')}
+                />
+              </label>
+              {!approving && (
+                <p className="hint">
+                  <button type="button" className="text-button" onClick={() => setEpicOpen(true)}>{proposing ? 'Propose an epic' : 'Add epic'}</button>
+                </p>
+              )}
+            </div>
             <label htmlFor="edit-phase">Phase
               <input id="edit-phase" inputMode="numeric" maxLength={2} {...text('phase')} />
             </label>
@@ -326,31 +367,21 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
             <textarea id="edit-provides" rows={3} maxLength={8000} {...text('provides')} />
           </label>
           <label className="span-2" htmlFor="edit-deps">Dependencies
-            <select
+            <SearchLink
               id="edit-deps"
               multiple
-              size={Math.min(10, Math.max(3, choices.length + missingDeps.length))}
-              value={input.depends_on}
-              onChange={(e) => onDependencies(Array.from(e.target.selectedOptions, (o) => o.value))}
-            >
-              {missingDeps.length > 0 && (
-                <optgroup label="Not on the board">
-                  {missingDeps.map((d) => <option key={d} value={d}>{d}</option>)}
-                </optgroup>
-              )}
-              {options.epics.length === 0
-                ? choices.map((c) => <option key={c.key} value={c.key}>{c.key + ' ' + c.summary}</option>)
-                : options.dependency_groups.map((g) => (
-                  <optgroup key={g.group} label={g.label}>
-                    {g.tickets.map((c) => <option key={c.key} value={c.key}>{c.key + ' ' + c.summary}</option>)}
-                  </optgroup>
-                ))}
-            </select>
+              value=""
+              values={input.depends_on}
+              options={dependencyOptions}
+              placeholder="Search tickets to depend on…"
+              emptyHint="No tickets match."
+              onChange={(next) => set('depends_on', Array.isArray(next) ? next : [])}
+            />
           </label>
         </div>
         <p className="hint">
-          The ticket runs only after every dependency is done. Ones already listed keep their order; a new one is added at the end. Hold Command or Ctrl to select more than one.
-          {input.depends_on.length > 0 && ' Order now: ' + input.depends_on.join(', ') + '.'}
+          The ticket runs only after every dependency is done. Search and add tickets; new ones go at the end.
+          {input.depends_on.length > 0 && ' Order: ' + input.depends_on.join(', ') + '.'}
         </p>
         {neededBy.length > 0 && <p className="hint">Needed by {neededBy.map((n) => n.id + (n.title !== '' ? ' ' + n.title : '')).join('; ')}. Change that on those tickets.</p>}
         <label htmlFor="edit-requirements">Requirements this ticket delivers, one id per line
@@ -471,6 +502,19 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
           <button type="submit" disabled={saving}>{approving ? 'Approve' : proposing ? 'Propose' : isNew ? 'Add ticket' : 'Save'}</button>
         </div>
       </form>
+      {epicOpen && (
+        <EpicDialog
+          projectId={projectId}
+          propose={proposing}
+          onClose={(created) => {
+            setEpicOpen(false)
+            if (created !== undefined) {
+              set('epic', created)
+              void client.invalidateQueries({ queryKey: isNew ? ['ticket-form', projectId] : ['ticket', editKey] })
+            }
+          }}
+        />
+      )}
       {!isNew && !approving && (
         <form className="delete" onSubmit={(e) => { e.preventDefault(); void remove() }}>
           <label className="check">
