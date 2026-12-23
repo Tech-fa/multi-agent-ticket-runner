@@ -150,7 +150,7 @@ def add_docs_route(app: FastAPI, openapi_url: str = "/api/openapi.json") -> None
 
     @app.get("/api/docs", include_in_schema=False)
     def swagger_ui() -> HTMLResponse:
-        page = get_swagger_ui_html(openapi_url=openapi_url, title="Ticket runner API",
+        page = get_swagger_ui_html(openapi_url=openapi_url, title="T-run API",
                                    swagger_ui_parameters={"tryItOutEnabled": False})
         html = page.body.decode("utf-8")
         csp = ("default-src 'self'; script-src 'self' https://cdn.jsdelivr.net " + _csp_hashes(html) + "; "

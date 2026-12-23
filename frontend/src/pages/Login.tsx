@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { getSession, githubStartUrl, login, messageOf } from '../api'
+import { AppBrand } from '../components/AppBrand'
 import { useTitle } from '../hooks'
 
 export function LoginPage() {
@@ -47,7 +48,7 @@ export function LoginPage() {
   const data = session.data
   return (
     <main className="login">
-      <h1>Ticket runner</h1>
+      <h1><AppBrand logoSize={32} /></h1>
       <p className="lede">Sign in to see your project's board.</p>
       {data && !data.configured && <p className="error" role="alert">This app is not configured. Set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET (or the break-glass APP_USERNAME and APP_PASSWORD) in .env.</p>}
       {session.isError && <p className="error" role="alert">{messageOf(session.error)}</p>}

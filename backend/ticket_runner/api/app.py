@@ -112,7 +112,7 @@ def create_app() -> FastAPI:
         yield
         close_pools()  # the request connections go back to Postgres on shutdown
 
-    app = FastAPI(title="Ticket runner API", version=app_version(), description=openapi.DESCRIPTION,
+    app = FastAPI(title="T-run API", version=app_version(), description=openapi.DESCRIPTION,
                   openapi_tags=openapi.TAGS, docs_url=None, redoc_url=None, openapi_url="/api/openapi.json",
                   lifespan=lifespan)
 

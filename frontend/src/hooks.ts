@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { APP_NAME } from './brand'
 import { useQuery } from '@tanstack/react-query'
 import { api, getSession } from './api'
 import type { ProjectList } from './types'
@@ -17,6 +18,6 @@ export function useProjects() {
 
 export function useTitle(title: string): void {
   useEffect(() => {
-    document.title = title === '' ? 'Ticket runner' : title + ' · Ticket runner'
+    document.title = title === '' ? APP_NAME : title + ' · ' + APP_NAME
   }, [title])
 }
