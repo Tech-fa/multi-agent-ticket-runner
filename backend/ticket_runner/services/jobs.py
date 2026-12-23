@@ -423,7 +423,7 @@ def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = 
         from .presence import BUDGET, READY, seen
 
         over = budget["exceeded"] if budget is not None else False
-        if project_id is None and any(k in BLOCKED_KINDS for k in wanted_all):
+        if project_id is None:  # whatever it asks for: over budget, trun asks for merges only
             projects = [p for p in _job_projects(db, user, None) if int(p["id"]) not in cannot_push]
             working = [p for p in projects if project_takes_jobs(p)]
             over = bool(working) and all(token_jobs_blocked(db, uid, int(p["id"]), now) for p in working)
