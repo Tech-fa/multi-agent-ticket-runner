@@ -325,7 +325,7 @@ function TicketForm({ projectId, editKey, initial, options, detailsOpen, neededB
                 />
               </label>
               {!approving && (
-                <p className="hint">
+                <p className="hint epic-add">
                   <button type="button" className="text-button" onClick={() => setEpicOpen(true)}>{proposing ? 'Propose an epic' : 'Add epic'}</button>
                 </p>
               )}

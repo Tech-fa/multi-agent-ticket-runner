@@ -57,6 +57,19 @@ export function BoardPage() {
       scrolledToHash.current = ''
       return
     }
+    const q = new URLSearchParams(location.search)
+    if (q.has('edit') || q.has('new') || q.has('bug_of')) {
+      q.delete('edit')
+      q.delete('new')
+      q.delete('bug_of')
+      scrolledToHash.current = ''
+      const search = q.toString()
+      navigate(
+        { pathname: location.pathname, search: search === '' ? '' : '?' + search, hash },
+        { replace: true },
+      )
+      return
+    }
     if (!loaded || scrolledToHash.current === hash) {
       return
     }
