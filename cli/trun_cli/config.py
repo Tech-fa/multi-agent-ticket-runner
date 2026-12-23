@@ -14,7 +14,9 @@ config.toml:
 
     [agents.claude]
     bin = "/usr/local/bin/claude"   # default: found on PATH
-    args = ["--model", "opus"]      # extra arguments, added after trun's own
+    model = "opus"                  # `trun agent claude --model …`; passed as --model on each job
+    review_model = "sonnet"         # optional; reviews only (`trun agent --review-model …`), else model
+    args = []                       # extra arguments, added after trun's own (do not also set --model here)
     flags = []                      # replaces trun's default headless/permission flags (see `trun agent --show`)
 
 The token is not in this file: it is in the OS keychain (service "trun", user = the server URL), or, when no
@@ -104,6 +106,51 @@ def update(**values: Any) -> dict[str, Any]:
 def agent_settings(config: dict[str, Any], agent: str) -> dict[str, Any]:
     found = (config.get("agents") or {}).get(agent)
     return found if isinstance(found, dict) else {}
+
+
+def args_has_model_flag(args: list[str]) -> bool:
+    """True when args already pass a model (--model, --model=…, or -m)."""
+    i = 0
+    while i < len(args):
+        arg = str(args[i])
+        if arg in ("--model", "-m"):
+            return True
+        if arg.startswith("--model=") or arg.startswith("-m="):
+            return True
+        i += 1
+    return False
+
+
+def model_for_job(settings: dict[str, Any], kind: str) -> str:
+    """The model trun passes for this job kind, or "" when the agent uses its default."""
+    args = [str(a) for a in settings.get("args") or []]
+    if args_has_model_flag(args):
+        return ""
+    if kind == "review":
+        value = settings.get("review_model") or settings.get("model")
+    else:
+        value = settings.get("model")
+    return str(value) if value else ""
+
+
+def agent_extra_args(settings: dict[str, Any], kind: str) -> list[str]:
+    """The agent's configured args plus --model when set in config (never duplicates args' model flag)."""
+    args = [str(a) for a in settings.get("args") or []]
+    if args_has_model_flag(args):
+        return args
+    model = model_for_job(settings, kind)
+    return [*args, "--model", model] if model else args
+
+
+def work_model_bit(settings: dict[str, Any]) -> str:
+    """Suffix for `trun work`'s start line when a model is configured, else ""."""
+    impl = model_for_job(settings, "implement")
+    rev = model_for_job(settings, "review")
+    if impl and rev and rev != impl:
+        return f", model {impl} (reviews {rev})"
+    if impl or rev:
+        return f", model {impl or rev}"
+    return ""
 
 
 def set_agent_setting(agent: str, **values: Any) -> dict[str, Any]:

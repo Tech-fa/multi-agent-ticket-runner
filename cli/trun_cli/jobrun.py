@@ -55,6 +55,8 @@ class Settings:
     agent_bin: str = ""
     agent_flags: list[str] | None = None
     agent_args: list[str] = field(default_factory=list)
+    agent_model: str = ""
+    agent_review_model: str = ""
     quiet_seconds: float = 300.0
     max_minutes: float = 60.0
     keep: bool = False
@@ -418,11 +420,20 @@ class JobRunner:
             self._give_back(f"The agent `{self.settings.agent}` is not installed on this machine.")
             return
         brief = self.ws.brief.read_text(encoding="utf-8")
+        agent_cfg = {
+            "args": self.settings.agent_args,
+            "model": self.settings.agent_model,
+            "review_model": self.settings.agent_review_model,
+        }
+        extra = config.agent_extra_args(agent_cfg, self.kind)
         argv = self.adapter.argv(binary, adapters.prompt_for(brief, str(self.ws.brief)), self.settings.agent_flags,
-                                 self.settings.agent_args)
+                                 extra)
         env = {**self.prepared.env, **self.adapter.env()}
         limit = self._max_seconds()
-        self.log(f"starting {self.settings.agent} (quiet limit {int(self.settings.quiet_seconds)} s, time limit {int(limit // 60)} min)")
+        model = config.model_for_job(agent_cfg, self.kind)
+        model_bit = f", model {model}" if model else ""
+        self.log(f"starting {self.settings.agent}{model_bit} (quiet limit {int(self.settings.quiet_seconds)} s, "
+                 f"time limit {int(limit // 60)} min)")
         with open(self.ws.log, "ab") as fh:
             fh.write(b"\n$ " + " ".join(a if len(a) < 80 else a[:60] + "..." for a in argv).encode() + b"\n")
         self.proc = subprocess.Popen(argv, cwd=str(self.ws.repo), env=env, stdin=subprocess.DEVNULL,
