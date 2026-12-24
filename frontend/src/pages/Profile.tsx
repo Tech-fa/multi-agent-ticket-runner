@@ -1,10 +1,12 @@
 // Profile: who you are and your API tokens for the trun CLI (create one, shown once; revoke).
 
 import { useState, type FormEvent } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, messageOf } from '../api'
+import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Avatar, Shell } from '../components/Shell'
+import { useFlash } from '../flashContext'
 import { useSession, useTitle } from '../hooks'
 import type { ApiToken } from '../types'
 import { useRun } from '../useRun'
@@ -51,7 +53,9 @@ export function ProfilePage() {
 }
 
 function TokenRow({ token }: { token: ApiToken }) {
-  const { run, busy } = useRun()
+  const flash = useFlash()
+  const client = useQueryClient()
+  const [confirmRevoke, setConfirmRevoke] = useState(false)
   return (
     <li>
       <span className="grow">
@@ -59,7 +63,23 @@ function TokenRow({ token }: { token: ApiToken }) {
         <br />
         <span className="hint">Made {token.created_at.slice(0, 10)} · {token.last_used_at === '' ? 'never used' : 'last used ' + token.last_used_at.slice(0, 16).replace('T', ' ')}</span>
       </span>
-      <button type="button" className="danger" disabled={busy} onClick={() => void run(() => api.del(`/api/tokens/${token.id}`))}>Revoke</button>
+      <button type="button" className="danger" onClick={() => setConfirmRevoke(true)}>Revoke</button>
+      {confirmRevoke && (
+        <ConfirmDialog
+          title={`Revoke ${token.machine}?`}
+          confirmLabel="Revoke"
+          onClose={() => setConfirmRevoke(false)}
+          onConfirm={async () => {
+            const result = await api.del<{ notice: string }>(`/api/tokens/${token.id}`)
+            flash.showNotice(result.notice)
+            await client.invalidateQueries()
+          }}
+        >
+          <p>
+            <strong>{token.machine}</strong> will be signed out and its agent will stop taking tickets.
+          </p>
+        </ConfirmDialog>
+      )}
     </li>
   )
 }

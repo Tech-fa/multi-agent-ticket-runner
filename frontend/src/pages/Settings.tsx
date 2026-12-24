@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api, messageOf, seg } from '../api'
 import { BudgetCard } from '../components/Budget'
+import { ConfirmDialog, RejectJoinDialog } from '../components/ConfirmDialog'
 import { DesignCard } from '../components/Design'
 import { Avatar, Shell } from '../components/Shell'
 import { useSession, useTitle } from '../hooks'
@@ -171,7 +172,7 @@ export function SettingsPage() {
                     url={detail.data.style_page_url}
                     readOnly={!canEdit}
                   />
-                  {isAdmin && <DeleteProject projectId={projectId} />}
+                  {isAdmin && <DeleteProject projectId={projectId} projectName={detail.data.project.name} />}
                 </>
               )}
             </div>
@@ -236,33 +237,50 @@ function JoinRequests({ projectId }: { projectId: number }) {
     queryKey: ['requests', projectId],
     queryFn: () => api.get<{ requests: JoinRequest[] }>(`/api/projects/${projectId}/requests`),
   })
-  const { run, busy } = useRun()
   const list = requests.data?.requests ?? []
   if (requests.isError) return <p className="error" role="alert">{messageOf(requests.error)}</p>
   if (list.length === 0) return null
-  const decide = (id: number, verb: 'approve' | 'reject') =>
-    run(() => api.post(`/api/projects/${projectId}/requests/${id}/${verb}`, {}))
   return (
     <>
       <h3>Asking to join</h3>
       <ul className="rows member-list">
-        {list.map((r) => (
-          <li key={r.id}>
-            <Avatar user={r.user} />
-            <span className="grow">
-              <strong>{r.user.login}</strong> <GitHubAccess level={r.github_access} />
-              {(r.github_access === 'read' || r.github_access === 'none') && (
-                <><br /><span className="hint">Add {r.user.login} to {r.github_repo} with write access on GitHub, or their agent gets no work.</span></>
-              )}
-              {r.note !== '' && <><br /><span className="pre-line">{r.note}</span></>}
-            </span>
-            <button type="button" disabled={busy} onClick={() => void decide(r.id, 'approve')}>Approve</button>
-            <button type="button" className="danger" disabled={busy} onClick={() => void decide(r.id, 'reject')}>Reject</button>
-          </li>
-        ))}
+        {list.map((r) => <JoinRequestRow key={r.id} projectId={projectId} request={r} />)}
       </ul>
       <h3>Members</h3>
     </>
+  )
+}
+
+function JoinRequestRow({ projectId, request }: { projectId: number; request: JoinRequest }) {
+  const { run, busy } = useRun()
+  const flash = useFlash()
+  const client = useQueryClient()
+  const [confirmReject, setConfirmReject] = useState(false)
+  return (
+    <li>
+      <Avatar user={request.user} />
+      <span className="grow">
+        <strong>{request.user.login}</strong> <GitHubAccess level={request.github_access} />
+        {(request.github_access === 'read' || request.github_access === 'none') && (
+          <><br /><span className="hint">Add {request.user.login} to {request.github_repo} with write access on GitHub, or their agent gets no work.</span></>
+        )}
+        {request.note !== '' && <><br /><span className="pre-line">{request.note}</span></>}
+      </span>
+      <button type="button" disabled={busy} onClick={() => void run(() => api.post(`/api/projects/${projectId}/requests/${request.id}/approve`, {}))}>Approve</button>
+      <button type="button" className="danger" disabled={busy} onClick={() => setConfirmReject(true)}>Reject</button>
+      {confirmReject && (
+        <RejectJoinDialog
+          login={request.user.login}
+          projectName={request.project_name}
+          onClose={() => setConfirmReject(false)}
+          onReject={async (reason) => {
+            const result = await api.post<{ notice: string }>(`/api/projects/${projectId}/requests/${request.id}/reject`, { note: reason })
+            flash.showNotice(result.notice)
+            await client.invalidateQueries()
+          }}
+        />
+      )}
+    </li>
   )
 }
 
@@ -669,8 +687,10 @@ function DocumentForm({ projectId, doc }: { projectId: number; doc?: ProjectDocu
   const [title, setTitle] = useState(doc?.title ?? '')
   const [role, setRole] = useState<string>(doc?.role ?? 'skill')
   const [body, setBody] = useState(doc?.body ?? '')
-  const [confirm, setConfirm] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const { run, busy } = useRun()
+  const flash = useFlash()
+  const client = useQueryClient()
   const id = doc ? String(doc.id) : 'new'
 
   function save(event: FormEvent) {
@@ -700,13 +720,23 @@ function DocumentForm({ projectId, doc }: { projectId: number; doc?: ProjectDocu
         <button type="submit" disabled={busy}>{doc ? 'Save document' : 'Add document'}</button>
       </form>
       {doc && (
-        <form
-          className="delete"
-          onSubmit={(e) => { e.preventDefault(); void run(() => api.del(`/api/projects/${projectId}/documents/${doc.id}`, { confirm: 'yes' })) }}
+        <p className="delete">
+          <button type="button" className="danger" disabled={busy} onClick={() => setConfirmDelete(true)}>Delete document</button>
+        </p>
+      )}
+      {doc && confirmDelete && (
+        <ConfirmDialog
+          title={`Delete ${doc.title}?`}
+          confirmLabel="Delete document"
+          onClose={() => setConfirmDelete(false)}
+          onConfirm={async () => {
+            const result = await api.del<{ notice: string }>(`/api/projects/${projectId}/documents/${doc.id}`, { confirm: 'yes' })
+            flash.showNotice(result.notice)
+            await client.invalidateQueries()
+          }}
         >
-          <label className="check"><input type="checkbox" required checked={confirm} onChange={(e) => setConfirm(e.target.checked)} /> Delete {doc.title}</label>
-          <button type="submit" className="danger" disabled={busy}>Delete document</button>
-        </form>
+          <p><strong>{doc.title}</strong> will be deleted. Agents will no longer read it.</p>
+        </ConfirmDialog>
       )}
     </>
   )
@@ -714,10 +744,17 @@ function DocumentForm({ projectId, doc }: { projectId: number; doc?: ProjectDocu
 
 function StylePage({ projectId, style, url, readOnly }: { projectId: number; style: string; url: string; readOnly: boolean }) {
   const [text, setText] = useState(style)
-  const [confirm, setConfirm] = useState(false)
+  const [confirmRemove, setConfirmRemove] = useState(false)
   const { run, busy } = useRun()
+  const flash = useFlash()
+  const client = useQueryClient()
   const design = useDesign(projectId).data?.design
   const repoPage = design?.state === 'ready' && design.html_url ? design.html_url : ''
+  const removeStyle = async () => {
+    const result = await api.del<{ notice: string }>(`/api/projects/${projectId}/style`)
+    flash.showNotice(result.notice)
+    await client.invalidateQueries()
+  }
 
   if (repoPage !== '' && design) {
     return (
@@ -729,10 +766,19 @@ function StylePage({ projectId, style, url, readOnly }: { projectId: number; sty
         <iframe className="style-preview" title="Design page" src={repoPage} sandbox="allow-scripts"></iframe>
         {style !== '' && <p className="hint">The style page stored here is no longer used for this project. Remove it, or keep it for reference.</p>}
         {!readOnly && style !== '' && (
-          <form className="delete" onSubmit={(e) => { e.preventDefault(); void run(() => api.del(`/api/projects/${projectId}/style`)) }}>
-            <label className="check"><input type="checkbox" required checked={confirm} onChange={(e) => setConfirm(e.target.checked)} /> Remove the stored style page</label>
-            <button type="submit" className="danger" disabled={busy}>Remove style page</button>
-          </form>
+          <p className="delete">
+            <button type="button" className="danger" disabled={busy} onClick={() => setConfirmRemove(true)}>Remove style page</button>
+          </p>
+        )}
+        {confirmRemove && (
+          <ConfirmDialog
+            title="Remove the stored style page?"
+            confirmLabel="Remove style page"
+            onClose={() => setConfirmRemove(false)}
+            onConfirm={removeStyle}
+          >
+            <p>The style page stored here will be removed. This project already uses the repository&apos;s design page.</p>
+          </ConfirmDialog>
         )}
       </section>
     )
@@ -758,46 +804,65 @@ function StylePage({ projectId, style, url, readOnly }: { projectId: number; sty
         <button type="submit" disabled={busy}>Save style page</button>
       </form>}
       {!readOnly && style !== '' && (
-        <form className="delete" onSubmit={(e) => { e.preventDefault(); void run(() => api.del(`/api/projects/${projectId}/style`)) }}>
-          <label className="check"><input type="checkbox" required checked={confirm} onChange={(e) => setConfirm(e.target.checked)} /> Remove the style page</label>
-          <button type="submit" className="danger" disabled={busy}>Remove style page</button>
-        </form>
+        <p className="delete">
+          <button type="button" className="danger" disabled={busy} onClick={() => setConfirmRemove(true)}>Remove style page</button>
+        </p>
+      )}
+      {confirmRemove && (
+        <ConfirmDialog
+          title="Remove the style page?"
+          confirmLabel="Remove style page"
+          onClose={() => setConfirmRemove(false)}
+          onConfirm={removeStyle}
+        >
+          <p>The style page will be removed. Agents will no longer read it.</p>
+        </ConfirmDialog>
       )}
     </section>
   )
 }
 
-function DeleteProject({ projectId }: { projectId: number }) {
-  const [confirm, setConfirm] = useState(false)
-  const [busy, setBusy] = useState(false)
+function DeleteProject({ projectId, projectName }: { projectId: number; projectName: string }) {
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [typed, setTyped] = useState('')
   const navigate = useNavigate()
   const client = useQueryClient()
   const flash = useFlash()
-
-  async function remove(event: FormEvent) {
-    event.preventDefault()
-    setBusy(true)
-    try {
-      const result = await api.del<{ notice: string }>(`/api/projects/${projectId}`, { confirm: 'yes' })
-      flash.showNotice(result.notice)
-      await client.invalidateQueries({ queryKey: ['projects'] })
-      navigate('/')
-      client.removeQueries({ queryKey: ['project', projectId] })
-      client.removeQueries({ queryKey: ['board', projectId] })
-    } catch (e) {
-      flash.showError(e)
-      setBusy(false)
-    }
-  }
 
   return (
     <section className="editor">
       <h2>Delete project</h2>
       <p className="hint">You can delete a project after its tickets are gone, and not while one is in progress.</p>
-      <form className="delete" onSubmit={(e) => void remove(e)}>
-        <label className="check"><input type="checkbox" required checked={confirm} onChange={(e) => setConfirm(e.target.checked)} /> Delete this project</label>
-        <button type="submit" className="danger" disabled={busy}>Delete this project</button>
-      </form>
+      <p className="delete">
+        <button type="button" className="danger" onClick={() => { setTyped(''); setConfirmDelete(true) }}>Delete this project</button>
+      </p>
+      {confirmDelete && (
+        <ConfirmDialog
+          title={`Delete ${projectName}?`}
+          confirmLabel="Delete this project"
+          confirmDisabled={typed !== projectName}
+          onClose={() => setConfirmDelete(false)}
+          onConfirm={async () => {
+            const result = await api.del<{ notice: string }>(`/api/projects/${projectId}`, { confirm: 'yes' })
+            flash.showNotice(result.notice)
+            await client.invalidateQueries({ queryKey: ['projects'] })
+            navigate('/')
+            client.removeQueries({ queryKey: ['project', projectId] })
+            client.removeQueries({ queryKey: ['board', projectId] })
+          }}
+        >
+          <p><strong>{projectName}</strong> will be deleted. This cannot be undone.</p>
+          <label htmlFor="delete-project-name">
+            Type <strong>{projectName}</strong> to confirm
+            <input
+              id="delete-project-name"
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
+              autoComplete="off"
+            />
+          </label>
+        </ConfirmDialog>
+      )}
     </section>
   )
 }

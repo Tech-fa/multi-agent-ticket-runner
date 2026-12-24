@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { ApiError, api, messageOf, seg } from '../api'
+import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Dialog } from '../components/Dialog'
 import { SearchLink, type SearchOption } from '../components/SearchLink'
 import { WhyField } from '../components/WhyField'
@@ -190,7 +191,6 @@ function TicketForm({ projectId, editKey, initial, options, neededBy, onClose, o
   const [confirmDelete, setConfirmDelete] = useState(false)
   const flash = useFlash()
   const client = useQueryClient()
-  const [deleting, setDeleting] = useState(false)
   const [why, setWhy] = useState('')
   const [epicOpen, setEpicOpen] = useState(false)
   const proposing = mode === 'propose'
@@ -358,26 +358,20 @@ function TicketForm({ projectId, editKey, initial, options, neededBy, onClose, o
   }
 
   async function remove() {
-    setDeleting(true)
-    try {
-      const result = await api.del<{ notice: string } | Proposed>(`/api/tickets/${seg(editKey)}`, { confirm: 'yes', reason: proposing ? why.trim() : '' })
-      if (isProposed(result)) {
-        flash.showNotice(SENT)
-        onDirty(false)
-        onClose()
-        await client.invalidateQueries()
-        return
-      }
-      flash.showNotice(result.notice)
+    const result = await api.del<{ notice: string } | Proposed>(`/api/tickets/${seg(editKey)}`, { confirm: 'yes', reason: proposing ? why.trim() : '' })
+    if (isProposed(result)) {
+      flash.showNotice(SENT)
       onDirty(false)
       onClose()
-      // The ticket is gone: drop its query rather than refetch it.
-      client.removeQueries({ queryKey: ['ticket', editKey] })
       await client.invalidateQueries()
-    } catch (e) {
-      setError(messageOf(e))
-      setDeleting(false)
+      return
     }
+    flash.showNotice(result.notice)
+    onDirty(false)
+    onClose()
+    // The ticket is gone: drop its query rather than refetch it.
+    client.removeQueries({ queryKey: ['ticket', editKey] })
+    await client.invalidateQueries()
   }
 
   const submitLabel = approving ? 'Approve' : proposing ? 'Propose' : isNew ? 'Add ticket' : 'Save'
@@ -619,12 +613,23 @@ function TicketForm({ projectId, editKey, initial, options, neededBy, onClose, o
           />
         )}
         {!isNew && !approving && (
-          <form className="delete" onSubmit={(e) => { e.preventDefault(); void remove() }}>
-            <label className="check">
-              <input type="checkbox" required checked={confirmDelete} onChange={(e) => setConfirmDelete(e.target.checked)} /> Delete {editKey}
-            </label>
-            <button type="submit" className="danger" disabled={deleting}>{proposing ? 'Propose deleting it' : 'Delete ticket'}</button>
-          </form>
+          <p className="delete">
+            <button type="button" className="danger" onClick={() => setConfirmDelete(true)}>{proposing ? 'Propose deleting it' : 'Delete ticket'}</button>
+          </p>
+        )}
+        {confirmDelete && (
+          <ConfirmDialog
+            title={proposing ? `Propose deleting ${editKey}?` : `Delete ${editKey}?`}
+            confirmLabel={proposing ? 'Propose deleting it' : 'Delete ticket'}
+            onClose={() => setConfirmDelete(false)}
+            onConfirm={remove}
+          >
+            {proposing ? (
+              <p>The owners will be asked to delete <strong>{editKey}</strong>. Nothing changes until they approve.</p>
+            ) : (
+              <p><strong>{editKey}</strong> will be deleted. Its files are removed, and other tickets stop depending on it.</p>
+            )}
+          </ConfirmDialog>
         )}
       </div>
       <div className="modal-ticket-foot">
