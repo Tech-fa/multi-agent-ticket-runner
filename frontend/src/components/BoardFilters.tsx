@@ -1,8 +1,12 @@
 // Board filters: one Filter button, then pick an epic or search for a ticket.
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import type { Epic } from '../types'
+import { api } from '../api'
+import type { ColumnTickets, Epic } from '../types'
+
+const FILTER_COLUMNS = ['todo', 'in_progress', 'ready_for_review', 'in_review', 'human_approval', 'need_help', 'done'] as const
 
 export interface FilterTicket {
   key: string
@@ -50,14 +54,50 @@ export function BoardFilters({ projectId, epics, epicFilter, tickets, onOpenTick
   const selected = epics.find((e) => e.id === epicFilter)
   const [params] = useSearchParams()
   const q = params.get('q') ?? ''
+  const [ticketSearch, setTicketSearch] = useState('')
+
+  useEffect(() => {
+    const handle = window.setTimeout(() => setTicketSearch(ticketQuery.trim()), 200)
+    return () => window.clearTimeout(handle)
+  }, [ticketQuery])
+
+  const remoteTickets = useQuery({
+    queryKey: ['board-filter-tickets', projectId, ticketSearch],
+    queryFn: async () => {
+      const pages = await Promise.all(FILTER_COLUMNS.map((column) => api.get<ColumnTickets>(`/api/projects/${projectId}/tickets`, {
+        column,
+        q: ticketSearch,
+        limit: 12,
+      })))
+      const seen = new Set<string>()
+      const hits: FilterTicket[] = []
+      for (const page of pages) {
+        for (const ticket of page.tickets) {
+          if (seen.has(ticket.key)) {
+            continue
+          }
+          seen.add(ticket.key)
+          hits.push({ key: ticket.key, summary: ticket.summary })
+          if (hits.length === 12) {
+            return hits
+          }
+        }
+      }
+      return hits
+    },
+    enabled: open && projectId > 0 && ticketSearch !== '',
+  })
 
   const ticketHits = useMemo(() => {
-    const q = ticketQuery.trim()
-    if (q === '') {
+    const query = ticketQuery.trim()
+    if (query === '') {
       return []
     }
-    return tickets.filter((t) => matches(q, t.key, t.summary)).slice(0, 12)
-  }, [tickets, ticketQuery])
+    if (ticketSearch === query && remoteTickets.data) {
+      return remoteTickets.data
+    }
+    return tickets.filter((t) => matches(query, t.key, t.summary)).slice(0, 12)
+  }, [tickets, ticketQuery, ticketSearch, remoteTickets.data])
 
   const epicHits = useMemo(
     () => epics.filter((e) => matches(epicQuery.trim(), e.id, e.name, e.description)),
@@ -103,8 +143,9 @@ export function BoardFilters({ projectId, epics, epicFilter, tickets, onOpenTick
       return
     }
     event.preventDefault()
-    const q = ticketQuery.trim()
-    const exact = tickets.find((t) => t.key.toLowerCase() === q.toLowerCase())
+    const query = ticketQuery.trim()
+    const exact = ticketHits.find((t) => t.key.toLowerCase() === query.toLowerCase())
+      ?? tickets.find((t) => t.key.toLowerCase() === query.toLowerCase())
     if (exact) {
       openTicket(exact.key)
       return
@@ -164,7 +205,8 @@ export function BoardFilters({ projectId, epics, epicFilter, tickets, onOpenTick
           </label>
           {ticketQuery.trim() !== '' && (
             <ul id={ticketListId} className="board-filter-list" role="listbox" aria-label="Matching tickets">
-              {ticketHits.length === 0 && <li className="hint">No tickets match.</li>}
+              {remoteTickets.isFetching && ticketHits.length === 0 && <li className="hint">Searching…</li>}
+              {!remoteTickets.isFetching && ticketHits.length === 0 && <li className="hint">No tickets match.</li>}
               {ticketHits.map((t) => (
                 <li key={t.key} role="option">
                   <button type="button" onClick={() => openTicket(t.key)}>

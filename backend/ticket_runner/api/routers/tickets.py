@@ -263,9 +263,10 @@ def _matches_query(ticket: dict, q: str) -> bool:
     needle = q.strip().casefold()
     if needle == "":
         return True
+    key = str(ticket.get("ticket_key") or "").casefold()
     summary = str(ticket.get("summary") or "").casefold()
     description = str(ticket.get("description") or "").casefold()
-    return needle in summary or needle in description
+    return needle in key or needle in summary or needle in description
 
 
 def _page_int(raw: int, name: str, minimum: int, maximum: int | None = None) -> int:
@@ -424,7 +425,7 @@ def board(project_id: int, request: Request, epic: str = "", tickets: str = "1",
 
 
 @router.get("/projects/{project_id}/tickets", summary="Tickets in one board column",
-            description=describe(MEMBER, "A page of cards in one column. ?q= searches name or description. ?epic= filters."))
+            description=describe(MEMBER, "A page of cards in one column. ?q= searches key, name or description. ?epic= filters."))
 def project_tickets(project_id: int, request: Request, column: str = "", epic: str = "", q: str = "",
                     offset: int = 0, limit: int = TICKET_PAGE_DEFAULT, db: Connection = Db):
     from ...services.tickets import ticket_columns

@@ -47,7 +47,7 @@ The built app has no inline script or style, as the API's Content-Security-Polic
 - `src/pages/`: one file per page; the board's card, ticket form and import dialog have their own files.
 - `src/components/Shell.tsx`: the project list and tabs (`src/chrome.php`).
 - Opening a project loads the board details first (`GET /api/projects/{id}/board?tickets=0`), then each column
-  fetches its tickets (`GET /api/projects/{id}/tickets`). Search (`?q=`) matches name or description. Scrolling a
+  fetches its tickets (`GET /api/projects/{id}/tickets`). Search (`?q=`) matches key, name or description. Scrolling a
   column loads the next page. The board polls every 10 seconds while its project is running or stopping.
 - The style page is shown only in `<iframe sandbox="allow-scripts">` from the API's style-page URL. Nothing
   else renders HTML from the API.

@@ -21,6 +21,13 @@ import { EpicDialog } from './EpicDialog'
 import { TicketDialog } from './TicketDialog'
 import { TicketView } from './TicketView'
 
+function columnForCard(card: Card): string {
+  if (card.status === 'in_review') {
+    return card.reviewer ? 'in_review' : 'ready_for_review'
+  }
+  return card.status
+}
+
 /** Scroll a card inside its column. The page and the board stay put, aside from bringing the column into view sideways. */
 function scrollCardInColumn(el: HTMLElement) {
   const column = el.closest('.column')
@@ -75,6 +82,7 @@ export function BoardPage() {
   const [activeColumn, setActiveColumn] = useState('')
   const pickedColumn = useRef(false)
   const [searchDraft, setSearchDraft] = useState(q)
+  const qFromUrl = useRef(q)
   const [loaded, setLoaded] = useState<Record<string, Card[]>>({})
   const location = useLocation()
   const navigate = useNavigate()
@@ -104,6 +112,12 @@ export function BoardPage() {
   const hash = location.hash
   const hashKey = hash.startsWith('#card-') ? decodeURIComponent(hash.slice(6))
     : hash.startsWith('#answer-') ? decodeURIComponent(hash.slice(8)) : ''
+  const hashTicket = useQuery({
+    queryKey: ['ticket-card', hashKey],
+    queryFn: () => api.get<{ ticket: Card }>(`/api/tickets/${seg(hashKey)}`),
+    enabled: hashKey !== '',
+  })
+  const hashColumn = hashTicket.data ? columnForCard(hashTicket.data.ticket) : ''
   const overviewReady = data !== undefined
   const loadedTickets = useMemo(() => Object.values(loaded).flat(), [loaded])
   const cardAnchorBoard = loadedTickets.map((t) => t.key).join('\0')
@@ -139,7 +153,8 @@ export function BoardPage() {
     const id = decodeURIComponent(hash.slice(1))
     const cardKey = id.startsWith('answer-') ? id.slice('answer-'.length) : id.startsWith('card-') ? id.slice('card-'.length) : ''
     if (narrow && cardKey !== '') {
-      const status = loadedTickets.find((t) => t.key === cardKey)?.status
+      const loadedStatus = loadedTickets.find((t) => t.key === cardKey)?.status
+      const status = hashColumn !== '' ? hashColumn : loadedStatus
       if (status && status !== activeColumn) {
         pickedColumn.current = true
         setActiveColumn(status)
@@ -161,7 +176,15 @@ export function BoardPage() {
     window.setTimeout(keepPageStill, 0)
     window.setTimeout(keepPageStill, 50)
     window.setTimeout(keepPageStill, 200)
-  }, [hash, overviewReady, cardAnchorBoard, location.pathname, location.search, navigate, narrow, activeColumn, data, loadedTickets])
+  }, [hash, overviewReady, cardAnchorBoard, location.pathname, location.search, navigate, narrow, activeColumn, data, loadedTickets, hashColumn])
+
+  useEffect(() => {
+    if (q === qFromUrl.current) {
+      return
+    }
+    qFromUrl.current = q
+    setSearchDraft((draft) => (draft.trim() === q ? draft : q))
+  }, [q])
 
   useEffect(() => {
     const handle = window.setTimeout(() => {
@@ -397,7 +420,7 @@ export function BoardPage() {
                 dragKey={dragKey}
                 dropHint={dropHint}
                 holdRefresh={holdRefresh}
-                wantKey={hashKey}
+                wantKey={hashColumn === col.status ? hashKey : ''}
                 shown={shown}
                 onOpen={(key) => setQuery({ edit: key })}
                 onMenuOpen={(key) => { if (key === '') closeMenu(); else openMenu(key) }}

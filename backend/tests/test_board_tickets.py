@@ -57,6 +57,8 @@ def test_column_tickets_are_paginated_and_searchable(client):
     assert _keys(by_name) == [keys[3]] and by_name["count"] == 1
     by_desc = client.get(f"/api/projects/{pid}/tickets", params={"column": "todo", "q": "NEEDLE"}).json()
     assert _keys(by_desc) == [keys[3]]
+    by_key = client.get(f"/api/projects/{pid}/tickets", params={"column": "todo", "q": keys[3]}).json()
+    assert _keys(by_key) == [keys[3]]
     none = client.get(f"/api/projects/{pid}/tickets", params={"column": "todo", "q": "no-such-ticket"}).json()
     assert none["tickets"] == [] and none["count"] == 0 and none["has_more"] is False
 
