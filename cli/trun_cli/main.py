@@ -26,7 +26,7 @@ from .workspace import GitError, Workspace, git
 app = typer.Typer(add_completion=False, no_args_is_help=True,
                   help="Take tickets, reviews and merges from a ticket-runner server and run your own coding agent on them.")
 report_app = typer.Typer(no_args_is_help=True, help="Finish the current job (run inside its workspace, or pass --key).")
-propose_app = typer.Typer(no_args_is_help=True, help="Propose a ticket, an edit or a requirement (owners apply directly).")
+propose_app = typer.Typer(no_args_is_help=True, help="Propose a ticket, an edit or a requirement.")
 app.add_typer(report_app, name="report")
 app.add_typer(propose_app, name="propose")
 from .project_cmd import choose_work_project, project_app, project_slug, requirement_app  # noqa: E402
@@ -79,7 +79,12 @@ def api_from_config(cfg: dict | None = None, server: str = "") -> Api:
     return Api(server, token)
 
 
-def _api_error(e: ApiError) -> None:
+BROWSER_ONLY = "Do this in the browser."
+
+
+def _api_error(e: ApiError, browser: str = "") -> None:
+    if e.status == 403 and e.message == BROWSER_ONLY and browser:
+        fail("Error: " + browser)
     fail(("Error: " if e.status else "") + e.message)
 
 
@@ -973,7 +978,7 @@ def propose_ticket(title: str = typer.Option(..., "--title"),
                    bug_of: str = typer.Option("", "--bug-of", help="The ticket this is a bug in."),
                    reason: str = typer.Option("", "--reason", help="Why (the owners read it)."),
                    project: Optional[int] = typer.Option(None, "--project")) -> None:
-    """A new ticket (follow-up work or a bug). A member's becomes a proposal; an owner's is created."""
+    """A new ticket (follow-up work or a bug). In a shared project this is a proposal until an owner approves it."""
     api, pid, from_ticket = _context(project)
     body = ""
     if body_file is not None:
@@ -1110,8 +1115,8 @@ def import_requirements(file: Path = typer.Argument(..., help="A requirements or
                         project: int = typer.Option(..., "--project", help="The project to import into."),
                         check: bool = typer.Option(False, "--check", help="Only show what would change."),
                         reason: str = typer.Option("", "--reason", help="Why (a member's import goes to the owners).")) -> None:
-    """Import a requirements file (or a whole backlog) into a project. An owner's import applies; a member's
-    becomes a proposal."""
+    """Import a requirements file (or a whole backlog) into a project. In a shared project this is a proposal
+    until an owner approves it in the browser."""
     try:
         text = file.read_text(encoding="utf-8")
     except OSError as e:
@@ -1120,7 +1125,7 @@ def import_requirements(file: Path = typer.Argument(..., help="A requirements or
     try:
         result = api.import_document(project, file.name, text, check, reason)
     except ApiError as e:
-        _api_error(e)
+        _api_error(e, "Import the requirements in the browser, on the project's Requirements page.")
     if check:
         say(str(result.get("notice") or ""))
         return
@@ -1138,7 +1143,7 @@ def export(project: int = typer.Option(..., "--project", help="The project to ex
         files = api.export_files(project)
         found = [p for p in api.projects() if int(p.get("id") or 0) == project]
     except ApiError as e:
-        _api_error(e)
+        _api_error(e, "Export the project files in the browser, on the project's Settings page.")
     if not found or not found[0].get("github_repo"):
         fail("That project has no GitHub repository.")
     repo, base = str(found[0]["github_repo"]), str(found[0].get("base_branch") or "main")
@@ -1191,8 +1196,9 @@ def _project_commands(project: dict) -> dict:
     ws = Workspace.create("approve-" + str(project.get("id") or "project"))
     try:
         ws.clone(repo, env)
-        ws.checkout_base(str(project.get("base_branch") or "main"), env)
-        cfg, note = projconf.read(ws.repo, None)
+        base = str(project.get("base_branch") or "main")
+        ws.checkout_base(base, env)
+        cfg, note = projconf.read(ws.repo, None, base)
         if note:
             say(note)
         return cfg

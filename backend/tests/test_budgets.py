@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import pytest
 
 import test_jobs
-from _api_fixtures import client, env, new_client, sign_in  # noqa: F401
+from _api_fixtures import client, env, login_as, new_client, sign_in  # noqa: F401
 from _github_fixtures import app_env, repo_routes  # noqa: F401
 from _jobs_fixtures import REPO, at, member, project, ticket, user
 from test_jobs import db, dbpath, team  # noqa: F401
@@ -234,12 +234,16 @@ def shop(client, app_env):  # noqa: F811
     return {"pid": pid, "admin": h, **people}
 
 
-def test_api_own_budget_get_and_put(client, shop):
+def test_api_own_budget_get_and_put(client, shop, monkeypatch):
     a, pid = shop["alice"]["h"], shop["pid"]
     base = f"/api/projects/{pid}/budget"
     r = client.get(base, headers=a)
     assert r.status_code == 200 and r.json()["max_tokens"] is None and r.json()["exceeded"] is False
-    r = client.put(base, json={"max_tokens": 2_000_000, "period": "week", "timezone": "Europe/Berlin"}, headers=a)
+    assert client.put(base, json={"max_tokens": 2_000_000, "period": "week", "timezone": "Europe/Berlin"},
+                      headers=a).status_code == 403
+    alice = new_client(client)
+    ah = login_as(alice, monkeypatch, "alice", 1)
+    r = alice.put(base, json={"max_tokens": 2_000_000, "period": "week", "timezone": "Europe/Berlin"}, headers=ah)
     assert r.status_code == 200, r.text
     body = r.json()
     assert (body["max_tokens"], body["period"], body["timezone"], body["project_id"]) == (
@@ -249,9 +253,9 @@ def test_api_own_budget_get_and_put(client, shop):
     assert client.get(base, headers=shop["bob"]["h"]).json()["max_tokens"] is None  # only her own
     for bad in ({"max_tokens": 0, "period": "week", "timezone": "UTC"}, {"max_tokens": 5, "period": "year", "timezone": "UTC"},
                 {"max_tokens": 5, "period": "week", "timezone": "Nowhere/City"}, {"period": "week"}):
-        r = client.put(base, json=bad, headers=a)
+        r = alice.put(base, json=bad, headers=ah)
         assert r.status_code == 400 and r.json()["error"], bad
-    r = client.put(base, json={"max_tokens": None}, headers=a)  # period and timezone kept
+    r = alice.put(base, json={"max_tokens": None}, headers=ah)  # period and timezone kept
     assert r.status_code == 200 and r.json()["max_tokens"] is None and r.json()["timezone"] == "Europe/Berlin"
     assert r.json()["notice"] == "Removed the token limit."
     assert new_client(client).get(base).status_code == 401
@@ -259,7 +263,12 @@ def test_api_own_budget_get_and_put(client, shop):
 
 def test_api_user_budget_admin_reads_member_cannot(client, shop):
     a, b, pid = shop["alice"], shop["bob"], shop["pid"]
-    client.put(f"/api/projects/{pid}/budget", json={"max_tokens": 500, "period": "day", "timezone": "UTC"}, headers=a["h"])
+    from ticket_runner.services.budgets import set_budget
+    db = open_database()
+    try:
+        set_budget(db, a["id"], pid, 500, "day", "UTC")
+    finally:
+        db.close()
     r = client.get(f"/api/projects/{pid}/users/{a['id']}/budget", headers=shop["admin"])
     assert r.status_code == 200 and r.json()["max_tokens"] == 500
     assert client.get(f"/api/projects/{pid}/users/{a['id']}/budget", headers=b["h"]).status_code == 403
@@ -271,7 +280,12 @@ def test_api_user_budget_admin_reads_member_cannot(client, shop):
 
 def test_api_jobs_next_answers_429_with_the_budget(client, shop):
     a, pid = shop["alice"], shop["pid"]
-    client.put(f"/api/projects/{pid}/budget", json={"max_tokens": 10, "period": "month", "timezone": "UTC"}, headers=a["h"])
+    from ticket_runner.services.budgets import set_budget
+    db = open_database()
+    try:
+        set_budget(db, a["id"], pid, 10, "month", "UTC")
+    finally:
+        db.close()
     db = open_database()
     try:
         add_run(db, 1, {"id": a["id"]}, shop["pid"], budgets._stamp(datetime.now(timezone.utc)), 10)
@@ -285,5 +299,10 @@ def test_api_jobs_next_answers_429_with_the_budget(client, shop):
     assert int(r.headers["Retry-After"]) >= 1
     # Bob is not limited; raising Alice's budget unblocks her at once.
     assert client.post("/api/jobs/next", json={"machine": "box", "agent": "codex"}, headers=shop["bob"]["h"]).status_code == 200
-    client.put(f"/api/projects/{pid}/budget", json={"max_tokens": 1000, "period": "month", "timezone": "UTC"}, headers=a["h"])
+    from ticket_runner.services.budgets import set_budget
+    db = open_database()
+    try:
+        set_budget(db, a["id"], pid, 1000, "month", "UTC")
+    finally:
+        db.close()
     assert client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude"}, headers=a["h"]).status_code == 204

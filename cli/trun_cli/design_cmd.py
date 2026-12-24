@@ -1,9 +1,8 @@
 """`trun design`: a project's design theme (docs/design.md).
 
 - `trun design themes`: the built-in starter themes.
-- `trun design set --project ID (--theme ID | --describe TEXT)`: create the design ticket. An owner's call creates it;
-  a member's becomes a proposal for the owners.
-- `trun design skip --project ID [--undo]`: the project has no UI (owners).
+- `trun design set --project ID (--theme ID | --describe TEXT)`: set the design in the browser.
+- `trun design skip --project ID [--undo]`: skip the design in the browser.
 - `trun design status --project ID`: missing, pending, ready or skipped, with the path and the design ticket.
 
 The server never writes to the repository: the design page arrives through the design ticket's pull request, made by
@@ -60,11 +59,11 @@ def _main() -> Any:
     return main
 
 
-def _call(fn, *args: Any, **kwargs: Any) -> Any:
+def _call(fn, *args: Any, browser: str = "", **kwargs: Any) -> Any:
     try:
         return fn(_main().api_from_config(), *args, **kwargs)
     except ApiError as e:
-        _main()._api_error(e)
+        _main()._api_error(e, browser)
 
 
 def _say(text: str) -> None:
@@ -117,7 +116,8 @@ def set_cmd(project: int = typer.Option(..., "--project", help="The project id."
     """Set up the design: a design ticket from a starter theme or from a description."""
     if bool(theme) == bool(describe):
         _main().fail("Pass --theme ID or --describe TEXT (one of them).")
-    answer = _call(set_design, project, theme or "", describe or "", reason)
+    answer = _call(set_design, project, theme or "", describe or "", reason,
+                   browser="Set the design in the browser, on the project's Settings page.")
     if as_json:
         _say(json.dumps(answer, indent=2))
         return
@@ -134,7 +134,7 @@ def skip_cmd(project: int = typer.Option(..., "--project", help="The project id.
              undo: bool = typer.Option(False, "--undo", help="Stop skipping: the project wants a design after all."),
              as_json: bool = typer.Option(False, "--json", help="Print the server's JSON.")) -> None:
     """Skip the design for a project without UI (owners)."""
-    answer = _call(skip, project, undo)
+    answer = _call(skip, project, undo, browser="Set the design in the browser, on the project's Settings page.")
     if as_json:
         _say(json.dumps(answer, indent=2))
         return

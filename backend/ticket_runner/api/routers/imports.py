@@ -11,7 +11,7 @@ from starlette.datastructures import UploadFile
 
 from ...db import Connection
 from ... import coerce
-from ..deps import SIGNED_IN, ApiError, Db, confirmed, ok, require_project_member, user_of, via_bearer
+from ..deps import SIGNED_IN, ApiError, Db, confirmed, ok, require_project_member, user_of, via_bearer, writes_as_proposal
 from ..openapi import MEMBER, PROPOSE, SIGNED_IN_ERRORS, describe
 from .. import schemas as s
 from ..schemas import multipart_body
@@ -75,7 +75,7 @@ async def import_items(project_id: int, request: Request, check: str = "", db: C
                       + ". Nothing imported.")
         return ok({"checked": True, "work_items": items, "epics": epics, "requirements_only": bool(preview.get("requirements_only")),
                    "requirements": counts, "result": preview, "notice": notice})
-    if role == "member":
+    if writes_as_proposal(db, request, project, role):
         return send_proposal(db, request, project, "import", "", {"document": doc}, extra)
     try:
         result = import_work_items(db, doc, project_id)

@@ -10,6 +10,7 @@ While the agent runs:
   stop and report need-help with the last log lines;
 - `trun report …` run by the agent reaches this process through the workspace's relay folder, so the report
   carries the measured usage and the loop knows the job was reported.
+- after the agent exits, heartbeats stop and the final usage (including the last turn) is sent.
 Cleanup always runs: the config's cleanup, then every process left under the workspace. `trun work` then keeps the
 workspace, with its installed packages and services, for its next job (warm.py) and runs services.down and
 removes it when trun stops. Otherwise (--keep, `trun next`) services.down runs after the job.
@@ -43,6 +44,8 @@ COMMAND_TIMEOUT = 30 * 60
 CLEANUP_TIMEOUT = 120
 REPORT_GRACE_SECONDS = 120.0
 TAIL_LINES = 30
+CONFIG_CHANGE_NOTE = ("This pull request changes ticket-runner.yml. Its commands were not run. "
+                      "Read the change.")
 
 # Relayed calls: what `trun report|release|heartbeat|propose` inside a job may ask the running trun to send.
 RELAY_JOB_OPS = {"report_done", "report_need_help", "report_review", "report_draft", "release", "heartbeat"}
@@ -361,9 +364,12 @@ def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[st
             notes.append(ws.checkout_base(base, env))
     except (GitError, gh.GhError, OSError, subprocess.SubprocessError, ValueError) as e:
         raise _release(api, job, "Could not prepare the clone on this machine: " + str(e)) from None
-    cfg, note = projconf.read(ws.repo, job.get("config"))
+    cfg, note = projconf.read(ws.repo, job.get("config"), base)
     if note:
         notes.append(note)
+    config_changed = projconf.changed_from_base(ws.repo, base)
+    if config_changed:
+        notes.append(CONFIG_CHANGE_NOTE)
     missing = projconf.missing_requirements(cfg["requires"])
     if missing:
         reason = "This machine lacks: " + ", ".join(missing) + "."
@@ -376,6 +382,11 @@ def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[st
         raise _release(api, job, str(e)) from None
     downloaded = download_files(api, ws, job)
     write_brief(ws, job, downloaded)
+    if kind == "review" and config_changed:
+        brief = ws.brief.read_text(encoding="utf-8")
+        if not brief.endswith("\n"):
+            brief += "\n"
+        ws.brief.write_text(brief + "\n" + CONFIG_CHANGE_NOTE + "\n", encoding="utf-8")
     try:
         box = _sandbox_for(ws, agent or str((sandbox_cfg or {}).get("agent") or config.load().get("agent") or ""),
                            sandbox_cfg, repo)
@@ -529,6 +540,7 @@ class JobRunner:
                 self._merge()
             finally:
                 self.done.set()
+                self._join_threads(threads)
                 self.ws.drop_gh()
                 self.ws.remove()
                 config.drop_run(self.run_id)
@@ -566,6 +578,7 @@ class JobRunner:
             return self.outcome
         finally:
             self.done.set()
+            self._join_threads(threads)
             if self.reported.is_set():
                 try:
                     self.api.final_usage(self.run_id, self.usage())
@@ -598,6 +611,10 @@ class JobRunner:
         if self.kind != "review":
             return True
         return _own_pull_request(self.job, self.prepared.env if self.prepared else None, self.api)
+
+    def _join_threads(self, threads: list[threading.Thread]) -> None:
+        for thread in threads:
+            thread.join(timeout=30)
 
     def _run_entry(self, ws: Workspace | None) -> dict:
         return {"mode": "work", "pid": os.getpid(), "server": self.api.server, "key": self.key, "kind": self.kind,

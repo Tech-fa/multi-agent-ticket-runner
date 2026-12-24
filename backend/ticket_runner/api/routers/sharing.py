@@ -23,6 +23,7 @@ from ..deps import (
     client_address,
     ok,
     require_project_owner,
+    require_web_session,
     session_user,
 )
 from ..forms import read_body
@@ -200,6 +201,7 @@ async def public_board_set(project_id: int, request: Request, db: Connection = D
     from ...services.projects import project_by_id
     from ...services.sharing import set_public_board, sharing_out
 
+    require_web_session(request, db)
     require_project_owner(db, request, project_id)
     body, _ = await read_body(request)
     set_public_board(db, project_id, _flag(body.get("enabled")))
@@ -214,6 +216,7 @@ def share_link_create(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import project_by_id
     from ...services.sharing import create_share_link, share_code_of, sharing_out
 
+    require_web_session(request, db)
     project, _ = require_project_owner(db, request, project_id)
     if share_code_of(project) != "":
         raise ApiError(400, "This project already has a share link. Replace it or turn it off.")
@@ -229,6 +232,7 @@ def share_link_replace(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import project_by_id
     from ...services.sharing import create_share_link, share_code_of, sharing_out
 
+    require_web_session(request, db)
     project, _ = require_project_owner(db, request, project_id)
     if share_code_of(project) == "":
         raise ApiError(400, "This project has no share link.")
@@ -244,6 +248,7 @@ def share_link_off(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import project_by_id
     from ...services.sharing import clear_share_link, sharing_out
 
+    require_web_session(request, db)
     require_project_owner(db, request, project_id)
     clear_share_link(db, project_id)
     saved = project_by_id(db, project_id)

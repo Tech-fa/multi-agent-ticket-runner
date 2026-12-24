@@ -65,20 +65,21 @@ trun can                                 # optional: show what it found, or set 
 | `trun propose ticket --title … [--body-file F] [--bug-of KEY] [--reason …]` | A new ticket. |
 | `trun propose edit KEY --field value … [--field-file F]` | Changes fields of a ticket. trun reads the ticket's form (`GET /api/tickets/KEY`), merges your fields over it, and sends it. `--description-file notes.md` reads a field from a file. |
 | `trun propose requirement --text … [--kind …] [--priority …] [--id …] [--edit ID]` | A new requirement, or a change to one. |
-| `trun project create --name … [--repo owner/name] [--base main] [--prefix T] [--parallel N] [--review-threshold N] [--json]` | Creates a project (you become its first owner) for a GitHub repository you can push to, with the GitHub App installed on it. Only the admin may leave out `--repo`. |
+| `trun project create --name … [--repo owner/name] [--base main] [--prefix T] [--parallel N] [--review-threshold N] [--json]` | A token cannot create a project. Open the board in the browser and use Create project. |
 | `trun project list [--json]` / `trun project show ID [--json]` | The projects you are in, and one project's settings and your role. |
-| `trun requirement add --project ID --kind K --text … [--priority must\|should\|could] [--area A] [--id ID] [--source …] [--reason …] [--json]` | Adds a requirement (kinds: functional, non-functional, business, constraint, interface, data, transition). An owner's is added; a member's becomes a proposal, and trun says which. |
+| `trun requirement add --project ID --kind K --text … [--priority must\|should\|could] [--area A] [--id ID] [--source …] [--reason …] [--json]` | Adds a requirement (kinds: functional, non-functional, business, constraint, interface, data, transition). In a project with more than one member this is a proposal until an owner approves it in the browser, and trun says so. |
 | `trun requirement list --project ID [--kind K] [--state S] [--json]` | The requirements with the state of the tickets that deliver them. |
-| `trun export --project ID` | Owner: clones the repo, writes the files from `GET /api/projects/ID/export` on branch `trun-export`, commits, pushes and opens a pull request with gh. |
+| `trun export --project ID` | A token cannot export. Download the files in the browser, on the project's Settings page, then add them to the repository. |
 | `trun export-requirements --project ID [--backlog] [-o FILE]` | Members: downloads the project's requirements (`--backlog`: epics, requirements and every work item) as a work items JSON file another ticket-runner imports. Statuses are not included. Without `-o` it prints the file. Not the same as `trun export`, which writes repository files. |
-| `trun import-requirements --project ID FILE [--check] [--reason …]` | Imports a requirements file or a backlog file. `--check` shows what would change. An owner's import applies; a member's becomes a proposal. |
+| `trun import-requirements --project ID FILE [--check] [--reason …]` | Imports a requirements file or a backlog file. `--check` shows what would change. In a project with more than one member the import is a proposal until an owner approves it in the browser. |
 | `trun config-show` | Prints config.toml, including `env_keep`. |
 
 The report commands find the job from the folder you are in (any folder inside its workspace), from
 `$TRUN_RUN_ID` (set for agents started by `trun work`), or from `--key KEY`.
 
-`propose` goes through the normal write endpoints: a member's change becomes a proposal for the owners, an owner's
-applies directly. trun prints which happened. Inside a job, the proposal names the ticket it came from.
+`propose` goes through the normal write endpoints: a member's change becomes a proposal for the owners. An owner's
+token does the same in a project with more than one member, unless "Owners' agents may change tickets directly"
+is on. trun prints which happened. Inside a job, the proposal names the ticket it came from.
 
 ## The unattended-permissions warning
 
@@ -143,12 +144,16 @@ Each job:
    - review: the pull request's head (`refs/pull/N/head`, else `gh pr checkout N`);
    - draft: the base branch;
    - merge: no clone and no agent: `gh pr merge <url> --<method> --match-head-commit <sha>`, then `report merge`.
-2. **Project config**: `repo/ticket-runner.yml` (else the server's copy in the job). `requires` is checked with
-   `which` and `<tool> --version`. When something is missing, the job is released ("This machine lacks: …") and
-   the project is skipped for an hour. Before `setup` or `services.up` run, their commands (with `requires`,
-   `services.down` and `cleanup`) must be approved on this machine (`trun approve`, below). Then `setup` runs,
-   then `services.up`, before every job: on a kept folder they should find most of the work done. When
-   `services.up` fails because the services are still up, trun runs `services.down` and tries once more.
+2. **Project config**: `ticket-runner.yml` from the base branch (`git show origin/BASE:ticket-runner.yml` after
+   the fetch). `requires`, `setup`, `services` and `cleanup` always come from that file. When the base branch has
+   no file, the server's copy in the job is used. When the checked-out branch changes `ticket-runner.yml`, the
+   job notes it; a review brief also says: "This pull request changes ticket-runner.yml. Its commands were not
+   run. Read the change." `requires` is checked with `which` and `<tool> --version`. When something is missing,
+   the job is released ("This machine lacks: …") and the project is skipped for an hour. Before `setup` or
+   `services.up` run, their commands (with `requires`, `services.down` and `cleanup`) must be approved on this
+   machine (`trun approve`, below). Then `setup` runs, then `services.up`, before every job: on a kept folder
+   they should find most of the work done. When `services.up` fails because the services are still up, trun
+   runs `services.down` and tries once more.
 3. **The agent** runs with cwd `repo/`, in its own process group, with a short environment (see Security):
    the allowlist, `TMPDIR` of the workspace, `TRUN_RUN_ID`, `TRUN_WORKSPACE` and `TRUN_HOME`, plus that
    agent's own sign-in variables. When the App may write, `GH_CONFIG_DIR` points at `<workspace>/gh`
@@ -239,7 +244,15 @@ answer. Tool results stay in the local `agent.log`.
 
 ## Security
 
-- The only credential the server sees is trun's API token.
+- The only credential the server sees is trun's API token. A token not used for 30 days stops working; run
+  `trun login` again. The Profile page shows when each token was last used and from which address.
+- A token cannot approve join requests, change roles, change project settings (repository, base branch, budgets,
+  sharing, the public board), edit skills, knowledge documents or the design, list or mint tokens, or use admin
+  routes. Those answer 403 "Do this in the browser." `trun project create`, `trun design` and `trun export` say
+  to do the same thing in the browser. `trun logout` may still revoke this machine's own token.
+- In a project with more than one approved member, a ticket or requirement created or edited with a token is a
+  proposal, even when the token belongs to an owner. An owner approves it in the browser. A project with one
+  member applies the change at once. Owners can turn this off with "Owners' agents may change tickets directly".
 - When the server's GitHub App may write, a job gets a short-lived token for that repository only. trun writes
   it to `<workspace>/gh/hosts.yml` (mode 0600), sets `GH_CONFIG_DIR`, and does not set `GH_TOKEN`. The file is
   rewritten before the token ends, registered for scrubbing each time, and removed with the job. When the App

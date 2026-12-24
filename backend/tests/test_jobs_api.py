@@ -170,10 +170,15 @@ def test_a_blocked_ticket_is_answered_by_an_owner_or_whose_agent_ran_it(client, 
     assert log_view["ticket"]["status"] == "todo"
     assert log_view["ticket"]["help_note"].endswith("\n\nDetails from alice: Postgres.")
     assert log_view["runs"][0]["outcome"] == "need_help" and log_view["runs"][0]["note"] == "Which DB?"
-    # An owner answers too.
+    # An owner's token in a shared project proposes the answer; an owner approves it in the browser.
     job = client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude"}, headers=b).json()
     client.post(f"/api/jobs/{job['run_id']}/report", json={"kind": "need_help", "note": "Which version?"}, headers=b)
-    assert client.post("/api/tickets/S-1/requeue", json={"answer": "16."}, headers=shop["olga"]["h"]).status_code == 200
+    proposed = client.post("/api/tickets/S-1/requeue", json={"answer": "16."}, headers=shop["olga"]["h"])
+    assert proposed.status_code == 202, proposed.text
+    proposal_id = proposed.json()["proposal"]["id"]
+    approved = client.post(f"/api/proposals/{proposal_id}/approve", json={}, headers=shop["admin"])
+    assert approved.status_code == 200, approved.text
+    assert client.get("/api/tickets/S-1", headers=b).json()["ticket"]["status"] == "todo"
 
 
 def test_the_board_counts_connected_agents_and_says_why_a_review_waits(client, shop):

@@ -90,8 +90,8 @@ def test_export_a_backlog_and_import_it_into_another_project(world, tmp_path):
     assert catalogue(world, target) == {}
 
     said = trun(world, "olga", "import-requirements", "--project", str(target), str(out))
-    assert "3 created" in said and "applied directly" in said
-    assert set(catalogue(world, target)) == {"FR-REG-04", "NFR-SEC-01", "TR-01"}
+    assert "proposal" in said.lower()
+    assert catalogue(world, target) == {}
 
 
 def test_requirements_to_stdout_and_a_members_import_is_a_proposal(world, tmp_path):
