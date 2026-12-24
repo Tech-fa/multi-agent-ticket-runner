@@ -21,8 +21,8 @@ PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08
 def test_login_is_required(client):
     state = client.get("/api/session").json()
     assert state["signed_in"] is False and len(state["csrf"]) == 32 and state["configured"] is True
-    for path in ("/api/projects", "/api/projects/1/board", "/api/files/1", "/api/projects/1/map",
-                 "/api/projects/1/requirements", "/api/tickets/A-1", "/api/projects/1/style-page"):
+    for path in ("/api/projects", "/api/projects/1/board", "/api/projects/1/tickets?column=todo", "/api/files/1",
+                 "/api/projects/1/map", "/api/projects/1/requirements", "/api/tickets/A-1", "/api/projects/1/style-page"):
         r = client.get(path)
         assert r.status_code == 401, path
         assert r.json() == {"error": "Sign in first."}

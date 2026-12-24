@@ -15,7 +15,7 @@ import { useMyAgent, useNarrow, useSession, useTitle } from '../hooks'
 import type { Board, Card, JoinRequest, ProjectAgents } from '../types'
 import { useRun } from '../useRun'
 import { useDesign } from '../design'
-import { CardView } from './Card'
+import { BoardColumn } from './BoardColumn'
 import { ImportDialog } from './ImportDialog'
 import { EpicDialog } from './EpicDialog'
 import { TicketDialog } from './TicketDialog'
@@ -60,6 +60,7 @@ export function BoardPage() {
   const projectId = Number(useParams().id)
   const [params] = useSearchParams()
   const epic = params.get('epic') ?? ''
+  const q = params.get('q') ?? ''
   const editKey = params.get('edit') ?? ''
   const formOpen = params.get('form') === '1'
   const isNew = params.get('new') === '1'
@@ -67,13 +68,14 @@ export function BoardPage() {
   const [importOpen, setImportOpen] = useState(false)
   const [epicOpen, setEpicOpen] = useState(false)
   const [stopKey, setStopKey] = useState('')
-  const [showAllDone, setShowAllDone] = useState(false)
   const [menuKey, setMenuKey] = useState('')
   const [dragKey, setDragKey] = useState('')
   const [dropHint, setDropHint] = useState<{ key: string; after: boolean } | null>(null)
   const narrow = useNarrow()
   const [activeColumn, setActiveColumn] = useState('')
   const pickedColumn = useRef(false)
+  const [searchDraft, setSearchDraft] = useState(q)
+  const [loaded, setLoaded] = useState<Record<string, Card[]>>({})
   const location = useLocation()
   const navigate = useNavigate()
   const { run } = useRun()
@@ -82,7 +84,7 @@ export function BoardPage() {
 
   const board = useQuery({
     queryKey: ['board', projectId, epic],
-    queryFn: () => api.get<Board>(`/api/projects/${projectId}/board`, { epic }),
+    queryFn: () => api.get<Board>(`/api/projects/${projectId}/board`, { epic, tickets: 0 }),
     enabled: projectId > 0,
     // Agents pick up tickets at any time: refresh so the board, heartbeat ages and stale flags stay current.
     refetchInterval: holdRefresh ? false : 10_000,
@@ -109,8 +111,11 @@ export function BoardPage() {
   // Scroll to #card-KEY once the card is on the page, then drop the fragment so later board updates
   // do not pull the viewport back to that card (:target anchoring while the hash stays in the URL).
   const hash = location.hash
-  const loaded = data !== undefined
-  const cardAnchorBoard = (data?.columns ?? []).flatMap((col) => col.tickets.map((t) => t.key)).join('\0')
+  const hashKey = hash.startsWith('#card-') ? decodeURIComponent(hash.slice(6))
+    : hash.startsWith('#answer-') ? decodeURIComponent(hash.slice(8)) : ''
+  const overviewReady = data !== undefined
+  const loadedTickets = Object.values(loaded).flat()
+  const cardAnchorBoard = loadedTickets.map((t) => t.key).join('\0')
   const scrolledToHash = useRef('')
   useLayoutEffect(() => {
     if (!hash.startsWith('#card-') && !hash.startsWith('#answer-')) {
@@ -137,13 +142,13 @@ export function BoardPage() {
       )
       return
     }
-    if (!loaded || scrolledToHash.current === hash) {
+    if (!overviewReady || scrolledToHash.current === hash) {
       return
     }
     const id = decodeURIComponent(hash.slice(1))
     const cardKey = id.startsWith('answer-') ? id.slice('answer-'.length) : id.startsWith('card-') ? id.slice('card-'.length) : ''
     if (narrow && cardKey !== '') {
-      const status = (data?.columns ?? []).flatMap((col) => col.tickets).find((t) => t.key === cardKey)?.status
+      const status = loadedTickets.find((t) => t.key === cardKey)?.status
       if (status && status !== activeColumn) {
         pickedColumn.current = true
         setActiveColumn(status)
@@ -165,25 +170,54 @@ export function BoardPage() {
     window.setTimeout(keepPageStill, 0)
     window.setTimeout(keepPageStill, 50)
     window.setTimeout(keepPageStill, 200)
-  }, [hash, loaded, cardAnchorBoard, location.pathname, location.search, navigate, narrow, activeColumn, data])
+  }, [hash, overviewReady, cardAnchorBoard, location.pathname, location.search, navigate, narrow, activeColumn, data])
+
+  useEffect(() => {
+    const handle = window.setTimeout(() => {
+      const next = searchDraft.trim()
+      if (next === q) {
+        return
+      }
+      const paramsNext = new URLSearchParams(location.search)
+      if (next === '') {
+        paramsNext.delete('q')
+      } else {
+        paramsNext.set('q', next)
+      }
+      const search = paramsNext.toString()
+      navigate({ pathname: location.pathname, search: search === '' ? '' : '?' + search, hash: location.hash }, { replace: true })
+    }, 200)
+    return () => window.clearTimeout(handle)
+  }, [searchDraft, q, location.pathname, location.search, location.hash, navigate])
+
+  const onColumnTickets = useCallback((status: string, tickets: Card[]) => {
+    setLoaded((prev) => {
+      const before = prev[status] ?? []
+      if (before.length === tickets.length && before.every((card, i) => card.key === tickets[i]?.key && card.updated_at === tickets[i]?.updated_at)) {
+        return prev
+      }
+      return { ...prev, [status]: tickets }
+    })
+  }, [])
 
   function setQuery(next: Record<string, string>, hashKey = '') {
-    const q = new URLSearchParams()
+    const nextParams = new URLSearchParams()
     if (epic !== '') {
-      q.set('epic', epic)
+      nextParams.set('epic', epic)
+    }
+    if (q !== '') {
+      nextParams.set('q', q)
     }
     for (const [k, v] of Object.entries(next)) {
-      q.set(k, v)
+      nextParams.set(k, v)
     }
-    const search = q.toString()
+    const search = nextParams.toString()
     navigate({ pathname: location.pathname, search: search === '' ? '' : '?' + search, hash: hashKey === '' ? '' : '#card-' + encodeURIComponent(hashKey) })
   }
 
   const statusByKey: Record<string, string> = {}
-  for (const col of data?.columns ?? []) {
-    for (const t of col.tickets) {
-      statusByKey[t.key] = t.status
-    }
+  for (const t of loadedTickets) {
+    statusByKey[t.key] = t.status
   }
 
   useEffect(() => {
@@ -198,7 +232,7 @@ export function BoardPage() {
     if (pickedColumn.current && data.columns.some((col) => col.status === activeColumn)) {
       return
     }
-    const first = data.columns.find((col) => col.tickets.length > 0) ?? data.columns[0]
+    const first = data.columns.find((col) => col.count > 0) ?? data.columns[0]
     if (first && first.status !== activeColumn) {
       setActiveColumn(first.status)
     }
@@ -231,19 +265,18 @@ export function BoardPage() {
   }
 
   function ticketsInColumn(status: string): Card[] {
-    return data?.columns.find((col) => col.status === status)?.tickets ?? []
+    return loaded[status] ?? []
   }
 
   function onDropOnCard(fromKey: string, targetKey: string, after: boolean) {
-    const from = (data?.columns ?? []).flatMap((col) => col.tickets).find((t) => t.key === fromKey)
-    const target = (data?.columns ?? []).flatMap((col) => col.tickets).find((t) => t.key === targetKey)
+    const from = loadedTickets.find((t) => t.key === fromKey)
+    const target = loadedTickets.find((t) => t.key === targetKey)
     endDrag()
     if (!from || !target || from.status !== target.status || from.key === target.key || !from.movable) {
       return
     }
-    const col = ticketsInColumn(from.status)
-    const fromPos = col.findIndex((t) => t.key === from.key) + 1
-    const targetPos = col.findIndex((t) => t.key === target.key) + 1
+    const fromPos = from.position ?? (ticketsInColumn(from.status).findIndex((t) => t.key === from.key) + 1)
+    const targetPos = target.position ?? (ticketsInColumn(target.status).findIndex((t) => t.key === target.key) + 1)
     if (fromPos < 1 || targetPos < 1) {
       return
     }
@@ -257,7 +290,7 @@ export function BoardPage() {
     }
     const fromKey = event.dataTransfer.getData('text/plain') || dragKey
     const from = ticketsInColumn(status).find((t) => t.key === fromKey)
-    const size = ticketsInColumn(status).length
+    const size = data?.columns.find((col) => col.status === status)?.count ?? ticketsInColumn(status).length
     endDrag()
     if (!from || !from.movable || size === 0) {
       return
@@ -321,12 +354,23 @@ export function BoardPage() {
           {design && <DesignBanner projectId={projectId} design={design} />}
           <NeedsYou
             projectId={projectId}
-            columns={data.columns}
+            items={data.needs_you ?? []}
             canEdit={canEdit}
             pendingProposals={canEdit ? (data.pending_proposals ?? 0) : 0}
             joinRequests={canEdit ? (joinRequests.data?.requests ?? []) : []}
           />
           {data.total === 0 && <p className="lede">{canEdit ? 'No tickets yet. Use Add ticket, or import a work items file from More.' : canPropose ? 'No tickets yet. Use Propose a ticket.' : 'No tickets yet.'}</p>}
+          <form className="board-search" onSubmit={(e) => e.preventDefault()}>
+            <label htmlFor="board-search">Search tickets</label>
+            <input
+              id="board-search"
+              type="search"
+              value={searchDraft}
+              onChange={(e) => setSearchDraft(e.target.value)}
+              placeholder="Name or description"
+              autoComplete="off"
+            />
+          </form>
           {narrow && (
             <nav className="board-switch" aria-label="Columns">
               {data.columns.map((col) => (
@@ -347,50 +391,32 @@ export function BoardPage() {
           )}
           <div className={(data.epic_filter !== '' ? 'board has-epic' : 'board') + (narrow ? ' board-one' : '')}>
             {data.columns.map((col) => {
-              const empty = col.tickets.length === 0
-              const doneCapped = col.status === 'done' && !showAllDone && col.tickets.length > DONE_PREVIEW
-              const visible = doneCapped ? col.tickets.slice(0, DONE_PREVIEW) : col.tickets
               const shown = !narrow || activeColumn === '' || activeColumn === col.status
               return (
-              <section
+              <BoardColumn
                 key={col.status}
-                className={'column column-' + col.status + (empty ? ' column-empty' : '') + (shown ? '' : ' column-inactive')}
-                hidden={!shown}
-                aria-label={col.label}
-                onDragOver={canEdit && data.epic_filter === '' && col.status !== 'in_progress' ? (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move' } : undefined}
-                onDrop={canEdit && data.epic_filter === '' && col.status !== 'in_progress' ? (e) => onDropOnColumn(e, col.status) : undefined}
-              >
-                <h2><span className="status-dot" aria-hidden="true"></span><span className="column-name">{col.label}</span> <span className="count">{col.count}</span></h2>
-                {!empty && col.status === 'todo' && (
-                  <p className="hint">
-                    {data.epic_filter === ''
-                      ? 'Runs in this order once dependencies are done. Review feedback stays first.'
-                      : <>Reorder this column on the <Link to={`/projects/${projectId}/board`}>board</Link>.</>}
-                  </p>
-                )}
-                {visible.map((card) => (
-                  <CardView
-                    key={card.key}
-                    card={designKey !== '' && card.status === 'todo' && card.key !== designKey && !card.blockers.some((b) => b.key === designKey)
-                      ? { ...card, blockers: [{ key: designKey, status: statusByKey[designKey] ?? 'todo' }, ...card.blockers] }
-                      : card}
-                    projectId={projectId}
-                    onOpen={(key) => setQuery({ edit: key })}
-                    canEdit={canEdit}
-                    menuOpen={menuKey === card.key}
-                    onMenuOpen={(key) => { if (key === '') closeMenu(); else openMenu(key) }}
-                    dragging={dragKey === card.key}
-                    dropHint={dropHint?.key === card.key ? (dropHint.after ? 'after' : 'before') : ''}
-                    onDragStart={setDragKey}
-                    onDragEnd={endDrag}
-                    onDragOverCard={(key, after) => setDropHint({ key, after })}
-                    onDropOnCard={onDropOnCard}
-                  />
-                ))}
-                {doneCapped && (
-                  <button type="button" className="secondary show-all-done" onClick={() => setShowAllDone(true)}>Show all</button>
-                )}
-              </section>
+                projectId={projectId}
+                column={col}
+                epic={epic}
+                q={q}
+                canEdit={canEdit}
+                designKey={designKey}
+                statusByKey={statusByKey}
+                menuKey={menuKey}
+                dragKey={dragKey}
+                dropHint={dropHint}
+                holdRefresh={holdRefresh}
+                wantKey={hashKey}
+                shown={shown}
+                onOpen={(key) => setQuery({ edit: key })}
+                onMenuOpen={(key) => { if (key === '') closeMenu(); else openMenu(key) }}
+                onDragStart={setDragKey}
+                onDragEnd={endDrag}
+                onDragOverCard={(key, after) => setDropHint({ key, after })}
+                onDropOnCard={onDropOnCard}
+                onDropOnColumn={onDropOnColumn}
+                onTickets={onColumnTickets}
+              />
               )
             })}
           </div>
@@ -429,8 +455,6 @@ export function BoardPage() {
   )
 }
 
-const DONE_PREVIEW = 10
-
 /** An owner's buttons: import tickets or add one. Agents pick up work on their own: there is no start or stop. */
 const STATE_WORDS: Record<string, string> = { active: 'working', idle: 'idle', limited: 'token budget reached' }
 
@@ -443,24 +467,23 @@ interface NeedRow {
 }
 
 /** Tickets and owner chores that wait for this person. Hidden when the list is empty. */
-function NeedsYou({ projectId, columns, canEdit, pendingProposals, joinRequests }: {
+function NeedsYou({ projectId, items, canEdit, pendingProposals, joinRequests }: {
   projectId: number
-  columns: Board['columns']
+  items: Board['needs_you']
   canEdit: boolean
   pendingProposals: number
   joinRequests: JoinRequest[]
 }) {
   const rows: NeedRow[] = []
-  const tickets: Card[] = columns.flatMap((col) => col.tickets)
-  for (const card of tickets) {
-    if (card.status === 'need_help' && card.can_answer) {
-      rows.push({ key: 'blocked-' + card.key, text: card.key + ' needs an answer', answerKey: card.key })
+  for (const item of items) {
+    if (item.kind === 'answer') {
+      rows.push({ key: 'blocked-' + item.key, text: item.key + ' needs an answer', answerKey: item.key })
     }
   }
   if (canEdit) {
-    for (const card of tickets) {
-      if (card.status === 'human_approval') {
-        rows.push({ key: 'approve-' + card.key, text: 'Approve ' + card.key + ' for review', cardKey: card.key })
+    for (const item of items) {
+      if (item.kind === 'approve') {
+        rows.push({ key: 'approve-' + item.key, text: 'Approve ' + item.key + ' for review', cardKey: item.key })
       }
     }
     if (pendingProposals > 0) {

@@ -251,13 +251,35 @@ def _log(db: Connection, request: Request, project_id: int, key: str, kind: str,
 
 # --- the board ---------------------------------------------------------------------------------------
 
-@router.get("/projects/{project_id}/board", summary="The board", description=describe(MEMBER, "Every ticket by column. ?epic= filters."))
-def board(project_id: int, request: Request, epic: str = "", db: Connection = Db):
-    from ...services.forge import forge_checkout_problem
+TICKET_PAGE_DEFAULT = 20
+TICKET_PAGE_MAX = 50
+
+
+def _wants_tickets(value: str) -> bool:
+    return str(value).strip().lower() not in ("0", "false", "no")
+
+
+def _matches_query(ticket: dict, q: str) -> bool:
+    needle = q.strip().casefold()
+    if needle == "":
+        return True
+    summary = str(ticket.get("summary") or "").casefold()
+    description = str(ticket.get("description") or "").casefold()
+    return needle in summary or needle in description
+
+
+def _page_int(raw: int, name: str, minimum: int, maximum: int | None = None) -> int:
+    if raw < minimum or (maximum is not None and raw > maximum):
+        bound = f"{minimum} to {maximum}" if maximum is not None else f"at least {minimum}"
+        raise ApiError(400, name + " must be " + bound + ".")
+    return raw
+
+
+def _board_state(db: Connection, request: Request, project_id: int, epic: str) -> dict:
     from ...services.jobs import board_fields
+    from ...services.presence import project_agents
     from ...services.projects import project_by_id
-    from ...services.tickets import (attachments_by_ticket, board_column_key, list_tickets, order_column,
-                                     ticket_columns)
+    from ...services.tickets import attachments_by_ticket, board_column_key, list_tickets, order_column
     from ...services.workitems import list_epics
 
     _, role = require_project_member(db, request, project_id, remember=True)
@@ -277,48 +299,95 @@ def board(project_id: int, request: Request, epic: str = "", db: Connection = Db
             if t["status"] == "done":
                 p["done"] += 1
     epic_filter = epic if epic != "" and epic in epics else ""
-    columns: dict[str, list[dict]] = {}
+    grouped: dict[str, list[dict]] = {}
     for t in all_tickets:
         if epic_filter != "" and t.get("epic") != epic_filter:
             continue
-        columns.setdefault(board_column_key(t), []).append(t)
-    files = attachments_by_ticket(db)
-    req_text = requirement_text(db, project_id)
-    job_fields = board_fields(db, all_tickets)
+        grouped.setdefault(board_column_key(t), []).append(t)
     last_runner: dict[str, dict] = {}
     for r in fetch_all(db, """SELECT DISTINCT ON (r.ticket_key) r.ticket_key, u.id, u.login FROM job_runs r
                               JOIN users u ON u.id = r.user_id WHERE r.project_id = :p AND r.ticket_key <> ''
                               ORDER BY r.ticket_key, r.started_at DESC, r.seq DESC""", {"p": project_id}):
         last_runner[str(r["ticket_key"])] = {"id": int(r["id"]), "login": str(r["login"])}
-    with_runs = set(last_runner)
     me = int(user_of(request)["id"])
-    from ...services.presence import project_agents
+    ordered = {status: order_column(grouped.get(status, []), status) for status in grouped}
+    return {
+        "role": role,
+        "runner_error": runner_error,
+        "project": project,
+        "all_tickets": all_tickets,
+        "epics": epics,
+        "status_by_key": status_by_key,
+        "progress": progress,
+        "epic_filter": epic_filter,
+        "ordered": ordered,
+        "files": attachments_by_ticket(db),
+        "req_text": requirement_text(db, project_id),
+        "job_fields": board_fields(db, all_tickets),
+        "last_runner": last_runner,
+        "with_runs": set(last_runner),
+        "me": me,
+        "agents": project_agents(db, project_id),
+    }
 
-    agents = project_agents(db, project_id)
+
+def _card_for_board(state: dict, ticket: dict, status: str, index: int, cards: list[dict], *, movable: bool) -> dict:
+    card = ticket_out(ticket, status_by_key=state["status_by_key"], files=state["files"].get(str(ticket["ticket_key"]), []),
+                      epics=state["epics"], req_text=state["req_text"], board=True)
+    card.update(state["job_fields"].get(str(ticket["ticket_key"]), {}))
+    card["has_log"] = card["has_log"] or str(ticket["ticket_key"]) in state["with_runs"]
+    if status == "ready_for_review":
+        card["review_wait"] = review_wait(card, state["agents"])
+    if status == "need_help":
+        who = state["last_runner"].get(str(ticket["ticket_key"]))
+        card["blocked_for"] = who
+        card["can_answer"] = state["role"] in ("owner", "admin") or (who is not None and who["id"] == state["me"])
+    boosted = coerce.to_int(ticket.get("claim_boost") or 0) > 0
+    prev = cards[index - 1] if index > 0 else None
+    nxt = cards[index + 1] if index + 1 < len(cards) else None
+    card["position"] = index + 1
+    card["movable"] = movable
+    card["can_move_up"] = not (prev is None or (status == "todo" and not boosted and coerce.to_int(prev.get("claim_boost") or 0) > 0))
+    card["can_move_down"] = not (nxt is None or (status == "todo" and boosted and coerce.to_int(nxt.get("claim_boost") or 0) == 0))
+    return card
+
+
+def _needs_you(state: dict) -> list[dict]:
+    rows: list[dict] = []
+    epic_filter = state["epic_filter"]
+    for t in state["all_tickets"]:
+        if epic_filter != "" and t.get("epic") != epic_filter:
+            continue
+        key = str(t["ticket_key"])
+        if t["status"] == "need_help":
+            who = state["last_runner"].get(key)
+            can_answer = state["role"] in ("owner", "admin") or (who is not None and who["id"] == state["me"])
+            if can_answer:
+                rows.append({"kind": "answer", "key": key})
+        elif t["status"] == "human_approval" and state["role"] in ("owner", "admin"):
+            rows.append({"kind": "approve", "key": key})
+    return rows
+
+
+@router.get("/projects/{project_id}/board", summary="The board",
+            description=describe(MEMBER, "Project details and column counts. ?epic= filters. ?tickets=0 leaves the cards out."))
+def board(project_id: int, request: Request, epic: str = "", tickets: str = "1", db: Connection = Db):
+    from ...services.forge import forge_checkout_problem
+    from ...services.tickets import ticket_columns
+
+    state = _board_state(db, request, project_id, epic)
+    include_tickets = _wants_tickets(tickets)
     out_columns = []
     for status, label in ticket_columns().items():
-        cards = order_column(columns.get(status, []), status)
+        cards = state["ordered"].get(status, [])
         out_cards = []
-        for i, t in enumerate(cards):
-            card = ticket_out(t, status_by_key=status_by_key, files=files.get(str(t["ticket_key"]), []), epics=epics,
-                              req_text=req_text, board=True)
-            card.update(job_fields.get(str(t["ticket_key"]), {}))
-            card["has_log"] = card["has_log"] or str(t["ticket_key"]) in with_runs
-            if status == "ready_for_review":
-                card["review_wait"] = review_wait(card, agents)
-            if status == "need_help":
-                who = last_runner.get(str(t["ticket_key"]))
-                card["blocked_for"] = who
-                card["can_answer"] = role in ("owner", "admin") or (who is not None and who["id"] == me)
-            boosted = coerce.to_int(t.get("claim_boost") or 0) > 0
-            prev = cards[i - 1] if i > 0 else None
-            nxt = cards[i + 1] if i + 1 < len(cards) else None
-            card["position"] = i + 1
-            card["movable"] = status != "in_progress" and epic_filter == ""
-            card["can_move_up"] = not (prev is None or (status == "todo" and not boosted and coerce.to_int(prev.get("claim_boost") or 0) > 0))
-            card["can_move_down"] = not (nxt is None or (status == "todo" and boosted and coerce.to_int(nxt.get("claim_boost") or 0) == 0))
-            out_cards.append(card)
-        out_columns.append({"status": status, "label": label, "count": len(out_cards), "tickets": out_cards})
+        if include_tickets:
+            movable = status != "in_progress" and state["epic_filter"] == ""
+            for i, t in enumerate(cards):
+                out_cards.append(_card_for_board(state, t, status, i, cards, movable=movable))
+        out_columns.append({"status": status, "label": label, "count": len(cards), "tickets": out_cards})
+    project = state["project"]
+    role = state["role"]
     # The directory fields are for a checkout on the server (legacy): a GitHub project never uses them.
     on_github = str(project.get("github_repo") or "") != ""
     problems = []
@@ -328,26 +397,61 @@ def board(project_id: int, request: Request, epic: str = "", db: Connection = Db
         if problem != "":
             problems.append({"field": field, "label": label, "problem": problem,
                              "message": "Pull requests cannot be opened: the " + label + " " + problem + "."})
+    progress = state["progress"]
+    epics = state["epics"]
     return ok({
         "project": project_out(project, role),
         "role": role,
         "can_edit": role in ("owner", "admin"),
         "can_propose": role == "member",
         "pending_proposals": _pending(db, project_id) if role in ("owner", "admin") else None,
-        "runner_error": runner_error,
+        "runner_error": state["runner_error"],
         "directory_missing": not on_github and str(project.get("directory") or "") == "",
         "checkout_problems": problems,
-        "epic_filter": epic_filter,
+        "epic_filter": state["epic_filter"],
         "epics": [
             {"id": eid, "name": str(e["name"]), "description": str(e.get("description") or ""), "hue": chrome_hue(eid),
              "done": progress.get(eid, {}).get("done", 0), "total": progress.get(eid, {}).get("total", 0)}
             for eid, e in epics.items()
         ],
         "columns": out_columns,
-        "total": len(all_tickets),
-        "requirements": req_text,
+        "total": len(state["all_tickets"]),
+        "requirements": state["req_text"],
         "glossary": glossary(db, project_id),
-        "agents": agents,
+        "agents": state["agents"],
+        "needs_you": _needs_you(state),
+    })
+
+
+@router.get("/projects/{project_id}/tickets", summary="Tickets in one board column",
+            description=describe(MEMBER, "A page of cards in one column. ?q= searches name or description. ?epic= filters."))
+def project_tickets(project_id: int, request: Request, column: str = "", epic: str = "", q: str = "",
+                    offset: int = 0, limit: int = TICKET_PAGE_DEFAULT, db: Connection = Db):
+    from ...services.tickets import ticket_columns
+
+    columns = ticket_columns()
+    if column not in columns:
+        raise ApiError(400, "Choose a board column.")
+    offset = _page_int(offset, "Offset", 0)
+    limit = _page_int(limit, "Limit", 1, TICKET_PAGE_MAX)
+    state = _board_state(db, request, project_id, epic)
+    ordered = [t for t in state["ordered"].get(column, []) if _matches_query(t, q)]
+    page = ordered[offset:offset + limit]
+    searching = q.strip() != ""
+    movable = column != "in_progress" and state["epic_filter"] == "" and not searching
+    cards = []
+    for i, t in enumerate(page):
+        cards.append(_card_for_board(state, t, column, offset + i, ordered, movable=movable))
+    return ok({
+        "column": column,
+        "label": columns[column],
+        "count": len(ordered),
+        "tickets": cards,
+        "offset": offset,
+        "limit": limit,
+        "has_more": offset + len(cards) < len(ordered),
+        "q": q.strip(),
+        "epic_filter": state["epic_filter"],
     })
 
 
