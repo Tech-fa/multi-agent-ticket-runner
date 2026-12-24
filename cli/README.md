@@ -128,11 +128,18 @@ Each job:
 1. **Workspace** `~/.trun/work/<OWNER>__<REPO>-<random>/`: `repo/` (the clone), `files/` (the ticket's attachments),
    `brief.md`, `agent.log`, `tmp/` (the agent's `TMPDIR`). The clone uses a mirror,
    `~/.trun/mirrors/OWNER__REPO.git` (`git clone --mirror`, then `git fetch --prune` before each clone):
-   `git -c core.commitGraph=false clone --reference-if-able <mirror> --dissociate https://github.com/OWNER/REPO.git repo`.
-   The first job clones. While `trun work` runs, later jobs reuse the folder: changes, local branches and untracked
-   files are removed and `origin` is fetched, but files git ignores and `node_modules`, `.venv` and `venv` stay, so
-   packages are not installed again. One job uses a folder at a time (`--at-a-time 2` keeps two). A folder whose
-   setup failed is not reused.
+   `git -c core.hooksPath=/dev/null -c core.commitGraph=false clone --reference-if-able <mirror> --dissociate https://github.com/OWNER/REPO.git repo`.
+   Every git command trun itself runs passes `-c core.hooksPath=/dev/null`, so a hook cannot run inside trun's
+   own steps. The first job clones. While `trun work` runs, later jobs reuse the folder: changes, local branches
+   and untracked files are removed and `origin` is fetched, but files git ignores and `node_modules`, `.venv` and
+   `venv` stay, so packages are not installed again. Refresh also puts git's own files back to what the fresh
+   clone had: everything in `.git/hooks` is removed, `.git/config` is rewritten to the content trun saved at
+   clone time (a copy is kept in the workspace root), `.git/info/attributes` and `.git/info/exclude` go back
+   to the clone-time content, and git worktrees and `.git/modules` are removed. One job uses a folder at a
+   time (`--at-a-time 2` keeps two). A
+   folder whose setup failed is not reused. A workspace that ran a review of someone else's pull request is not
+   kept: it is removed after the job, unless the pull request's author is the person running trun. Implement
+   and draft jobs keep it. The log line is `Not keeping this workspace: it ran someone else's pull request.`
    - implement: branch `KEY` from `origin/BASE`, or `origin/KEY` when it exists (a re-run);
    - review: the pull request's head (`refs/pull/N/head`, else `gh pr checkout N`);
    - draft: the base branch;
@@ -164,10 +171,11 @@ Each job:
 6. **Cleanup, always**: the config's `cleanup`; then every process left in the agent's
    process group, or whose working folder or command line is under the workspace (never trun itself or the
    processes above it); containers labelled `trun.workspace=$TRUN_WORKSPACE` are
-   removed (agents are told to label theirs); the workspace and the config's own services stay for the next job.
-   When trun stops (Ctrl-C, or to update itself) it runs `services.down` and deletes the workspace. If trun was
-   killed, the next `trun work` deletes what it left. Data in the services stays between jobs too: reset it in
-   `cleanup` if your tests need a clean start.
+   removed (agents are told to label theirs); the workspace and the config's own services stay for the next job,
+   except after a review of someone else's pull request. In that case, and when trun stops (Ctrl-C, or to update
+   itself), it runs `services.down` and deletes the workspace. If trun was killed, the next `trun work` deletes
+   what it left. Data in the services stays between jobs too: reset it in `cleanup` if your tests need a clean
+   start.
 
 `trun report …` run by the agent inside a `trun work` job does not call the server itself: it hands the call to
 the running `trun work` through `relay/` in the workspace. That trun adds the usage it measured, sends it, and
