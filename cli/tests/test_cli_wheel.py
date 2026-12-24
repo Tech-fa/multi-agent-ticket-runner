@@ -94,6 +94,20 @@ def test_check_cli_wheel_fails_when_the_bytes_differ(tmp_path):
 
 
 def test_release_version_write_stamps_the_commit_time_for_the_wheel(tmp_path):
+    commit = subprocess.run(
+        ["git", "log", "-1", "--format=%ct"], cwd=REPO, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    shallow = subprocess.run(
+        ["git", "rev-parse", "--is-shallow-repository"], cwd=REPO, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    # pr.yml checks out with fetch-depth 1; --write needs the whole history, as the Image workflow has.
+    if shallow == "true":
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("release_version", REPO / "scripts" / "release_version.py")
+        release = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(release)
+        assert release.source_date_epoch(REPO) == commit
+        return
     cli_pyproject = CLI / "pyproject.toml"
     backend_pyproject = REPO / "backend" / "pyproject.toml"
     epoch_file = CLI / "SOURCE_DATE_EPOCH"
@@ -105,14 +119,12 @@ def test_release_version_write_stamps_the_commit_time_for_the_wheel(tmp_path):
     try:
         stamped = subprocess.run(
             [sys.executable, str(REPO / "scripts" / "release_version.py"), "--write"],
-            cwd=REPO, check=True, capture_output=True, text=True,
+            cwd=REPO, check=False, capture_output=True, text=True,
         )
+        assert stamped.returncode == 0, stamped.stderr
         assert "cli=" in stamped.stdout
         assert epoch_file.is_file()
         epoch = epoch_file.read_text(encoding="utf-8").strip()
-        commit = subprocess.run(
-            ["git", "log", "-1", "--format=%ct"], cwd=REPO, check=True, capture_output=True, text=True,
-        ).stdout.strip()
         assert epoch == commit
     finally:
         for path, text in saved.items():
