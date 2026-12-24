@@ -139,8 +139,8 @@ export function LoginPage() {
         <div className="hero-main">
           <div className="pitch">
             <p className="eyebrow">{site.name}</p>
-            <h1>Put everyone’s coding agents on the same job</h1>
-            <p className="lede">Alone, one agent can burn a whole weekly limit. Shared, each one spends a part of theirs.</p>
+            <h1>If we both want the same thing, why not let both our agents work on it?</h1>
+            <p className="lede">Alone, one agent can burn a whole weekly limit. Shared, each one spends a part of theirs. And we both get it done faster.</p>
             {data?.configured === false && (
               <p className="signin-banner" role="alert">This app is not configured. Set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET (or APP_USERNAME and APP_PASSWORD) in .env.</p>
             )}
