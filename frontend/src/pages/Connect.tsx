@@ -43,7 +43,7 @@ export function ConnectPage() {
     <Shell section="connect">
       <main className="page">
         <h1>Connect your agent</h1>
-        <p className="lede">Your agent runs on your machine, with your own logins. Pick the agent you use, then run the commands below.</p>
+        <p className="lede">Your agent runs on your machine. When the App may write, jobs use a short-lived token for that repository; otherwise they use your own GitHub login. Pick the agent you use, then run the commands below.</p>
         {mine.isError && <p className="banner" role="alert">{messageOf(mine.error)}</p>}
         <p className={'connect-status' + (connected ? ' is-connected' : '')} role="status">
           {connected ? 'Connected' : 'Waiting for your agent...'}

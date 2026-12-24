@@ -80,6 +80,26 @@ def test_installation_token_is_cached_then_refreshed():
     assert other.installation_token(INSTALLATION) == "ghs_t2" and len(issued) == 2
 
 
+def test_job_installation_token_is_scoped_and_not_cached():
+    import json
+
+    from _github_fixtures import JOB_TOKEN, WRITE_PERMISSIONS
+    from ticket_runner.services.github_app import JOB_TOKEN_PERMISSIONS
+
+    fake = FakeGitHub()
+    app = make_client(fake)
+    first = app.job_installation_token(INSTALLATION, "shop")
+    second = app.job_installation_token(INSTALLATION, "shop")
+    assert first["token"] == JOB_TOKEN and second["token"] == JOB_TOKEN
+    posts = [r for r in fake.requests if r.method == "POST" and r.url.path.endswith("/access_tokens")]
+    assert len(posts) == 2  # not cached with the read-only installation token
+    body = json.loads(posts[0].content)
+    assert body == {"repositories": ["shop"], "permissions": JOB_TOKEN_PERMISSIONS}
+    assert first["permissions"] == WRITE_PERMISSIONS
+    # The read-only cache is a different token.
+    assert app.installation_token(INSTALLATION) != JOB_TOKEN
+
+
 def test_app_settings_from_env(monkeypatch, tmp_path):
     from ticket_runner.services import github_app
 
@@ -135,7 +155,10 @@ def test_read_helpers_against_recorded_shapes():
                                              "statuses": [{"context": "ci/legacy", "state": "pending"}]},
     })
     app = make_client(fake)
-    assert app.find_installation("acme", "shop") == {"id": INSTALLATION, "account": "acme", "repository_selection": "selected"}
+    from _github_fixtures import WRITE_PERMISSIONS
+
+    assert app.find_installation("acme", "shop") == {"id": INSTALLATION, "account": "acme", "repository_selection": "selected",
+                                                     "permissions": WRITE_PERMISSIONS}
     assert fake.requests[-1].headers["authorization"].startswith("Bearer ")
     assert app.find_installation("acme", "missing") is None
     assert app.repo_info(INSTALLATION, "acme", "shop")["default_branch"] == "trunk"
@@ -262,6 +285,7 @@ def test_create_project_installed_stores_repo_config_and_skills(client, app_env)
     view = client.get(f"/api/projects/{pid}/github").json()
     assert view["github_repo"] == "acme/shop" and view["installed"] is True and view["default_branch"] == "main"
     assert view["install_url"].endswith(f"/apps/{SLUG}/installations/new") and view["app_configured"] is True
+    assert view["app_may_write"] is True
     assert view["config"]["error"] == "" and view["config"]["sha"] == "sha-ticket-runner.yml" and view["config"]["checked_at"]
     assert view["config"]["json"]["requires"] == [{"name": "git", "op": None, "version": None},
                                                   {"name": "node", "op": ">=", "version": "20"}]

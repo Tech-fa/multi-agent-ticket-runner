@@ -97,6 +97,7 @@ class Workspace:
         self.log = root / "agent.log"
         self.usage = root / "usage.json"
         self.relay = root / "relay"
+        self.gh = root / "gh"
         self.last: tuple[dict, dict] | None = None  # (config, environment) of the last job in a kept workspace
         # Clone-time git files, held in this process so a job cannot rewrite the copy refresh restores.
         self._clone_git: dict[str, bytes | None] | None = None
@@ -111,6 +112,10 @@ class Workspace:
         for d in (ws.files, ws.tmp, ws.relay):
             d.mkdir(mode=0o700)
         return ws
+
+    def drop_gh(self) -> None:
+        """Remove the job's gh config folder (the short-lived token), even when the workspace is kept."""
+        shutil.rmtree(self.gh, ignore_errors=True)
 
     @classmethod
     def containing(cls, path: Path) -> "Workspace | None":
@@ -161,6 +166,9 @@ class Workspace:
         if branches:
             run("branch", "--quiet", "-D", *branches)
         run("stash", "clear")
+        if env and env.get("GH_CONFIG_DIR"):
+            git(["config", "--local", "credential.helper", ""], cwd=self.repo, env=env, check=False)
+            git(["config", "--local", "--add", "credential.helper", "!gh auth git-credential"], cwd=self.repo, env=env)
 
     def clone(self, repo: str, env: dict | None = None) -> None:
         if self.repo.exists():
@@ -173,6 +181,9 @@ class Workspace:
         # After a fetch git may write a commit-graph in the mirror; a --dissociate clone then
         # fails with "unable to parse commit". This -c applies to the clone only, not the new repo.
         git(["-c", "core.commitGraph=false", "clone", "--quiet", "--reference-if-able", str(mirror), "--dissociate", clone_url(repo), str(self.repo)], env=env)
+        if env and env.get("GH_CONFIG_DIR"):
+            git(["config", "--local", "credential.helper", ""], cwd=self.repo, env=env, check=False)
+            git(["config", "--local", "--add", "credential.helper", "!gh auth git-credential"], cwd=self.repo, env=env)
         self._save_clone_git()
 
     def _save_clone_git(self) -> None:

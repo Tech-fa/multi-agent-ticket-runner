@@ -14,6 +14,11 @@ APP_ID = "12345"
 SLUG = "ticket-runner-test"
 INSTALLATION = 777
 TOKEN = "ghs_installationtoken0000000000000000"
+JOB_TOKEN = "ghs_jobtoken111111111111111111111111"
+WRITE_PERMISSIONS = {"contents": "write", "pull_requests": "write", "checks": "read", "statuses": "read",
+                     "metadata": "read"}
+READ_PERMISSIONS = {"contents": "read", "pull_requests": "read", "checks": "read", "statuses": "read",
+                    "metadata": "read"}
 
 
 def rsa_pem() -> tuple[str, Any]:
@@ -63,6 +68,8 @@ class FakeGitHub:
         self.requests: list[httpx.Request] = []
         self.permissions: dict[str, str] = {}
         self.default_permission = "write"
+        self.installation_permissions: dict[str, str] = dict(WRITE_PERMISSIONS)
+        self.job_token_ttl = token_ttl
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -70,6 +77,10 @@ class FakeGitHub:
         found = self.routes.get(key + ("?" + request.url.query.decode() if request.url.query else ""))
         if found is None:
             found = self.routes.get(key)
+        if request.method == "POST" and request.url.path.endswith("/access_tokens") and not callable(found):
+            scoped = self._access_token(request)
+            if scoped is not None:
+                return scoped
         if found is None and request.method == "GET" and request.url.path.endswith("/permission") \
                 and "/collaborators/" in request.url.path:
             login = request.url.path.rsplit("/", 2)[-2]
@@ -83,7 +94,28 @@ class FakeGitHub:
         if isinstance(found, tuple):
             status, body = found[0], found[1]
             headers = found[2] if len(found) > 2 else {}
+        if request.method == "GET" and request.url.path.endswith("/installation") and isinstance(body, dict) \
+                and "permissions" not in body:
+            body = {**body, "permissions": dict(self.installation_permissions)}
         return httpx.Response(status, json=body, headers=headers)
+
+    def _access_token(self, request: httpx.Request) -> httpx.Response | None:
+        """A scoped job token when the body names repositories. None: use the default unscoped route."""
+        try:
+            payload = json.loads(request.content.decode() or "{}") if request.content else {}
+        except ValueError:
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        repos = payload.get("repositories") if isinstance(payload.get("repositories"), list) else None
+        if not repos:
+            return None
+        wanted = payload.get("permissions") if isinstance(payload.get("permissions"), dict) else None
+        if wanted and wanted.get("contents") == "write" and self.installation_permissions.get("contents") != "write":
+            return httpx.Response(422, json={"message": "The permissions requested are not granted to this installation."})
+        granted = dict(wanted) if wanted else dict(self.installation_permissions)
+        return httpx.Response(201, json={"token": JOB_TOKEN, "expires_at": self.job_token_ttl, "permissions": granted,
+                                         "repositories": [{"name": n} for n in repos]})
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handler)
@@ -108,7 +140,8 @@ def repo_routes(repo: str = "acme/shop", files: dict[str, str] | None = None, br
     }
     if installed:
         routes[f"GET /repos/{repo}/installation"] = {"id": INSTALLATION, "account": {"login": repo.split("/")[0]},
-                                                    "repository_selection": "selected", "app_id": int(APP_ID)}
+                                                    "repository_selection": "selected", "app_id": int(APP_ID),
+                                                    "permissions": dict(WRITE_PERMISSIONS)}
     for path, text in (files or {}).items():
         routes[f"GET /repos/{repo}/contents/{path}"] = contents(path, text)
     if tree is not None:

@@ -32,6 +32,7 @@ EVENT_LABELS = {
     "design_unskipped": "Stopped skipping the design theme",
     "ticket_assigned": "Assigned the ticket",
     "job_claimed": "Took the job",
+    "github_token": "Asked for a GitHub token for the job",
     "job_released": "Gave the job back",
     "job_expired": "The job lease expired",
     "job_done": "Opened the pull request for review",
