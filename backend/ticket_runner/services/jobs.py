@@ -429,7 +429,7 @@ def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = 
             projects = [p for p in _job_projects(db, user, None) if int(p["id"]) not in cannot_push]
             working = [p for p in projects if project_takes_jobs(p)]
             over = bool(working) and all(token_jobs_blocked(db, uid, int(p["id"]), now) for p in working)
-        seen(db, uid, machine, agent, now, project_id=project_id, state=BUDGET if over else READY)
+        seen(db, uid, machine, agent, now, project_id=project_id, state=BUDGET if over else READY, can=clean_can(can))
     token = _HANDOUT_LEASE.set(interactive_lease_seconds() if interactive else None)
     try:
         job = _next_job(db, user, machine, agent, wanted, project_id, now, clean_can(can), cannot_push,

@@ -366,11 +366,34 @@ def review_wait(card: dict, agents: dict) -> str:
         return "Waiting for a reviewer: no agent is connected. The next trun that connects reviews it."
     if all(a["state"] == "limited" for a in agents["agents"]):
         return "Waiting for a reviewer: every connected agent has reached its token budget."
+    needs = [n for n in (card.get("test_needs") or []) if n]
+    if needs:
+        able = [a for a in agents["agents"] if a["state"] != "limited" and set(needs) <= set(a.get("can") or [])]
+        if not able:
+            return _cannot_test_wait(needs)
     author = (card.get("author") or {}).get("id")
     if author is not None and all(a["user_id"] == author for a in agents["agents"] if a["state"] != "limited"):
         login = (card.get("author") or {}).get("login") or "the author"
         return f"Waiting for a reviewer: only {login}'s agent is connected, so it reviews its own pull request next."
     return "Waiting for a reviewer: the next free agent takes it."
+
+
+_TEST_WAIT = {
+    "browser": "use a browser",
+    "desktop": "use a desktop app",
+    "mobile": "use a mobile simulator",
+}
+
+
+def _cannot_test_wait(needs: list[str]) -> str:
+    bits = [_TEST_WAIT.get(n, n) for n in needs]
+    what = bits[0] if len(bits) == 1 else ", ".join(bits[:-1]) + " and " + bits[-1]
+    how = ""
+    if "browser" in needs:
+        how = ' Add a browser tool to the agent and start trun again, or run "trun can browser" if it already has one.'
+    elif needs:
+        how = " Set what the agent can test with trun can."
+    return f"Waiting for a reviewer that can {what}. No connected agent can.{how}"
 
 
 # --- epics -----------------------------------------------------------------------------------------

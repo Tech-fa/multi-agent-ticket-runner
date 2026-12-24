@@ -144,22 +144,34 @@ def test_ticket_body_keeps_only_form_fields():
                     "reason": "why", "from_ticket": "S-3"}
 
 
-def test_trun_can_sets_shows_and_clears_the_abilities(trun_home):
+def test_trun_can_sets_shows_and_clears_the_abilities(trun_home, tmp_path, monkeypatch):
+    import os
+    import stat
+
     from typer.testing import CliRunner
 
     from trun_cli.main import app as trun_app
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake = bindir / "claude"
+    fake.write_text("#!/bin/sh\necho 'No MCP servers configured. Use claude mcp add to add a server.'\n")
+    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ.get("PATH", ""))
 
     def run(*args):
         return CliRunner().invoke(trun_app, ["can", *args])
 
     assert "none of browser, desktop, mobile" in run().output
+    assert "found by itself" in run().output
     assert run("mobile,browser").exit_code == 0
     assert config.load()["can"] == ["browser", "mobile"] and config.abilities(config.load()) == ["browser", "mobile"]
-    assert "This agent can: browser, mobile." in run().output
+    assert "This agent can: browser, mobile (set by you)." in run().output
     bad = run("teleport")
     assert bad.exit_code != 0 and "Unknown: teleport" in bad.output
     assert config.load()["can"] == ["browser", "mobile"]
     assert run("--none").exit_code == 0 and config.load()["can"] == []
+    assert run("--auto").exit_code == 0 and "can" not in config.load()
 
 
 def test_next_job_sends_can_only_when_set(trun_home, monkeypatch):
