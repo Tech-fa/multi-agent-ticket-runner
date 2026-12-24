@@ -6,7 +6,17 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 
 from ...db import Connection
-from ..deps import SIGNED_IN, AdminUser, Db, ok, project_or_404, require_project_member, require_project_owner, user_of
+from ..deps import (
+    SIGNED_IN,
+    AdminUser,
+    Db,
+    ok,
+    project_or_404,
+    require_project_member,
+    require_project_owner,
+    require_web_session,
+    user_of,
+)
 from ..forms import read_body, text
 from ..openapi import ADMIN, ANY, MEMBER, OWNER, SIGNED_IN_ERRORS, describe
 from .. import schemas as s
@@ -95,6 +105,7 @@ def project_requests(project_id: int, request: Request, db: Connection = Db):
 async def _owner_decides(project_id: int, request_id: int, approve: bool, request: Request, db: Connection):
     from ...services.members import decide_request
 
+    require_web_session(request, db)
     require_project_owner(db, request, project_id)
     body, _ = await read_body(request)
     decide_request(db, request_id, approve, int(user_of(request)["id"]), text(body, "note"), project_id)

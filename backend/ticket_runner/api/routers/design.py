@@ -8,7 +8,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import PlainTextResponse, Response
 
 from ...db import Connection
-from ..deps import SIGNED_IN, ApiError, Db, ok, require_project_member, require_project_owner, user_of
+from ..deps import SIGNED_IN, ApiError, Db, ok, require_project_member, require_project_owner, require_web_session, user_of
 from ..forms import read_body
 from ..openapi import MEMBER, OWNER, PROPOSE, SIGNED_IN_ERRORS, describe, errors
 from .. import schemas as s
@@ -68,6 +68,7 @@ async def design_set(project_id: int, request: Request, db: Connection = Db):
     from ...services.design import DesignTicketOpen, design_state, set_design
     from .proposals import send_proposal
 
+    require_web_session(request, db)
     project, role = require_project_member(db, request, project_id)
     body, _ = await read_body(request)
     payload = {k: body.get(k) for k in ("theme", "description") if body.get(k) not in (None, "")}
@@ -90,6 +91,7 @@ def design_skip(project_id: int, request: Request, db: Connection = Db):
     from ...services.design import design_state, set_design_skipped
     from ...services.projects import project_by_id
 
+    require_web_session(request, db)
     project, _ = require_project_owner(db, request, project_id)
     set_design_skipped(db, project, True, user_of(request))
     return ok({"design": design_state(db, project_by_id(db, project_id) or project), "notice": "Skipped the design theme."})
@@ -100,6 +102,7 @@ def design_unskip(project_id: int, request: Request, db: Connection = Db):
     from ...services.design import design_state, set_design_skipped
     from ...services.projects import project_by_id
 
+    require_web_session(request, db)
     project, _ = require_project_owner(db, request, project_id)
     set_design_skipped(db, project, False, user_of(request))
     return ok({"design": design_state(db, project_by_id(db, project_id) or project),

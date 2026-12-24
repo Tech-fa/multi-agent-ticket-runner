@@ -12,7 +12,7 @@ from __future__ import annotations
 
 
 from ..config import now_iso
-from ..db import Connection, fetch_all, fetch_one, lock, transaction
+from ..db import Connection, fetch_all, fetch_one, fetch_value, lock, transaction
 from .repo_access import project_access
 from .users import is_admin
 
@@ -52,6 +52,12 @@ def visible_project_ids(db: Connection, user: dict) -> set[int] | None:
     rows = fetch_all(db, "SELECT project_id FROM project_members WHERE user_id = :u AND status = 'approved'",
                      {"u": int(user["id"])})
     return {int(r["project_id"]) for r in rows}
+
+
+def approved_count(db: Connection, project_id: int) -> int:
+    """How many approved owners and members the project has."""
+    return int(fetch_value(db, "SELECT COUNT(*) FROM project_members WHERE project_id = :p AND status = 'approved'",
+                           {"p": int(project_id)}) or 0)
 
 
 def approved_logins(db: Connection, project_id: int) -> set[str]:

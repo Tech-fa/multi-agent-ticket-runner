@@ -302,43 +302,47 @@ def test_api_owner_sets_up_a_design_and_409_when_open(client, shop):
     pid, o = shop["pid"], shop["olga"]
     state = client.get(f"/api/projects/{pid}/design", headers=o).json()
     assert state["design"]["state"] == "missing" and state["design"]["has_repo"] is True and state["can_edit"] is True
-    r = client.post(f"/api/projects/{pid}/design", json={"theme": "clean-light"}, headers=o)
+    r = client.post(f"/api/projects/{pid}/design", json={"theme": "clean-light"}, headers=shop["admin"])
     assert r.status_code == 201, r.text
     key = r.json()["key"]
     assert r.json()["design"]["state"] == "pending" and r.json()["design"]["ticket_key"] == key
-    r = client.post(f"/api/projects/{pid}/design", json={"description": "Something calm and readable please."}, headers=o)
+    r = client.post(f"/api/projects/{pid}/design", json={"description": "Something calm and readable please."}, headers=shop["admin"])
     assert r.status_code == 409 and key in r.json()["error"]
-    r = client.post(f"/api/projects/{pid}/design", json={"description": "short"}, headers=o)
+    r = client.post(f"/api/projects/{pid}/design", json={"description": "short"}, headers=shop["admin"])
     assert r.status_code in (400, 409)
     board = client.get(f"/api/projects/{pid}/board", headers=o).json()
     todo = next(c for c in board["columns"] if c["status"] == "todo")
     assert todo["tickets"][0]["key"] == key
 
 
-def test_api_member_call_becomes_a_proposal(client, shop):
+def test_api_member_call_becomes_a_proposal(client, shop, monkeypatch):
     pid, a, o = shop["pid"], shop["alice"], shop["olga"]
-    r = client.post(f"/api/projects/{pid}/design", json={"description": "Dark, techy, neon green accents."}, headers=a)
+    assert client.post(f"/api/projects/{pid}/design", json={"description": "Dark, techy, neon green accents."}, headers=a).status_code == 403
+    from _api_fixtures import login_as, new_client
+    alice = new_client(client)
+    ah = login_as(alice, monkeypatch, "alice", 1)
+    r = alice.post(f"/api/projects/{pid}/design", json={"description": "Dark, techy, neon green accents."}, headers=ah)
     assert r.status_code == 202, r.text
     proposal = r.json()["proposal"]
     assert proposal["kind"] == "design_set" and proposal["kind_label"] == "Set up the design theme"
     assert {"field": "description", "label": "The look", "value": "Dark, techy, neon green accents."} in proposal["fields"]
     assert client.get(f"/api/projects/{pid}/design", headers=a).json()["design"]["state"] == "missing"
     assert client.post(f"/api/projects/{pid}/design/skip", headers=a).status_code == 403
-    r = client.post(f"/api/proposals/{proposal['id']}/approve", json={}, headers=o)
+    r = client.post(f"/api/proposals/{proposal['id']}/approve", json={}, headers=shop["admin"])
     assert r.status_code == 200, r.text
     key = r.json()["proposal"]["result"]["key"]
     state = client.get(f"/api/projects/{pid}/design", headers=a).json()["design"]
     assert state["state"] == "pending" and state["ticket_key"] == key
     # A second proposal while it is open is refused when it is made.
-    r = client.post(f"/api/projects/{pid}/design", json={"theme": "clean-light"}, headers=a)
+    r = alice.post(f"/api/projects/{pid}/design", json={"theme": "clean-light"}, headers=ah)
     assert r.status_code == 409
 
 
 def test_api_skip_and_unskip(client, shop):
     pid, o = shop["pid"], shop["olga"]
-    r = client.post(f"/api/projects/{pid}/design/skip", headers=o)
+    r = client.post(f"/api/projects/{pid}/design/skip", headers=shop["admin"])
     assert r.status_code == 200 and r.json()["design"]["state"] == "skipped"
-    r = client.delete(f"/api/projects/{pid}/design/skip", headers=o)
+    r = client.delete(f"/api/projects/{pid}/design/skip", headers=shop["admin"])
     assert r.status_code == 200 and r.json()["design"]["state"] == "missing"
 
 

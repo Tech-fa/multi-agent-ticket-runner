@@ -22,6 +22,7 @@ from ..deps import (
     project_role,
     require_project_member,
     require_project_owner,
+    require_web_session,
     runner_label,
     user_of,
 )
@@ -35,7 +36,8 @@ router = APIRouter(prefix="/api/projects", tags=["projects"], dependencies=SIGNE
 
 def project_out(project: dict, role: str | None = None) -> dict:
     """A project as the API shows it. role: the caller's role in it (admin, owner, member)."""
-    from ...services.projects import project_auto_approve, project_human_interview, project_parallel_limit, project_testing_branch
+    from ...services.projects import (project_agents_direct, project_auto_approve, project_human_interview,
+                                      project_parallel_limit, project_testing_branch)
 
     return {
         "id": int(project["id"]),
@@ -46,6 +48,7 @@ def project_out(project: dict, role: str | None = None) -> dict:
         "key_prefix": str(project.get("key_prefix") or ""),
         "cypress_directory": str(project.get("cypress_directory") or ""),
         "auto_approve": project_auto_approve(project),
+        "agents_direct": project_agents_direct(project),
         "parallel": project_parallel_limit(project),
         "github_repo": str(project.get("github_repo") or ""),
         "installed": int(project.get("installation_id") or 0) > 0,
@@ -224,6 +227,7 @@ async def project_create(request: Request, db: Connection = Db):
 
     from ...services.users import is_admin
 
+    require_web_session(request, db)
     user = user_of(request)
     admin = is_admin(user)
     body, _ = await read_body(request)
@@ -299,8 +303,10 @@ async def project_save(project_id: int, request: Request, db: Connection = Db):
     from ...services.github_app import clean_github_repo
     from ...services.github_sync import RepoNotInstalled, set_project_repo, set_review_threshold
     from ...services.projects import (project_by_id, project_human_interview, project_testing_branch,
-                                      set_project_auto_approve, set_project_human_interview, set_project_parallel, update_project)
+                                      set_project_agents_direct, set_project_auto_approve, set_project_human_interview,
+                                      set_project_parallel, update_project)
 
+    require_web_session(request, db)
     project, role = require_project_owner(db, request, project_id)
     body, _ = await read_body(request)
     old_repo = str(project.get("github_repo") or "")
@@ -329,6 +335,8 @@ async def project_save(project_id: int, request: Request, db: Connection = Db):
     )
     if "auto_approve" in body:
         set_project_auto_approve(db, project_id, confirmed(body.get("auto_approve")))
+    if "agents_direct" in body:
+        set_project_agents_direct(db, project_id, _flag(body.get("agents_direct")))
     if "parallel" in body:
         set_project_parallel(db, project_id, text(body, "parallel", "1"))
     if "review_threshold" in body:
@@ -379,6 +387,7 @@ def project_delete(project_id: int, request: Request, confirm: str = "", db: Con
 async def project_parallel_set(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import project_by_id, set_project_parallel
 
+    require_web_session(request, db)
     _, role = require_project_owner(db, request, project_id)
     body, _ = await read_body(request)
     set_project_parallel(db, project_id, text(body, "parallel"))
@@ -390,6 +399,7 @@ async def project_parallel_set(project_id: int, request: Request, db: Connection
 async def project_auto_approve_set(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import project_by_id, set_project_auto_approve
 
+    require_web_session(request, db)
     _, role = require_project_owner(db, request, project_id)
     body, _ = await read_body(request)
     set_project_auto_approve(db, project_id, confirmed(body.get("auto_approve")))
@@ -401,6 +411,7 @@ async def project_auto_approve_set(project_id: int, request: Request, db: Connec
 async def project_cypress_set(project_id: int, request: Request, db: Connection = Db, admin: dict = AdminUser):
     from ...services.projects import project_by_id, update_project
 
+    require_web_session(request, db)
     project, role = require_project_owner(db, request, project_id)
     body, _ = await read_body(request)
     update_project(db, project_id, str(project["name"]), str(project.get("directory") or ""),
@@ -417,6 +428,7 @@ def project_start(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import project_by_id
     from ...services.runner import start_project
 
+    require_web_session(request, db)
     _, role = require_project_owner(db, request, project_id)
     start_project(db, project_id)
     return ok({"project": project_out(project_by_id(db, project_id), role)})
@@ -428,6 +440,7 @@ def project_stop(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import project_by_id
     from ...services.runner import stop_project
 
+    require_web_session(request, db)
     _, role = require_project_owner(db, request, project_id)
     stop_project(db, project_id)
     return ok({"project": project_out(project_by_id(db, project_id), role)})
@@ -440,6 +453,7 @@ def project_stop(project_id: int, request: Request, db: Connection = Db):
 async def document_add(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import save_project_document
 
+    require_web_session(request, db)
     require_project_owner(db, request, project_id)
     body, _ = await read_body(request)
     doc_id = save_project_document(db, project_id, 0, text(body, "role"), text(body, "title"), text(body, "body"))
@@ -451,6 +465,7 @@ async def document_add(project_id: int, request: Request, db: Connection = Db):
 async def document_save(project_id: int, doc_id: int, request: Request, db: Connection = Db):
     from ...services.projects import save_project_document
 
+    require_web_session(request, db)
     require_project_owner(db, request, project_id)
     body, _ = await read_body(request)
     saved = save_project_document(db, project_id, doc_id, text(body, "role"), text(body, "title"), text(body, "body"))
@@ -462,6 +477,7 @@ async def document_save(project_id: int, doc_id: int, request: Request, db: Conn
 def document_delete(project_id: int, doc_id: int, request: Request, confirm: str = "", db: Connection = Db):
     from ...services.projects import delete_project_document
 
+    require_web_session(request, db)
     require_project_owner(db, request, project_id)
     if not confirmed(confirm):
         raise ValueError("Tick the box to delete the document.")

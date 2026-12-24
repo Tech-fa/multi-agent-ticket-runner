@@ -103,16 +103,18 @@ def session_user(db: Connection, request: Request) -> dict | None:
     An unknown or revoked bearer token is a 401, even when a cookie is also sent."""
     if hasattr(request.state, "user"):
         return request.state.user
-    from ..services.tokens import user_for_token
+    from ..services.tokens import lookup_token
     from ..services.users import NOT_ALLOWED, may_sign_in, user_by_id
 
     token = bearer_token(request)
     user = None
     if token is not None:
-        user = user_for_token(db, token)
+        row = lookup_token(db, token, address=client_address(request))
+        user = user_by_id(db, int(row["user_id"])) if row is not None else None
         if user is None:
             raise ApiError(401, "That API token is not valid. Run trun login again.")
         request.state.via_bearer = True
+        request.state.token_id = int(row["id"])
     else:
         user_id = request.session.get("user_id")
         if isinstance(user_id, int) and user_id > 0:
@@ -154,11 +156,25 @@ def current_user(request: Request, db: Connection = Db) -> dict:
 CurrentUser = Depends(current_user)
 SIGNED_IN = [CurrentUser]
 
+BROWSER_ONLY = "Do this in the browser."
+
+
+def require_web_session(request: Request, db: Connection = Db) -> dict:
+    """The signed-in user, but only from a cookie session. A bearer token gets 403: some actions stay in the
+    browser so a stolen or agent-held token cannot do them."""
+    user = current_user(request, db)
+    if via_bearer(request):
+        raise ApiError(403, BROWSER_ONLY)
+    return user
+
+
+WebUser = Depends(require_web_session)
+
 
 def require_admin(request: Request, db: Connection = Db) -> dict:
     from ..services.users import is_admin
 
-    user = current_user(request, db)
+    user = require_web_session(request, db)
     if not is_admin(user):
         raise ApiError(403, "Only the admin can do this.")
     return user
@@ -202,6 +218,21 @@ def require_project_owner(db: Connection, request: Request, project_id: int, rem
 
 def can_write(role: str | None) -> bool:
     return role in ("owner", "admin")
+
+
+def writes_as_proposal(db: Connection, request: Request, project: dict, role: str) -> bool:
+    """A member's ticket or requirement write is a proposal. So is an owner's (or the admin's) when it comes
+    from a token, the project has more than one approved member, and the project has not turned that off."""
+    if role == "member":
+        return True
+    if not via_bearer(request):
+        return False
+    from ..services.members import approved_count
+    from ..services.projects import project_agents_direct
+
+    if project_agents_direct(project):
+        return False
+    return approved_count(db, int(project["id"])) > 1
 
 
 # --- the runner -------------------------------------------------------------------------------------

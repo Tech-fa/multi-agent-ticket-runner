@@ -99,6 +99,9 @@ def fake_gh(bin_dir: Path, log: Path, pr_url: str = "https://github.com/acme/sho
             print("tester"); sys.exit(0)
         if args[:2] == ["pr", "list"]:
             sys.exit(0)
+        if args[:2] == ["pr", "view"]:
+            author = os.environ.get("FAKE_GH_PR_AUTHOR", "someone")
+            print(json.dumps({{"author": {{"login": author}}}})); sys.exit(0)
         if args[:2] == ["pr", "create"]:
             # GitHub keeps the head of pull request 5 at refs/pull/5/head.
             subprocess.run(["git", "push", "--quiet", "origin", "HEAD:refs/pull/5/head"], check=True)

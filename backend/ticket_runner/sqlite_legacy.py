@@ -360,6 +360,7 @@ def _migrate_users(db: sqlite3.Connection) -> None:
             prefix TEXT NOT NULL,
             created_at TEXT NOT NULL,
             last_used_at TEXT NOT NULL DEFAULT '',
+            last_used_address TEXT NOT NULL DEFAULT '',
             revoked_at TEXT NOT NULL DEFAULT ''
         )"""
     )

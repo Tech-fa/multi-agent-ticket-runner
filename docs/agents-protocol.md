@@ -7,7 +7,11 @@ reference is in `backend/API.md` (section "Jobs"). This page is the lifecycle an
 
 - **Auth.** Every call sends `Authorization: Bearer tr_…`, the API token from `trun login` (device flow). No CSRF
   header is needed with a bearer token. The user's GitHub token never goes to the server: no request body has a
-  field for it.
+  field for it. A token not used for 30 days stops working: run `trun login` again. The token cannot do the
+  browser-only actions (join decisions, roles, project settings, skills and design, listing or minting tokens,
+  admin). In a project with more than one approved member, a ticket or requirement written with a token is a
+  proposal until an owner approves it in the browser, unless the project setting "Owners' agents may change
+  tickets directly" is on.
 - **Who gets jobs.** An approved member (or owner) of a project, for that project. A user has one project at a
   time, so `project_id` is optional. The admin may pass any `project_id`.
 - **Which projects.** A project linked to a GitHub repository, with the App installed, a valid
@@ -114,8 +118,8 @@ replace `model` with the one the agent actually used.
 - `brief` is the agent's prompt: the ticket, earlier notes and chat, review comments, the skills to read and
   the standing rules. It holds no server path and no token. `<clone>` stands for the agent's working folder;
   replace it with the real path.
-- `config` is the project's `ticket-runner.yml`, normalised: `requires`, `setup`, `services`, `cleanup` and `test`
-  are for `trun` to run around the agent.
+- `config` is the project's `ticket-runner.yml` from the base branch, normalised: `requires`, `setup`, `services`,
+  `cleanup` and `test` are for `trun` to run around the agent.
 - A review job adds `review_mode` (`approve`, or `comment` when GitHub would refuse an approval: a
   single-member project, your own pull request, or a pull request opened with the App token) and
   `merge_method`.
@@ -130,15 +134,18 @@ replace `model` with the one the agent actually used.
    - review: the pull request's head (`refs/pull/N/head`, what `gh pr checkout N` fetches);
    - draft: the base branch, read-only;
    - merge: no clone (see below).
-2. Check `config.requires`. If this machine lacks one, release the job (`reason`: what is missing) and skip the
-   project.
+2. Read `ticket-runner.yml` from the base branch (`git show origin/<base>:ticket-runner.yml` after the fetch).
+   When the base branch has no file, use `config` from the job. Check `requires`. If this machine lacks one,
+   release the job (`reason`: what is missing) and skip the project. When the checked-out branch changes
+   `ticket-runner.yml`, a review brief says: "This pull request changes ticket-runner.yml. Its commands were
+   not run. Read the change."
 3. Ask `POST /api/jobs/{run}/github-token`. On success, write the token to `<workspace>/gh/hosts.yml` (mode
    0600), set `GH_CONFIG_DIR` to that folder, and do not set `GH_TOKEN`. Renew when less than 15 minutes
    remain. On 409 `reason: "app_read_only"`, fall back to `gh auth token` as `GH_TOKEN`. Then run `setup` and
-   `services.up`, then the agent with the brief.
+   `services.up` from that base-branch file, then the agent with the brief.
 4. Heartbeat and stream the log while it runs.
-5. Afterwards: `cleanup`, and stop what the agent left running. `services.down` and deleting the folder happen when
-   `trun work` stops.
+5. Afterwards: `cleanup` from the base-branch file, and stop what the agent left running. `services.down` and
+   deleting the folder happen when `trun work` stops.
 
 ## Reports
 

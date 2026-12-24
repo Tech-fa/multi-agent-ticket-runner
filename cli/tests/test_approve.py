@@ -148,6 +148,31 @@ def test_approve_prints_the_difference_and_asks(machine, monkeypatch):
     assert approve.is_approved(SERVER, 3, cfg_of(CHANGED))
 
 
+def test_approve_reads_commands_from_the_projects_base_branch(machine, tmp_path, monkeypatch):
+    from helpers import git
+
+    remotes = tmp_path / "remotes-develop"
+    yml_main = 'version: 1\nsetup: ["echo from-main"]\n'
+    yml_develop = 'version: 1\nsetup: ["echo from-develop"]\n'
+    bare = bare_repo(remotes, yml=yml_main)
+    seed = tmp_path / "seed-develop"
+    git("clone", "--quiet", str(bare), str(seed))
+    git("checkout", "--quiet", "-b", "develop", cwd=seed)
+    (seed / "ticket-runner.yml").write_text(yml_develop)
+    git("add", "ticket-runner.yml", cwd=seed)
+    git("commit", "--quiet", "-m", "develop config", cwd=seed)
+    git("push", "--quiet", "origin", "develop", cwd=seed)
+    monkeypatch.setenv("TRUN_GIT_URL_TEMPLATE", "file://" + str(remotes) + "/{owner}/{name}.git")
+    monkeypatch.setenv("TRUN_TOKEN", "tr_x")
+    config.update(server=SERVER, agent="claude", accepted_unattended=True)
+    monkeypatch.setattr(Api, "projects", lambda self: [
+        {"id": 3, "name": "Shop", "github_repo": "acme/shop", "base_branch": "develop"}])
+    out = CliRunner().invoke(trun_app, ["approve", "shop", "--yes"], catch_exceptions=False)
+    assert out.exit_code == 0, out.output
+    assert "echo from-develop" in out.output
+    assert "echo from-main" not in out.output
+
+
 def test_approve_list_shows_what_is_approved(machine, monkeypatch):
     approve.record(SERVER, 3, cfg_of(YML), "Shop")
     monkeypatch.setenv("TRUN_TOKEN", "tr_x")
