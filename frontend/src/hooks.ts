@@ -1,8 +1,21 @@
-import { useEffect } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { APP_NAME } from './brand'
 import { useQuery } from '@tanstack/react-query'
 import { api, getSession } from './api'
 import type { AgentsMe, ProjectList } from './types'
+
+/** True when the viewport is at most `query` (the phone layout uses 52rem). */
+export function useNarrow(query = '(max-width: 52rem)'): boolean {
+  return useSyncExternalStore(
+    (onStoreChange) => {
+      const mq = window.matchMedia(query)
+      mq.addEventListener('change', onStoreChange)
+      return () => mq.removeEventListener('change', onStoreChange)
+    },
+    () => window.matchMedia(query).matches,
+    () => false,
+  )
+}
 
 /** Who is signed in, their role and their project memberships. */
 export function useSession() {

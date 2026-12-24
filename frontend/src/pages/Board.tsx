@@ -1,7 +1,7 @@
 // The board: banners, the epic bar, columns (including Human approval), and the ticket, import and stop dialogs. Polls every 10 s,
 // since agents pick up tickets at any time.
 
-import { useCallback, useLayoutEffect, useRef, useState, type DragEvent, type FormEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, messageOf, seg } from '../api'
@@ -10,7 +10,7 @@ import { Dialog } from '../components/Dialog'
 import { GetStarted } from '../components/GetStarted'
 import { MoreMenu } from '../components/MoreMenu'
 import { Shell } from '../components/Shell'
-import { useMyAgent, useSession, useTitle } from '../hooks'
+import { useMyAgent, useNarrow, useSession, useTitle } from '../hooks'
 import type { Board, Card, JoinRequest, ProjectAgents } from '../types'
 import { useRun } from '../useRun'
 import { useDesign } from '../design'
@@ -70,6 +70,9 @@ export function BoardPage() {
   const [menuKey, setMenuKey] = useState('')
   const [dragKey, setDragKey] = useState('')
   const [dropHint, setDropHint] = useState<{ key: string; after: boolean } | null>(null)
+  const narrow = useNarrow()
+  const [activeColumn, setActiveColumn] = useState('')
+  const pickedColumn = useRef(false)
   const location = useLocation()
   const navigate = useNavigate()
   const { run } = useRun()
@@ -128,6 +131,15 @@ export function BoardPage() {
       return
     }
     const id = decodeURIComponent(hash.slice(1))
+    const cardKey = id.startsWith('answer-') ? id.slice('answer-'.length) : id.startsWith('card-') ? id.slice('card-'.length) : ''
+    if (narrow && cardKey !== '') {
+      const status = (data?.columns ?? []).flatMap((col) => col.tickets).find((t) => t.key === cardKey)?.status
+      if (status && status !== activeColumn) {
+        pickedColumn.current = true
+        setActiveColumn(status)
+        return
+      }
+    }
     const el = document.getElementById(id)
     if (!el) {
       return
@@ -143,7 +155,7 @@ export function BoardPage() {
     window.setTimeout(keepPageStill, 0)
     window.setTimeout(keepPageStill, 50)
     window.setTimeout(keepPageStill, 200)
-  }, [hash, loaded, cardAnchorBoard, location.pathname, location.search, navigate])
+  }, [hash, loaded, cardAnchorBoard, location.pathname, location.search, navigate, narrow, activeColumn, data])
 
   function setQuery(next: Record<string, string>, hashKey = '') {
     const q = new URLSearchParams()
@@ -163,6 +175,24 @@ export function BoardPage() {
       statusByKey[t.key] = t.status
     }
   }
+
+  useEffect(() => {
+    pickedColumn.current = false
+    setActiveColumn('')
+  }, [projectId, epic])
+
+  useEffect(() => {
+    if (!data) {
+      return
+    }
+    if (pickedColumn.current && data.columns.some((col) => col.status === activeColumn)) {
+      return
+    }
+    const first = data.columns.find((col) => col.tickets.length > 0) ?? data.columns[0]
+    if (first && first.status !== activeColumn) {
+      setActiveColumn(first.status)
+    }
+  }, [data, activeColumn])
 
   const canEdit = data?.can_edit ?? false
   const canPropose = data?.can_propose ?? false
@@ -295,15 +325,35 @@ export function BoardPage() {
             joinRequests={canEdit ? (joinRequests.data?.requests ?? []) : []}
           />
           {data.total === 0 && <p className="lede">{canEdit ? 'No tickets yet. Use Add ticket, or import a work items file from More.' : canPropose ? 'No tickets yet. Use Propose a ticket.' : 'No tickets yet.'}</p>}
-          <div className={data.epic_filter !== '' ? 'board has-epic' : 'board'}>
+          {narrow && (
+            <nav className="board-switch" aria-label="Columns">
+              {data.columns.map((col) => (
+                <button
+                  key={col.status}
+                  type="button"
+                  className={activeColumn === col.status ? 'current' : undefined}
+                  aria-current={activeColumn === col.status ? 'true' : undefined}
+                  onClick={() => {
+                    pickedColumn.current = true
+                    setActiveColumn(col.status)
+                  }}
+                >
+                  {col.label} <span className="count">{col.count}</span>
+                </button>
+              ))}
+            </nav>
+          )}
+          <div className={(data.epic_filter !== '' ? 'board has-epic' : 'board') + (narrow ? ' board-one' : '')}>
             {data.columns.map((col) => {
               const empty = col.tickets.length === 0
               const doneCapped = col.status === 'done' && !showAllDone && col.tickets.length > DONE_PREVIEW
               const visible = doneCapped ? col.tickets.slice(0, DONE_PREVIEW) : col.tickets
+              const shown = !narrow || activeColumn === '' || activeColumn === col.status
               return (
               <section
                 key={col.status}
-                className={'column column-' + col.status + (empty ? ' column-empty' : '')}
+                className={'column column-' + col.status + (empty ? ' column-empty' : '') + (shown ? '' : ' column-inactive')}
+                hidden={!shown}
                 aria-label={col.label}
                 onDragOver={canEdit && data.epic_filter === '' && col.status !== 'in_progress' ? (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move' } : undefined}
                 onDrop={canEdit && data.epic_filter === '' && col.status !== 'in_progress' ? (e) => onDropOnColumn(e, col.status) : undefined}

@@ -17,6 +17,7 @@ dialog.modal.modal-ticket .modal-body {
 .modal-ticket-foot {
     flex: none;
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: 0.5rem;
     padding: 0.75rem 1rem;
@@ -554,4 +555,28 @@ a.button-link.secondary-link:hover { background: var(--column); }
 @media (max-width: 800px) {
     .settings-layout { grid-template-columns: 1fr; }
     .settings-nav { position: static; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); }
+}
+
+/* After later field font rules in this file: phones keep 16px text. */
+@media (max-width: 52rem), (pointer: coarse) {
+    input, textarea, select,
+    .card-actions .assignee select {
+        font-size: 16px;
+    }
+}
+
+/* After the desktop dialog widths above: phones get a full-screen dialog. */
+@media (max-width: 52rem) {
+    dialog.modal,
+    dialog.modal.modal-wide,
+    dialog.modal.modal-ticket,
+    dialog.modal.modal-ticket[open] {
+        width: 100vw;
+        max-width: 100vw;
+        height: 100dvh;
+        max-height: 100dvh;
+        margin: 0;
+        border: 0;
+        border-radius: 0;
+    }
 }
