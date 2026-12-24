@@ -1472,10 +1472,13 @@ def report_review(db: Connection, user: dict, run_id: str, outcome: str, merged:
 
     bot = app_bot_login().lower()
     used_app = to_int(run.get("github_token_app") or 0) == 1
+    from .repo_access import app_may_write
+
     solo = (single_member(db, int(project["id"])) or to_int(ticket.get("author_user_id") or 0) == int(user["id"])
-            or used_app)
+            or used_app or app_may_write(project))
     if outcome == "commented_approve" and not solo:
-        raise ValueError("commented_approve is only for reviewing your own pull request. Approve the pull request on GitHub.")
+        raise ValueError("commented_approve is only for reviewing your own pull request, or when GitHub "
+                         "does not let this account approve. Approve the pull request on GitHub.")
     login = to_str(user.get("login") or "").lower()
     reviewers = {login}
     if used_app and bot:

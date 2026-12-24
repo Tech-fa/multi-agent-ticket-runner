@@ -65,9 +65,14 @@ if mode == "implement":
     sh("trun", "report", "done", "--pr", url, "--test-cmd", "npm test")
 else:
     assert "empty cart message" in open("cart.txt").read(), "the review clone is not at the pull request's head"
-    sh("gh", "pr", "review", "5", "--approve", "--body", "Checked the empty cart.")
-    emit(usage(800, 40, mode + "-2"))
-    sh("trun", "report", "review", "--approved")
+    if "comment review" in prompt or "--comment" in prompt:
+        sh("gh", "pr", "review", "5", "--comment", "--body", "Approved: checked the empty cart.")
+        emit(usage(800, 40, mode + "-2"))
+        sh("trun", "report", "review", "--commented-approve")
+    else:
+        sh("gh", "pr", "review", "5", "--approve", "--body", "Checked the empty cart.")
+        emit(usage(800, 40, mode + "-2"))
+        sh("trun", "report", "review", "--approved")
 emit({"type": "result", "result": "finished " + mode, "total_cost_usd": 0.12,
       "modelUsage": {"claude-test": {"inputTokens": 2200, "outputTokens": 130, "cacheReadInputTokens": 7,
                                      "cacheCreationInputTokens": 3}}})
@@ -96,8 +101,15 @@ def world(client, app_env, tmp_path, monkeypatch):  # noqa: F811
     app_env.routes.update(pr_routes(pr_obj(ref="S-1"), files=changed("cart.txt"), checks=[check("ci/test", "success")]))
     app_env.routes[f"GET /repos/{REPO}/pulls/5"] = lambda r: httpx.Response(
         200, json=pr_obj(ref="S-1", state="closed", merged=True) if gh_did("pr", "merge") else pr_obj(ref="S-1"))
-    app_env.routes[f"GET /repos/{REPO}/pulls/5/reviews"] = lambda r: httpx.Response(
-        200, json=[review("bob", "APPROVED", when="2099-01-01T00:00:00Z")] if gh_did("pr", "review") else [])
+    def reviews_now(_request):
+        if not gh_did("pr", "review"):
+            return httpx.Response(200, json=[])
+        if gh_did("pr", "review", "5", "--comment"):
+            return httpx.Response(200, json=[review("ticket-runner-test[bot]", "COMMENTED",
+                                                    when="2099-01-01T00:00:00Z", body="Approved: checked.")])
+        return httpx.Response(200, json=[review("bob", "APPROVED", when="2099-01-01T00:00:00Z")])
+
+    app_env.routes[f"GET /repos/{REPO}/pulls/5/reviews"] = reviews_now
 
     h = sign_in(client)
     r = client.post("/api/projects", json={"name": "Shop", "key_prefix": "S", "github_repo": REPO}, headers=h)
@@ -264,15 +276,24 @@ def test_login_next_heartbeat_report_and_propose(world, monkeypatch, tmp_path):
     assert result.exit_code == 0, result.output
     assert "# Ticket S-1: Empty cart message" in result.output and "trun heartbeat S-1" in result.output
     assert "GH_CONFIG_DIR" in result.output and "short-lived token" in result.output
+    assert "export GH_CONFIG_DIR=" in result.output
     assert "at least every 30 minutes" in result.output  # interactive: the longer lease (trun work gets 5)
     (run_id, entry), = config.runs().items()
     assert entry["mode"] == "interactive" and entry["key"] == "S-1"
+    assert float(entry.get("github_token_expires") or 0) > 0
+    info = json.loads((Path(entry["workspace"]) / "trun.json").read_text())
+    assert float(info.get("github_token_expires") or 0) > 0
     repo = Path(entry["workspace"]) / "repo"
     assert (repo / "cart.txt").is_file() and (Path(entry["workspace"]) / "setup.txt").is_file()
     assert str(repo) in (Path(entry["workspace"]) / "brief.md").read_text()  # <clone> replaced
 
+    token_calls = [r for r in world["requests"] if r["url"].endswith("/github-token")]
+    monkeypatch.chdir(repo)
     result = CliRunner().invoke(trun_app, ["heartbeat", "S-1"], catch_exceptions=False)
     assert result.exit_code == 0 and "Lease extended" in result.output, result.output
+    # The first token still has most of the hour left: heartbeat from the workspace must not ask for another.
+    assert [r for r in world["requests"] if r["url"].endswith("/github-token")] == token_calls
+    monkeypatch.chdir(tmp_path)
     result = CliRunner().invoke(trun_app, ["status"], catch_exceptions=False)
     assert "S-1  implement  (interactive)" in result.output, result.output
 

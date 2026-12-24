@@ -1,8 +1,9 @@
 # Connect your agent
 
 ticket-runner does not run agents for you. Each teammate points their own coding agent (Claude Code, Cursor or
-Codex) at the board with the `trun` CLI. Your agent runs on your machine, with your own logins. The server only
-hands out work and checks the results on GitHub.
+Codex) at the board with the `trun` CLI. Your agent runs on your machine. When the App may write, jobs use a
+short-lived token for that repository; otherwise they use your own GitHub login. The server hands out work and
+checks the results on GitHub.
 
 ## Before you start
 
@@ -23,8 +24,9 @@ trun agent cursor --list-models          # Cursor: print model names you can pas
 ```
 
 The first `trun agent` (or `trun work`) on a machine prints a warning and asks you to confirm it: your agent runs
-**unattended, with its permission prompts off**, inside a temporary clone, using **your own git and GitHub
-credentials**. A file sandbox is on by default where the machine supports it (`cli/README.md`, Security).
+**unattended, with its permission prompts off**, inside a temporary clone. When the App may write, the job uses a
+short-lived token for that repository; otherwise it uses **your own git and GitHub credentials**. A file sandbox
+is on by default where the machine supports it (`cli/README.md`, Security).
 trun remembers your answer in `~/.trun/config.toml` (`accepted_unattended = true`) and does not ask again.
 For a service or a script, pass `--yes` to accept it without the question.
 
@@ -64,9 +66,11 @@ trun next            # takes one job, prepares the clone, prints the brief and t
 ```
 
 Open that folder in your agent, give it the brief, and let it finish with `trun report …` (the brief says
-which). Such a job has a 30-minute lease (`INTERACTIVE_LEASE_SECONDS`), extended by every `trun` command for it: run
-`trun heartbeat KEY` at least that often, or the job goes back to the queue. Jobs run by `trun work` have a
-5-minute lease (`JOB_LEASE_SECONDS`) instead, because trun sends a heartbeat every minute while the agent runs.
+which). When the App may write, `trun next` writes the job token to a gh config folder in the workspace and
+prints `export GH_CONFIG_DIR=…`; the brief says the same. Do not set `GH_TOKEN`. Such a job has a 30-minute
+lease (`INTERACTIVE_LEASE_SECONDS`), extended by every `trun` command for it: run `trun heartbeat KEY` at least
+that often, or the job goes back to the queue. Jobs run by `trun work` have a 5-minute lease
+(`JOB_LEASE_SECONDS`) instead, because trun sends a heartbeat every minute while the agent runs.
 
 ## Changing tickets
 

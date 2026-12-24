@@ -263,10 +263,11 @@ class JobToken:
     def brief_note(self, ws: Workspace) -> str:
         if not self.app or self.gh_dir is None:
             return ""
+        folder = str(self.gh_dir)
         return ("\n\n## GitHub token\n\nThis job uses a short-lived token for this repository only, in `"
-                + str(self.gh_dir) + "/hosts.yml`. `GH_CONFIG_DIR` is that folder; do not set `GH_TOKEN`. "
-                "`gh` and `git push` read the file, and trun rewrites it when the token is close to ending. "
-                "Commits keep your name and email from git settings.\n")
+                + folder + "/hosts.yml`. Set `GH_CONFIG_DIR` to `" + folder + "` (`export GH_CONFIG_DIR="
+                + folder + "`) and do not set `GH_TOKEN`. `gh` and `git push` read the file, and trun "
+                "rewrites it when the token is close to ending. Commits keep your name and email from git settings.\n")
 
 
 def renew_interactive(api: Api, entry: dict) -> None:
@@ -278,6 +279,10 @@ def renew_interactive(api: Api, entry: dict) -> None:
     if not (ws.gh / "hosts.yml").is_file():
         return
     expires = float(entry.get("github_token_expires") or 0)
+    if not expires:
+        info = read_json(ws.root / "trun.json")
+        if isinstance(info, dict):
+            expires = float(info.get("github_token_expires") or 0)
     if expires and expires - time.time() >= TOKEN_RENEW_SECONDS:
         return
     token = JobToken()
@@ -290,7 +295,13 @@ def renew_interactive(api: Api, entry: dict) -> None:
         return
     if token.expires:
         entry["github_token_expires"] = token.expires
-        config.put_run(str(entry.get("run_id") or ""), {"github_token_expires": token.expires})
+        run_id = str(entry.get("run_id") or "")
+        if run_id:
+            config.put_run(run_id, {"github_token_expires": token.expires})
+        info = read_json(ws.root / "trun.json")
+        if isinstance(info, dict):
+            info["github_token_expires"] = token.expires
+            write_json(ws.root / "trun.json", info)
 
 
 def write_brief(ws: Workspace, job: dict, downloaded: list[Path]) -> str:
@@ -539,6 +550,9 @@ class JobRunner:
                 self.log(self.outcome)
                 return self.outcome
             healthy = True
+            note = self.github.brief_note(self.ws)
+            if note:
+                self.ws.brief.write_text(self.ws.brief.read_text(encoding="utf-8") + note, encoding="utf-8")
             for note in self.prepared.notes:
                 self.log(note)
             if self.stop.is_set():

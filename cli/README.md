@@ -54,7 +54,7 @@ trun can                                 # optional: show what it found, or set 
 | `trun agent claude\|cursor\|codex [--bin PATH] [--model NAME] [--review-model NAME] [--show] [--list-models] [--yes]` | Sets the default agent and checks its binary. `--model` is used for implement and draft jobs; `--review-model` for reviews (falls back to `--model`). Pass an empty value (`--model ""`) to clear. `--show` prints the command line trun uses (and a separate line for reviews when the model differs). `trun agent cursor --list-models` lists Cursor model names. The first time on a machine it shows the unattended-permissions warning (below) and asks you to confirm. |
 | `trun work [--project ID\|slug\|name] [--tickets-only\|--reviews-only] [--at-a-time N] [--once] [--keep] [--yes]` | The loop (below). Without `--project`, trun asks which project this session is for (or picks the only one). `--tickets-only` takes implementations, drafts and merges; `--reviews-only` reviews and merges. `--keep` gives each job a workspace of its own and keeps it, for debugging. `--yes` accepts the unattended-permissions warning without asking (for a service). |
 | `trun approve <project> [--yes]` / `trun approve --list` | Show a project's `requires`, `setup`, `services` and `cleanup` (and the difference from the commands already approved) and ask before they may run on this machine. `--yes` records the approval without asking, for a service setup. `--list` shows what is approved. |
-| `trun next [--project ID\|slug\|name]` | Interactive: claims one job, prepares the workspace exactly like `work`, prints the brief and the workspace path, and exits. Your own agent session does the work. Exit code 3 when your token budget is reached (below). |
+| `trun next [--project ID\|slug\|name]` | Interactive: claims one job, prepares the workspace exactly like `work`, prints the brief and the workspace path, and exits. Your own agent session does the work. When the App may write, it prints `export GH_CONFIG_DIR=…` for that job's token folder. Exit code 3 when your token budget is reached (below). |
 | `trun report done --pr URL --test-cmd CMD [--test-output-file F] [--usage-input N --usage-output N]` | The pull request is ready. The server checks it on GitHub. |
 | `trun report need-help --note "…"` | Stuck: the ticket is blocked with the question. |
 | `trun report review --approved [--merged] \| --changes-requested [--note …] \| --commented-approve [--merged]` | The review's result (`--commented-approve` when GitHub does not let this account approve). |
@@ -89,7 +89,8 @@ confirm, default no:
   `--dangerously-bypass-approvals-and-sandbox`, or the `flags` you set);
 - each job runs in a temporary clone with a private `TMPDIR`. A file sandbox is on by default where the
   machine supports it (see Security); `sandbox = "off"` runs the agent as you, on the host, as before;
-- it uses your own git and `gh` credentials, so it pushes, opens, approves and merges pull requests as your
+- when the server's GitHub App may write, the job uses a short-lived token for that repository; otherwise it
+  uses your own git and `gh` credentials, so it pushes, opens, approves and merges pull requests as your
   GitHub account.
 
 Your answer is kept in `config.toml` as `accepted_unattended = true`, so trun asks once per machine. Answering

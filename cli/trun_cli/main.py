@@ -140,8 +140,9 @@ Before trun runs an agent on this machine, read this once:
     machine supports it: the agent can read most files, cannot read SSH keys, cloud
     credentials, browser profiles, password stores or trun's token, and can write only
     the workspace, package caches and its own state folders. sandbox = "off" turns it off.
-  * It uses YOUR git and GitHub (gh) credentials: it pushes branches, opens pull requests and, for
-    reviews and merges, approves and merges them as your GitHub account.
+  * When the server's GitHub App may write, the job uses a short-lived token for that repository
+    (GH_CONFIG_DIR). When the App may only read, it uses YOUR git and GitHub (gh) credentials and
+    pushes, opens, reviews and merges as your GitHub account.
   * The briefs come from the ticket-runner server and from the projects' repositories. Only work for
     projects and people you trust.
 """
@@ -640,7 +641,8 @@ def next_job(project: Optional[str] = typer.Option(None, "--project", help="Only
     if note:
         ws.brief.write_text(ws.brief.read_text(encoding="utf-8") + note, encoding="utf-8")
     jobrun.write_json(ws.root / "trun.json", {"run_id": job["run_id"], "pid": 0, "mode": "interactive",
-                                              "server": api.server, "key": key, "kind": job["kind"]})
+                                              "server": api.server, "key": key, "kind": job["kind"],
+                                              "github_token_expires": github.expires})
     config.put_run(str(job["run_id"]), {
         "mode": "interactive", "server": api.server, "key": key, "kind": job["kind"], "workspace": str(ws.root),
         "project_id": int((job.get("project") or {}).get("id") or 0), "started_at": time.time(),
@@ -655,6 +657,8 @@ def next_job(project: Optional[str] = typer.Option(None, "--project", help="Only
         f"`trun heartbeat {key}` (or any trun command for it) at least every {int(job.get('lease_seconds') or 300) // 60} "
         "minutes to keep the lease.")
     say(f"Finish with `trun report …` from inside {ws.repo}, or give it back with `trun release {key} --reason …`.")
+    if github.app and github.gh_dir is not None:
+        say(f"GitHub for this job: export GH_CONFIG_DIR={github.gh_dir}  (do not set GH_TOKEN).")
 
 
 # --- finding the current run ----------------------------------------------------------------------------------
