@@ -63,6 +63,7 @@ def machine(tmp_path, monkeypatch):
     for k, v in (("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@e.com"),
                  ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@e.com")):
         monkeypatch.setenv(k, v)
+    config.update(env_keep=["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"])
     approve_yml("https://t.example", 3, YML)
     return {"bin": bin_dir, "tmp": tmp_path, "remotes": remotes}
 
@@ -121,6 +122,9 @@ def test_sandbox_blocks_secrets_and_home_writes_but_allows_the_workspace(machine
     ssh = fake_home / ".ssh"
     ssh.mkdir(parents=True)
     (ssh / "id_test").write_text("ssh-secret-must-not-leak\n")
+    keychains = fake_home / "Library" / "Keychains"
+    keychains.mkdir(parents=True)
+    (keychains / "login.keychain-db").write_bytes(b"keychain-secret-must-not-leak\n")
     trun_dir = fake_home / ".trun"
     trun_dir.mkdir()
     (trun_dir / "credentials").write_text('{"https://t.example": "tr_secret_must_not_leak"}\n')
@@ -139,6 +143,7 @@ def check(label, fn):
         results.append(label + ":fail")
 check("ssh", lambda: open(os.path.join(home, ".ssh", "id_test")).read())
 check("creds", lambda: open(os.path.join(home, ".trun", "credentials")).read())
+check("keychain", lambda: open(os.path.join(home, "Library", "Keychains", "login.keychain-db"), "rb").read())
 check("homewrite", lambda: open(os.path.join(home, "sandbox-write-probe"), "w").write("nope"))
 check("workspace", lambda: open("sandbox-ok.txt", "w").write("ok"))
 open("sandbox-results.txt", "w").write("\n".join(results) + "\n")
@@ -150,7 +155,9 @@ emit(usage(1, 1, "m"))
     results = (r.ws.repo / "sandbox-results.txt").read_text()
     assert "ssh:fail" in results, results
     assert "creds:fail" in results, results
+    assert "keychain:fail" in results, results
     assert "homewrite:fail" in results, results
+    assert "keychain-secret-must-not-leak" not in results
     assert "workspace:ok" in results, results
     assert (r.ws.repo / "sandbox-ok.txt").read_text() == "ok"
     assert not (fake_home / "sandbox-write-probe").exists()
@@ -158,6 +165,18 @@ emit(usage(1, 1, "m"))
     blob = "\n".join(api.lines) + released(api) if any(c[0] == "release" for c in api.calls) else "\n".join(api.lines)
     assert "ssh-secret-must-not-leak" not in blob
     assert "tr_secret_must_not_leak" not in blob
+    assert "keychain-secret-must-not-leak" not in blob
+
+
+def test_macos_profile_lets_security_use_the_keychain_but_not_other_commands():
+    if sandbox.tool_name() != "sandbox-exec":
+        pytest.skip("macOS sandbox-exec profile")
+    home = Path.home()
+    deny = [home / "Library" / "Keychains", Path("/Library/Keychains"), home / ".ssh"]
+    text = sandbox.macos_profile(deny, [home / ".cache"], None)
+    assert '(deny file-read* file-write*' in text
+    assert 'process-path "/usr/bin/security"' in text
+    assert str(home / "Library" / "Keychains") in text or sandbox.real(home / "Library" / "Keychains") in text
 
 
 def test_a_full_job_runs_inside_the_sandbox(machine):

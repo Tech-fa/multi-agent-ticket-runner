@@ -320,17 +320,31 @@ def _is_dir_path(path: Path) -> bool:
     return True
 
 
+def _is_keychain_path(path: Path) -> bool:
+    target = Path(real(path))
+    return target.name == "Keychains" and target.parent.name == "Library"
+
+
 def macos_profile(deny: list[Path], write: list[Path], workspace: Path | None) -> str:
     """A sandbox-exec profile: allow default, deny secret reads, deny writes outside the allow list."""
     lines = ["(version 1)", "(allow default)"]
     deny_forms: list[str] = []
+    keychain_filters: list[str] = []
     for path in deny:
         target = real(path)
         form = "subpath" if _is_dir_path(path) or Path(target).is_dir() else "literal"
-        deny_forms.append(f'  ({form} "{_sb_escape(target)}")')
+        entry = f'({form} "{_sb_escape(target)}")'
+        if _is_keychain_path(path):
+            keychain_filters.append(entry)
+        else:
+            deny_forms.append("  " + entry)
     if deny_forms:
         lines.append("(deny file-read* file-write*")
         lines.extend(deny_forms)
+        lines.append(")")
+    if keychain_filters:
+        lines.append("(deny file-read* file-write*")
+        lines.extend("  " + item for item in keychain_filters)
         lines.append(")")
     if workspace is not None:
         ws = _sb_escape(real(workspace))
@@ -352,6 +366,13 @@ def macos_profile(deny: list[Path], write: list[Path], workspace: Path | None) -
         form = "subpath" if _is_dir_path(path) else "literal"
         lines.append(f'  ({form} "{_sb_escape(target)}")')
     lines.append(")")
+    # Keychain files stay unreadable, but agents sign in through /usr/bin/security.
+    if keychain_filters:
+        for op in ("file-read*", "file-write*"):
+            lines.append(f"(allow {op}")
+            for item in keychain_filters:
+                lines.append(f'  (require-all (process-path "/usr/bin/security") {item})')
+            lines.append(")")
     return "\n".join(lines) + "\n"
 
 
