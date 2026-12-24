@@ -110,6 +110,11 @@ jobs:
       - name: Tag the release
         run: |
           for tag in $(python3 scripts/release_version.py --tags); do
+            # cli-release.yml may already have created cli-v* when it published the GitHub Release.
+            if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+              echo "$tag already exists"
+              continue
+            fi
             git tag "$tag"
             git push origin "refs/tags/$tag"
           done

@@ -2,26 +2,30 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import httpx
 import pytest
 
-from trun_cli import selfupdate
+from trun_cli import config, selfupdate
 from trun_cli.client import Api, ApiError, UpdateRequired
+from trun_cli.main import app as trun_app
 
 SERVER = "https://tickets.example.com"
 WHEEL = "/api/cli/trun-9.0.0-py3-none-any.whl"
+WHEEL_BYTES = b"the wheel"
+WHEEL_SHA = hashlib.sha256(WHEEL_BYTES).hexdigest()
 
 
-def api(handler) -> Api:
-    http = httpx.Client(transport=httpx.MockTransport(handler), base_url=SERVER)
-    return Api(SERVER, "token", http=http)
+def api(handler, server: str = SERVER) -> Api:
+    http = httpx.Client(transport=httpx.MockTransport(handler), base_url=server)
+    return Api(server, "token", http=http)
 
 
 def refusing(request: httpx.Request) -> httpx.Response:
     if request.url.path == WHEEL:
-        return httpx.Response(200, content=b"the wheel")
+        return httpx.Response(200, content=WHEEL_BYTES)
     return httpx.Response(426, headers={"X-Trun-Version": "9.0.0"},
                           json={"error": "This server needs trun 9.0.0.", "reason": "update", "version": "9.0.0",
                                 "download": WHEEL})
@@ -47,6 +51,8 @@ def installed(monkeypatch):
     monkeypatch.setattr(selfupdate, "source_checkout", lambda: False)
     monkeypatch.delenv(selfupdate.NO_AUTO_UPDATE, raising=False)
     monkeypatch.delenv(selfupdate.JUST_UPDATED, raising=False)
+    monkeypatch.setattr(selfupdate, "published_wheel_sha256", lambda version: None)
+    config.update(auto_update="on")
 
 
 def test_install_downloads_installs_and_restarts(installed):
@@ -58,8 +64,10 @@ def test_install_downloads_installs_and_restarts(installed):
     said: list[str] = []
     selfupdate.install(api(refusing), "9.0.0", WHEEL, said.append, installer=installer,
                        restarter=lambda v: got.setdefault("restarted", v))
-    assert got == {"name": "trun-9.0.0-py3-none-any.whl", "bytes": b"the wheel", "restarted": "9.0.0"}
+    assert got == {"name": "trun-9.0.0-py3-none-any.whl", "bytes": WHEEL_BYTES, "restarted": "9.0.0"}
     assert any("Updated to trun 9.0.0" in line for line in said)
+    assert any("this server runs its own build" in line for line in said)
+    assert any(WHEEL_SHA in line for line in said)
 
 
 def test_a_failed_install_says_the_command_to_run(installed):
@@ -72,11 +80,20 @@ def test_a_failed_install_says_the_command_to_run(installed):
 
 def test_no_loop_when_the_server_still_refuses_after_an_update(installed, monkeypatch):
     monkeypatch.setenv(selfupdate.JUST_UPDATED, "9.0.0")
+    monkeypatch.setattr(selfupdate, "__version__", "9.0.0")
     with pytest.raises(selfupdate.UpdateFailed, match="still refuses"):
         selfupdate.install(api(refusing), "9.0.0", WHEEL, lambda _: None, installer=lambda w: None, restarter=lambda v: None)
     # Hours later the server wants yet another version: that update goes ahead.
+    wheel_91 = "/api/cli/trun-9.1.0-py3-none-any.whl"
+
+    def refusing_91(request: httpx.Request) -> httpx.Response:
+        if request.url.path == wheel_91:
+            return httpx.Response(200, content=WHEEL_BYTES)
+        return httpx.Response(426, json={"reason": "update", "version": "9.1.0", "download": wheel_91})
+
     restarted: list[str] = []
-    selfupdate.install(api(refusing), "9.1.0", WHEEL, lambda _: None, installer=lambda w: None, restarter=restarted.append)
+    selfupdate.install(api(refusing_91), "9.1.0", wheel_91, lambda _: None, installer=lambda w: None,
+                       restarter=restarted.append)
     assert restarted == ["9.1.0"]
 
 
@@ -89,3 +106,113 @@ def test_turned_off_or_a_source_checkout_only_says_what_to_do(monkeypatch):
     monkeypatch.setenv(selfupdate.NO_AUTO_UPDATE, "1")
     with pytest.raises(selfupdate.UpdateFailed, match="Update with: pipx install"):
         selfupdate.install(api(refusing), "9.0.0", WHEEL, lambda _: None, installer=lambda w: None, restarter=lambda v: None)
+
+
+def test_an_http_server_is_refused_and_localhost_is_not():
+    with pytest.raises(ApiError, match="https"):
+        Api("http://tickets.example.com")
+    Api("http://localhost:8000")
+    Api("http://127.0.0.1:8000")
+    Api("http://[::1]:8000")
+    from typer.testing import CliRunner
+
+    refused = CliRunner().invoke(trun_app, ["login", "http://tickets.example.com", "--no-browser"])
+    assert refused.exit_code != 0
+    assert "https" in (refused.output + refused.stderr).lower()
+    local = CliRunner().invoke(trun_app, ["login", "http://localhost:9", "--no-browser"])
+    assert "https://" not in (local.output + local.stderr) or "localhost" in (local.output + local.stderr)
+    # Connection failure is fine; refusing the URL is not.
+    assert "only https" not in (local.output + local.stderr).lower()
+    assert "log in again" not in (local.output + local.stderr).lower()
+
+
+def test_an_http_server_in_config_says_to_log_in_again(trun_home):
+    from typer.testing import CliRunner
+
+    config.update(server="http://tickets.example.com")
+    config.store_token("http://tickets.example.com", "tr_tok")
+    result = CliRunner().invoke(trun_app, ["status"])
+    text = result.output + result.stderr
+    assert result.exit_code != 0
+    assert "https://" in text and "log in again" in text.lower()
+
+
+@pytest.mark.parametrize("download,version,match", [
+    ("/api/cli/other.whl", "9.0.0", "download"),
+    ("https://evil.example/api/cli/trun-9.0.0-py3-none-any.whl", "9.0.0", "download"),
+    ("/api/cli/trun-0.0.1-py3-none-any.whl", "0.0.1", "version"),
+    ("/api/cli/trun-9.0.0-py3-none-any.whl", "9.1.0", "download"),
+])
+def test_a_bad_download_is_refused(installed, download, version, match):
+    with pytest.raises(selfupdate.UpdateFailed, match=match):
+        selfupdate.install(api(refusing), version, download, lambda _: None, installer=lambda w: None,
+                           restarter=lambda v: None)
+
+
+def test_a_too_large_file_is_refused(installed):
+    huge = b"x" * (selfupdate.MAX_WHEEL_BYTES + 1)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == WHEEL:
+            return httpx.Response(200, content=huge)
+        return refusing(request)
+
+    with pytest.raises(selfupdate.UpdateFailed, match="20"):
+        selfupdate.install(api(handler), "9.0.0", WHEEL, lambda _: None, installer=lambda w: None,
+                           restarter=lambda v: None)
+
+
+def test_ask_asks_once_and_remembers(installed, monkeypatch):
+    config.update(auto_update="ask")
+    monkeypatch.setattr(selfupdate, "has_terminal", lambda: True)
+    asked: list[str] = []
+
+    def agree(prompt: str) -> bool:
+        asked.append(prompt)
+        return True
+
+    monkeypatch.setattr(selfupdate, "confirm_update", agree)
+    said: list[str] = []
+    restarted: list[str] = []
+    selfupdate.install(api(refusing), "9.0.0", WHEEL, said.append, installer=lambda w: None, restarter=restarted.append)
+    assert restarted == ["9.0.0"]
+    assert asked and "replace trun" in asked[0]
+    assert any("Only allow it for a server you trust" in line for line in said)
+    assert any(WHEEL_SHA in line for line in said)
+    assert config.load()["auto_update"] == "on"
+    asked.clear()
+    selfupdate.install(api(refusing), "9.0.0", WHEEL, said.append, installer=lambda w: None, restarter=restarted.append)
+    assert asked == []
+    assert restarted == ["9.0.0", "9.0.0"]
+
+
+def test_ask_without_a_terminal_prints_the_manual_command(installed, monkeypatch):
+    config.update(auto_update="ask")
+    monkeypatch.setattr(selfupdate, "has_terminal", lambda: False)
+    with pytest.raises(selfupdate.UpdateFailed, match=r"pipx install --force https://tickets\.example\.com/api/cli/"):
+        selfupdate.install(api(refusing), "9.0.0", WHEEL, lambda _: None, installer=lambda w: None,
+                           restarter=lambda v: None)
+    assert config.load().get("auto_update") == "ask"
+
+
+def test_off_prints_the_manual_command(installed):
+    config.update(auto_update="off")
+    with pytest.raises(selfupdate.UpdateFailed, match=r"Update with: pipx install --force"):
+        selfupdate.install(api(refusing), "9.0.0", WHEEL, lambda _: None, installer=lambda w: None,
+                           restarter=lambda v: None)
+
+
+def test_a_checksum_that_differs_from_the_published_one_is_refused(installed, monkeypatch):
+    monkeypatch.setattr(selfupdate, "published_wheel_sha256", lambda version: "0" * 64)
+    with pytest.raises(selfupdate.UpdateFailed, match="published"):
+        selfupdate.install(api(refusing), "9.0.0", WHEEL, lambda _: None, installer=lambda w: None,
+                           restarter=lambda v: None)
+
+
+def test_a_matching_published_checksum_is_accepted(installed, monkeypatch):
+    monkeypatch.setattr(selfupdate, "published_wheel_sha256", lambda version: WHEEL_SHA)
+    said: list[str] = []
+    restarted: list[str] = []
+    selfupdate.install(api(refusing), "9.0.0", WHEEL, said.append, installer=lambda w: None, restarter=restarted.append)
+    assert restarted == ["9.0.0"]
+    assert any("matches the published release" in line for line in said)

@@ -15,6 +15,7 @@ config.toml:
     sandbox = "auto"            # auto | required | off. auto: use bwrap (Linux) or sandbox-exec (macOS) when present
     sandbox_deny = []           # extra paths the sandbox may not read
     sandbox_write = []          # extra paths the sandbox may write
+    auto_update = "ask"         # ask | on | off. Whether this server may replace trun on this machine
 
     [agents.claude]
     bin = "/usr/local/bin/claude"   # default: found on PATH
@@ -65,7 +66,7 @@ def abilities(cfg: dict[str, Any]) -> list[str]:
     chosen = {str(c).strip().lower() for c in raw} if isinstance(raw, list) else set()
     return [name for name in ABILITIES if name in chosen]
 DEFAULTS: dict[str, Any] = {"server": "", "agent": "claude", "at_a_time": 1, "quiet_seconds": 300, "max_minutes": 60,
-                            "env_keep": [], "sandbox": "auto"}
+                            "env_keep": [], "sandbox": "auto", "auto_update": "ask"}
 KEYRING_SERVICE = "trun"
 
 

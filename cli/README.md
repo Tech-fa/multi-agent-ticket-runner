@@ -31,7 +31,20 @@ same command again: `trun work` finishes the jobs it is running first, then upda
 running can always report, beat and release on the old version, so nothing in flight is lost.
 
 trun does not update itself when it runs from a source checkout (pull and `pip install -e ./cli` instead), or with
-`TRUN_NO_AUTO_UPDATE=1`, where it prints the command to run.
+`TRUN_NO_AUTO_UPDATE=1` or `auto_update = "off"` in `config.toml`, where it prints the command to run.
+
+The `download` in the 426 answer must be exactly `/api/cli/trun-<version>-py3-none-any.whl`, with that version equal
+to the answer's version and higher than the running one. Anything else is refused. Redirects are not followed, and
+the file is refused above 20 MB.
+
+Updating from a server is a choice per server, kept as `auto_update = "ask" | "on" | "off"` (default `ask`). The
+first time a server asks for an update, trun says "This server can replace trun on this machine. Only allow it for a
+server you trust.", shows the version and the file's SHA-256, and asks. Answering yes sets `on` for that server.
+With no terminal attached and `ask`, trun stops and prints the command to run by hand.
+
+When that version exists as a release of the upstream repository, trun compares the file's SHA-256 with the checksum
+published there and prints "matches the published release" or, when there is no such release, "this server runs its
+own build". A mismatch for a published version is refused.
 
 ## Getting started
 
@@ -47,7 +60,7 @@ trun can                                 # optional: show what it found, or set 
 
 | Command | What it does |
 |---|---|
-| `trun login <server> [--machine NAME] [--no-browser]` | Device flow: `POST /api/device/start`, prints the code and the URL, opens the browser, polls `/api/device/token`, stores the API token. |
+| `trun login <server> [--machine NAME] [--no-browser]` | Device flow: `POST /api/device/start`, prints the code and the URL, opens the browser, polls `/api/device/token`, stores the API token. The server must be `https://`, except `http://localhost`, `http://127.0.0.1` and `http://[::1]`. |
 | `trun logout` | Revokes this machine's token on the server when it can, and forgets it locally. |
 | `trun github [--yes]` | Checks that `gh` is installed and `gh auth status` is OK, shows the GitHub login, and offers `gh auth setup-git` so plain git over https uses gh's login. |
 | `trun can [browser] [desktop] [mobile] \| --none \| --auto` | What the agent on this machine can do for a hands-on review test. A ticket can need a browser, a desktop app or a mobile simulator to be tested; its review is offered only to a machine that can. With no `can` in config.toml, `trun work` and `trun next` ask the agent which MCP servers it has (about 15 s, no prompt) and add `browser` when a connected server can open a page and click, or is a known browser server such as `chrome-devtools` or `playwright` when the actions cannot be listed. A person's `can` always wins. `--none`: none of them. `--auto`: remove `can` and find a browser again. No arguments: show the current answer and whether it was found by itself or set here. Desktop and mobile stay manual: set the whole list. |
@@ -128,21 +141,32 @@ Each job:
 1. **Workspace** `~/.trun/work/<OWNER>__<REPO>-<random>/`: `repo/` (the clone), `files/` (the ticket's attachments),
    `brief.md`, `agent.log`, `tmp/` (the agent's `TMPDIR`). The clone uses a mirror,
    `~/.trun/mirrors/OWNER__REPO.git` (`git clone --mirror`, then `git fetch --prune` before each clone):
-   `git -c core.commitGraph=false clone --reference-if-able <mirror> --dissociate https://github.com/OWNER/REPO.git repo`.
-   The first job clones. While `trun work` runs, later jobs reuse the folder: changes, local branches and untracked
-   files are removed and `origin` is fetched, but files git ignores and `node_modules`, `.venv` and `venv` stay, so
-   packages are not installed again. One job uses a folder at a time (`--at-a-time 2` keeps two). A folder whose
-   setup failed is not reused.
+   `git -c core.hooksPath=/dev/null -c core.commitGraph=false clone --reference-if-able <mirror> --dissociate https://github.com/OWNER/REPO.git repo`.
+   Every git command trun itself runs passes `-c core.hooksPath=/dev/null`, so a hook cannot run inside trun's
+   own steps. The first job clones. While `trun work` runs, later jobs reuse the folder: changes, local branches
+   and untracked files are removed and `origin` is fetched, but files git ignores and `node_modules`, `.venv` and
+   `venv` stay, so packages are not installed again. Refresh also puts git's own files back to what the fresh
+   clone had: everything in `.git/hooks` is removed, `.git/config` is rewritten to the content trun saved at
+   clone time (a copy is kept in the workspace root), `.git/info/attributes` and `.git/info/exclude` go back
+   to the clone-time content, and git worktrees and `.git/modules` are removed. One job uses a folder at a
+   time (`--at-a-time 2` keeps two). A
+   folder whose setup failed is not reused. A workspace that ran a review of someone else's pull request is not
+   kept: it is removed after the job, unless the pull request's author is the person running trun. Implement
+   and draft jobs keep it. The log line is `Not keeping this workspace: it ran someone else's pull request.`
    - implement: branch `KEY` from `origin/BASE`, or `origin/KEY` when it exists (a re-run);
    - review: the pull request's head (`refs/pull/N/head`, else `gh pr checkout N`);
    - draft: the base branch;
    - merge: no clone and no agent: `gh pr merge <url> --<method> --match-head-commit <sha>`, then `report merge`.
-2. **Project config**: `repo/ticket-runner.yml` (else the server's copy in the job). `requires` is checked with
-   `which` and `<tool> --version`. When something is missing, the job is released ("This machine lacks: …") and
-   the project is skipped for an hour. Before `setup` or `services.up` run, their commands (with `requires`,
-   `services.down` and `cleanup`) must be approved on this machine (`trun approve`, below). Then `setup` runs,
-   then `services.up`, before every job: on a kept folder they should find most of the work done. When
-   `services.up` fails because the services are still up, trun runs `services.down` and tries once more.
+2. **Project config**: `ticket-runner.yml` from the base branch (`git show origin/BASE:ticket-runner.yml` after
+   the fetch). `requires`, `setup`, `services` and `cleanup` always come from that file. When the base branch has
+   no file, the server's copy in the job is used. When the checked-out branch changes `ticket-runner.yml`, the
+   job notes it; a review brief also says: "This pull request changes ticket-runner.yml. Its commands were not
+   run. Read the change." `requires` is checked with `which` and `<tool> --version`. When something is missing,
+   the job is released ("This machine lacks: …") and the project is skipped for an hour. Before `setup` or
+   `services.up` run, their commands (with `requires`, `services.down` and `cleanup`) must be approved on this
+   machine (`trun approve`, below). Then `setup` runs, then `services.up`, before every job: on a kept folder
+   they should find most of the work done. When `services.up` fails because the services are still up, trun
+   runs `services.down` and tries once more.
 3. **The agent** runs with cwd `repo/`, in its own process group, with a short environment (see Security):
    the allowlist, `TMPDIR` of the workspace, `TRUN_RUN_ID`, `TRUN_WORKSPACE` and `TRUN_HOME`, plus that
    agent's own sign-in variables. When the App may write, `GH_CONFIG_DIR` points at `<workspace>/gh`
@@ -160,10 +184,11 @@ Each job:
 6. **Cleanup, always**: the config's `cleanup`; then every process left in the agent's
    process group, or whose working folder or command line is under the workspace (never trun itself or the
    processes above it); containers labelled `trun.workspace=$TRUN_WORKSPACE` are
-   removed (agents are told to label theirs); the workspace and the config's own services stay for the next job.
-   When trun stops (Ctrl-C, or to update itself) it runs `services.down` and deletes the workspace. If trun was
-   killed, the next `trun work` deletes what it left. Data in the services stays between jobs too: reset it in
-   `cleanup` if your tests need a clean start.
+   removed (agents are told to label theirs); the workspace and the config's own services stay for the next job,
+   except after a review of someone else's pull request. In that case, and when trun stops (Ctrl-C, or to update
+   itself), it runs `services.down` and deletes the workspace. If trun was killed, the next `trun work` deletes
+   what it left. Data in the services stays between jobs too: reset it in `cleanup` if your tests need a clean
+   start.
 
 `trun report …` run by the agent inside a `trun work` job does not call the server itself: it hands the call to
 the running `trun work` through `relay/` in the workspace. That trun adds the usage it measured, sends it, and
@@ -197,6 +222,7 @@ accepted_unattended = true  # you confirmed the unattended-permissions warning (
 sandbox = "auto"            # auto | required | off. auto (default): use the sandbox when the tool is there
 # sandbox_deny = ["/path"]  # extra paths the sandbox may not read
 # sandbox_write = ["/path"] # extra paths the sandbox may write
+auto_update = "ask"         # ask | on | off. Whether this server may replace trun on this machine
 
 [agents.claude]
 bin = "/opt/homebrew/bin/claude"   # default: found on PATH
@@ -244,6 +270,11 @@ answer. Tool results stay in the local `agent.log`.
   The local `agent.log` in the workspace is not changed. This is a safety net, not a promise: a secret that
   does not match these shapes, or that is shorter than 8 characters, can still be uploaded. Do not print
   secrets.
+- `trun login` and every request refuse an `http://` server unless the host is `localhost`, `127.0.0.1` or `::1`.
+  An `http://` server already in `config.toml` is refused with a message to log in again with `https://`.
+- A self-update only installs `/api/cli/trun-<version>-py3-none-any.whl` from that same server, at most 20 MB, and
+  only after the path, version, size and (when the version is a published release) SHA-256 check. The first update
+  from a server asks; `auto_update` in `config.toml` remembers the answer.
 - A token cannot approve join requests, change roles, change project settings (repository, base branch, budgets,
   sharing, the public board), edit skills, knowledge documents or the design, list or mint tokens, or use admin
   routes. Those answer 403 "Do this in the browser." `trun project create`, `trun design` and `trun export` say

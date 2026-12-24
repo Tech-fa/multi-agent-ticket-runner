@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import threading
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 import httpx
 
@@ -20,6 +21,27 @@ from . import __version__
 
 REDACTED = "[redacted]"
 HTTP_FACTORY: Callable[[str], httpx.Client] | None = None
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
+
+
+def server_url_problem(server: str, *, from_config: bool = False) -> str:
+    """Why this server URL must not be used, or "" when it is https (or http on loopback)."""
+    raw = (server or "").strip()
+    parsed = urlparse(raw)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if scheme == "https" and host:
+        return ""
+    if scheme == "http" and host in LOOPBACK_HOSTS:
+        return ""
+    if from_config and scheme == "http":
+        https = "https://" + raw.split("://", 1)[-1]
+        return f"{raw} uses http://. Log in again with https:// (`trun login {https}`)."
+    if scheme == "http":
+        return (f"{raw} uses http://. trun only talks to https:// servers, "
+                "except localhost, 127.0.0.1 and ::1.")
+    return f"{raw} is not an https:// server."
 
 
 class ApiError(Exception):
@@ -79,6 +101,9 @@ def _with_usage(body: dict, usage: dict | None) -> dict:
 class Api:
     def __init__(self, server: str, token: str = "", http: httpx.Client | None = None) -> None:
         self.server = server.rstrip("/")
+        problem = server_url_problem(self.server)
+        if problem:
+            raise ApiError(0, problem)
         self.token = token
         self._http = http
         self._secrets: set[str] = set()
@@ -203,8 +228,36 @@ class Api:
     # --- jobs -----------------------------------------------------------------------------------------------
 
     def download_cli(self, path: str) -> bytes:
-        """The trun wheel the server serves (public, no token sent)."""
-        return self._request("GET", path, auth=False, raw=True)
+        """The trun wheel the server serves (public, no token sent). Refuses redirects and files over 20 MB."""
+        path = self.scrub(path)
+        try:
+            with self.http.stream("GET", self.server + path, headers={"Accept": "application/octet-stream"}) as response:
+                if 300 <= response.status_code < 400:
+                    raise ApiError(response.status_code, "The server redirected the download. Refusing it.")
+                expected = str(response.headers.get("x-trun-version") or "")
+                if expected:
+                    self.expected_version = expected
+                if response.status_code >= 400:
+                    raise ApiError(response.status_code, f"GET {path} failed ({response.status_code}).")
+                length = response.headers.get("content-length")
+                if length:
+                    try:
+                        if int(length) > MAX_DOWNLOAD_BYTES:
+                            raise ApiError(0, "The download is larger than 20 MB.")
+                    except ValueError:
+                        pass
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in response.iter_bytes():
+                    total += len(chunk)
+                    if total > MAX_DOWNLOAD_BYTES:
+                        raise ApiError(0, "The download is larger than 20 MB.")
+                    chunks.append(chunk)
+                return b"".join(chunks)
+        except ApiError:
+            raise
+        except httpx.HTTPError as e:
+            raise ApiError(0, f"Could not reach {self.server}: {e}") from None
 
     def next_job(self, machine: str, agent: str, kinds: list[str] | None = None, project_id: int | None = None,
                  interactive: bool = False, can: list[str] | None = None, model: str = "",
