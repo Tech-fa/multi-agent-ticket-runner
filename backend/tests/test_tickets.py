@@ -35,11 +35,13 @@ from ticket_runner.services.tickets import (
     parse_report_args,
     report_ticket,
     requeue_ticket,
+    return_quiet_ticket,
     save_ticket_edit,
     store_attachment,
     ticket_input_from_post,
     ticket_input_from_row,
     ticket_max_minutes,
+    stop_running_ticket,
     update_ticket,
 )
 from ticket_runner.services.workitems import (
@@ -481,3 +483,86 @@ def test_test_needs_are_checked_and_ordered():
     assert clean_test_needs("") == [] and clean_test_needs(None) == []
     with pytest.raises(ValueError, match="not teleport"):
         clean_test_needs(["browser", "teleport"])
+
+
+def _todo_keys(db):
+    todos = [t for t in list_tickets(db) if t["status"] == "todo"]
+    return [str(t["ticket_key"]) for t in order_column(todos, "todo")]
+
+
+def test_requeue_puts_a_ticket_before_the_to_do_tickets_that_depend_on_it():
+    db = memory_db()
+    create_todo_ticket(db, "Foundation", "")
+    create_todo_ticket(db, "Uses foundation", "")
+    create_todo_ticket(db, "Also uses foundation", "")
+    db.execute("UPDATE tickets SET depends_on = 'T-1' WHERE ticket_key IN ('T-2', 'T-3')")
+    db.execute("UPDATE tickets SET status = 'need_help', help_note = 'Need a table name.' WHERE ticket_key = 'T-1'")
+    move_ticket(db, "T-3", "place", 1)
+    assert _todo_keys(db) == ["T-3", "T-2"], "setup order " + ",".join(_todo_keys(db))
+    requeue_ticket(db, "T-1", "Use orders")
+    keys = _todo_keys(db)
+    assert keys[0] == "T-1", "a ticket every other to-do ticket depends on sat at " + ",".join(keys)
+    assert keys.index("T-1") < keys.index("T-2") and keys.index("T-1") < keys.index("T-3"), \
+        "dependents sat ahead of their dependency: " + ",".join(keys)
+
+
+def test_requeue_places_a_ticket_by_priority_among_the_to_do_column():
+    db = memory_db()
+    create_todo_ticket(db, "Should land", "")
+    create_todo_ticket(db, "Could wait", "")
+    create_todo_ticket(db, "Must ship", "")
+    db.execute("UPDATE tickets SET priority = 'should' WHERE ticket_key = 'T-1'")
+    db.execute("UPDATE tickets SET priority = 'could' WHERE ticket_key = 'T-2'")
+    db.execute("UPDATE tickets SET priority = 'must' WHERE ticket_key = 'T-3'")
+    db.execute("UPDATE tickets SET status = 'need_help', help_note = 'Which colour?' WHERE ticket_key = 'T-3'")
+    move_ticket(db, "T-2", "place", 1)
+    requeue_ticket(db, "T-3", "Blue.")
+    keys = _todo_keys(db)
+    assert keys[0] == "T-3", "must ticket was not placed by priority: " + ",".join(keys)
+
+
+def test_requeue_places_a_ticket_after_the_to_do_tickets_it_depends_on():
+    db = memory_db()
+    create_todo_ticket(db, "Needs both", "")
+    create_todo_ticket(db, "First piece", "")
+    create_todo_ticket(db, "Second piece", "")
+    db.execute("UPDATE tickets SET depends_on = 'T-2,T-3' WHERE ticket_key = 'T-1'")
+    db.execute("UPDATE tickets SET status = 'need_help', help_note = 'Need the API.' WHERE ticket_key = 'T-1'")
+    requeue_ticket(db, "T-1", "The API is /v2.")
+    keys = _todo_keys(db)
+    assert keys[-1] == "T-1", "a ticket sat ahead of the to-do tickets it depends on: " + ",".join(keys)
+    assert keys.index("T-2") < keys.index("T-1") and keys.index("T-3") < keys.index("T-1"), \
+        "dependency order " + ",".join(keys)
+
+
+def test_stop_and_quiet_return_place_the_ticket_in_to_do_by_dependencies():
+    db = memory_db()
+    create_todo_ticket(db, "Foundation", "")
+    create_todo_ticket(db, "Unrelated", "")
+    create_todo_ticket(db, "Later work", "")
+    db.execute("UPDATE tickets SET depends_on = 'T-1' WHERE ticket_key = 'T-3'")
+    claimed = claim_next_ticket(db)
+    assert claimed is not None and claimed["ticket_key"] == "T-1", "claimed " + (claimed or {}).get("ticket_key", "none")
+    move_ticket(db, "T-3", "place", 1)
+    stop_running_ticket(db, "T-1")
+    keys = _todo_keys(db)
+    assert keys.index("T-1") < keys.index("T-3"), "stop left the dependency behind its dependent: " + ",".join(keys)
+
+    claimed = claim_next_ticket(db)
+    assert claimed is not None and claimed["ticket_key"] == "T-1", "claimed after stop: " + (claimed or {}).get("ticket_key", "none")
+    move_ticket(db, "T-3", "place", 1)
+    return_quiet_ticket(db, "T-1", "Stopped by the checker.")
+    keys = _todo_keys(db)
+    assert keys.index("T-1") < keys.index("T-3"), "quiet return left the dependency behind its dependent: " + ",".join(keys)
+
+
+def test_review_feedback_still_sits_ahead_of_a_requeued_ticket():
+    db = memory_db()
+    create_todo_ticket(db, "Foundation", "")
+    create_todo_ticket(db, "Sent back", "")
+    db.execute("UPDATE tickets SET depends_on = 'T-1' WHERE ticket_key = 'T-2'")
+    db.execute("UPDATE tickets SET status = 'need_help', help_note = 'Need a name.' WHERE ticket_key = 'T-1'")
+    db.execute("UPDATE tickets SET claim_boost = 9 WHERE ticket_key = 'T-2'")
+    requeue_ticket(db, "T-1", "Use orders")
+    keys = _todo_keys(db)
+    assert keys[0] == "T-2", "review feedback lost the front of the queue: " + ",".join(keys)

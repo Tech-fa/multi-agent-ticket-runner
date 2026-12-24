@@ -330,6 +330,10 @@ def apply_review(db: Connection, ticket: dict, outcome: dict) -> bool:
              WHERE ticket_key = :key AND status = 'in_review'""",
             {"comments": payload, "boost": boost, "now": now, "key": key},
         )
+        if cur.rowcount == 1:
+            from .tickets import place_todo_ticket
+
+            place_todo_ticket(db, key)
         return cur.rowcount == 1
 
     if action == "done":
