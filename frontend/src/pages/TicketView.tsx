@@ -355,7 +355,9 @@ function HistorySection({ ticketKey }: { ticketKey: string }) {
             <li key={ev.id}>
               {ev.user && <Avatar user={ev.user} />}
               <span>
-                <strong>{ev.user?.login ?? 'The runner'}</strong> {ev.label.charAt(0).toLowerCase() + ev.label.slice(1)}
+                {ev.kind === 'ignored_comment'
+                  ? ev.label
+                  : <><strong>{ev.user?.login ?? 'The runner'}</strong> {ev.label.charAt(0).toLowerCase() + ev.label.slice(1)}</>}
                 {typeof ev.detail.proposal === 'number' && <> (proposal {ev.detail.proposal})</>}
                 {ev.detail.via === 'agent' && <> via agent</>}
                 {' '}<time className="hint" dateTime={ev.created_at} title={fullWhen(ev.created_at)}>{age(ev.created_at)}</time>

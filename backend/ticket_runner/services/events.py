@@ -46,6 +46,7 @@ EVENT_LABELS = {
     "merged": "The pull request was merged",
     "pr_closed": "The pull request was closed",
     "changes_requested": "Changes were requested on GitHub",
+    "ignored_comment": "Ignored comment",
     "not_mergeable": "The pull request has conflicts",
     "job_merged": "Merged the pull request",
     "merge_failed": "Merging failed",
@@ -76,12 +77,17 @@ def event_out(row: dict) -> dict:
     except ValueError:
         detail = {}
     kind = str(row["kind"])
+    label = EVENT_LABELS.get(kind, kind.replace("_", " "))
+    if kind == "ignored_comment":
+        login = str((detail if isinstance(detail, dict) else {}).get("login") or "")
+        if login:
+            label = "Ignored comment from " + login
     return {
         "id": int(row["id"]),
         "project_id": int(row.get("project_id") or 0),
         "ticket_key": str(row.get("ticket_key") or ""),
         "kind": kind,
-        "label": EVENT_LABELS.get(kind, kind.replace("_", " ")),
+        "label": label,
         "detail": detail if isinstance(detail, dict) else {},
         "user": None if row.get("user_id") is None else {
             "id": int(row["user_id"]),

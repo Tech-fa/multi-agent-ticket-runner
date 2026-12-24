@@ -6,6 +6,7 @@ is wrong, fix it yourself on this pull request. Do not send it back to the autho
 
 Pull request: ${pr_urls}
 
+${security}
 ## What it had to do
 
 ${description}

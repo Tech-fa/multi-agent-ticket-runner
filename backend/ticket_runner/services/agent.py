@@ -29,6 +29,7 @@ from .prverify import (
 from .cypress import cypress_prompt_block
 from .review import review_comments_prompt
 from .tickets import load_ticket
+from .untrusted import wrap_untrusted
 from .workitems import project_skill_path, ticket_dependencies, work_item_prompt_block
 
 
@@ -129,21 +130,26 @@ def install_skill_rule(config: dict) -> None:
         raise RuntimeError("Could not write the skills rule.") from None
 
 
-def ticket_prompt_blocks(ticket: dict, remote: bool = False) -> dict[str, str]:
+def ticket_prompt_blocks(ticket: dict, remote: bool = False, members: set[str] | None = None) -> dict[str, str]:
     """The ticket's parts of the agent prompt, shared by the server-run agent (agent_command) and the jobs
     API briefs. remote=True leaves out server paths: the chat block names no log file and attachments are
     listed with their API URL (ticket["attachments"] items carry "url" instead of "path")."""
     key = to_str(ticket["ticket_key"])
+    author = trim(to_str(_get(ticket, "author_login")))
     previous = trim(to_str(_get(ticket, "help_note")))
     previous_block = (
         ""
         if previous == ""
-        else f"\nThis ticket was run before and stopped. Why it stopped, and the details people added since (follow them):\n{previous}\n\nThe branch or a pull request may already exist. Follow the skill's re-run rules.\n"
+        else (
+            "\nThis ticket was run before and stopped. Why it stopped, and the details people added since (follow them):\n"
+            + wrap_untrusted("earlier-agent-notes", previous, author="earlier agents and people")
+            + "\n\nThe branch or a pull request may already exist. Follow the skill's re-run rules.\n"
+        )
     )
     chat_block = ticket_chat_prompt(key, with_path=not remote)
     review_block = ""
     existing_prs = trim(to_str(_get(ticket, "pr_urls")))
-    comment_block = review_comments_prompt(to_str(_get(ticket, "pr_comments")))
+    comment_block = review_comments_prompt(to_str(_get(ticket, "pr_comments")), members)
     if existing_prs != "" or comment_block != "":
         review_block = "\n"
         if existing_prs != "":
@@ -152,6 +158,8 @@ def ticket_prompt_blocks(ticket: dict, remote: bool = False) -> dict[str, str]:
             review_block += "\n" + comment_block
     summary = to_str(ticket["summary"])
     description = to_str(ticket["description"])
+    if description != "":
+        description = wrap_untrusted("ticket-text", description, author=author)
     attachment_block = ""
     files = _get(ticket, "attachments", [])
     if isinstance(files, dict):
@@ -164,11 +172,15 @@ def ticket_prompt_blocks(ticket: dict, remote: bool = False) -> dict[str, str]:
             where = to_str(_get(file, "url")) if remote else to_str(_get(file, "path"))
             lines.append("- " + to_str(_get(file, "filename")) + " (" + where + ")")
         if lines:
-            attachment_block = "\nAttachments, read these files, they are part of the ticket:\n" + "\n".join(lines) + "\n"
+            attachment_block = (
+                "\nAttachments, read these files, they are part of the ticket:\n"
+                + wrap_untrusted("attachments", "\n".join(lines), author="ticket attachments")
+                + "\n"
+            )
     work_item_block = ""
     work_item = ticket.get("work_item")
     if isinstance(work_item, dict) and isinstance(work_item.get("spec"), dict):
-        work_item_block = "\n" + work_item_prompt_block(
+        spec_text = work_item_prompt_block(
             work_item["spec"],
             work_item["epic"] if isinstance(work_item.get("epic"), dict) else None,
             work_item["meta"] if isinstance(work_item.get("meta"), dict) else {},
@@ -180,6 +192,7 @@ def ticket_prompt_blocks(ticket: dict, remote: bool = False) -> dict[str, str]:
         for ac in criteria if isinstance(criteria, list) else []:
             if isinstance(ac, dict) and ac.get("id") is not None:
                 ac_ids.append(to_str(ac["id"]))
+        work_item_block = "\n" + wrap_untrusted("work-item", spec_text, author=author or "the backlog") + "\n"
         if ac_ids:
             work_item_block += (
                 "\nThe pull request body must have a `## Acceptance criteria` section that names every criterion ("
@@ -191,6 +204,7 @@ def ticket_prompt_blocks(ticket: dict, remote: bool = False) -> dict[str, str]:
         deps = ticket_dependencies(ticket)
         if deps:
             dependency_line = "\nDepends on (done before this ticket starts): " + ", ".join(deps) + ".\n"
+    bug = bug_prompt_block(ticket)
     return {
         "summary": summary,
         "description": description,
@@ -200,7 +214,7 @@ def ticket_prompt_blocks(ticket: dict, remote: bool = False) -> dict[str, str]:
         "attachments": attachment_block,
         "work_item": work_item_block,
         "dependencies": dependency_line,
-        "bug": bug_prompt_block(ticket),
+        "bug": bug,
     }
 
 
@@ -315,7 +329,7 @@ def agent_command(config: dict, ticket: dict) -> list[str]:
         f"Summary: {summary}\n\n"
         f"Description:\n{description}\n"
         + dependency_line
-        + bug_prompt_block(ticket)
+        + blocks["bug"]
         + work_item_block
         + document_block
         + skill_block
@@ -442,7 +456,11 @@ def ticket_chat_prompt(key: str, with_path: bool = True) -> str:
     if omitted:
         body = "Earlier messages were omitted. Continue from the latest part:\n\n" + body
     where = f" The full log is {path}." if with_path else ""
-    return f"\nEarlier conversation for this ticket. Continue from it. Do not start the ticket over.{where}\n\n{body}\n"
+    return (
+        f"\nEarlier conversation for this ticket. Continue from it. Do not start the ticket over.{where}\n\n"
+        + wrap_untrusted("conversation", body, author="earlier agents and people")
+        + "\n"
+    )
 
 
 def agent_shell(config: dict, ticket: dict) -> str:
@@ -726,19 +744,28 @@ def bug_prompt_block(ticket: dict) -> str:
         "Find out what that ticket changed and why before you fix anything, and fix the cause, not the symptom. "
         f"Keep what {rkey} was meant to do working.\n"
     )
+    written: list[str] = []
     if trim(to_str(ref["description"])) != "":
-        block += f"\n{rkey} description:\n" + cut(trim(to_str(ref["description"])), 3000) + "\n"
+        written.append(f"{rkey} description:\n" + cut(trim(to_str(ref["description"])), 3000))
     if trim(to_str(ref["spec"])) != "":
-        block += "Its work item spec (JSON) is stored on that ticket; the parts that matter: " + cut(trim(to_str(ref["spec"])), 4000) + "\n"
+        written.append("Its work item spec (JSON) is stored on that ticket; the parts that matter: " + cut(trim(to_str(ref["spec"])), 4000))
+    if ref["commits"]:
+        written.append(
+            f"Commits on {to_str(ref['base'])} that mention {rkey} (read them with `git show <sha>` in this checkout):\n"
+            + "\n".join("- " + c for c in ref["commits"])
+        )
+    if ref["last_words"]:
+        written.append("The last things its agent said:\n" + "\n---\n".join(cut(w, 1500) for w in ref["last_words"]))
+    if trim(to_str(ref["help_note"])) != "":
+        written.append("Its last note: " + cut(trim(to_str(ref["help_note"])), 1000))
+    if trim(to_str(ref["evidence"])) != "":
+        written.append("Its test evidence (end):\n" + _tail_bytes(trim(to_str(ref["evidence"])), 1500))
+    if written:
+        block += "\n" + wrap_untrusted("bug-reference", "\n".join(written), author="the referenced ticket") + "\n"
     if ref["pr_urls"]:
         block += (
             "\nIts pull requests: " + " ".join(ref["pr_urls"])
             + ". For a GitHub one, `gh pr view <url>` and `gh pr diff <url>` show what it changed.\n"
-        )
-    if ref["commits"]:
-        block += (
-            f"Commits on {to_str(ref['base'])} that mention {rkey} (read them with `git show <sha>` in this checkout):\n"
-            + "\n".join("- " + c for c in ref["commits"]) + "\n"
         )
     if ref["log_path"] != "":
         kb = int(math.ceil(to_int(ref["log_bytes"]) / 1024))
@@ -746,12 +773,6 @@ def bug_prompt_block(ticket: dict) -> str:
             f"\nIts agent log is `{ref['log_path']}` ({kb} KB, stream-json, one event per line). "
             "Do not read it whole: search it with grep for the files, errors or decisions you need, and read the end for its final summary.\n"
         )
-    if ref["last_words"]:
-        block += "The last things its agent said:\n" + "\n---\n".join(cut(w, 1500) for w in ref["last_words"]) + "\n"
-    if trim(to_str(ref["help_note"])) != "":
-        block += "Its last note: " + cut(trim(to_str(ref["help_note"])), 1000) + "\n"
-    if trim(to_str(ref["evidence"])) != "":
-        block += "Its test evidence (end):\n" + _tail_bytes(trim(to_str(ref["evidence"])), 1500) + "\n"
     return block + f"In the pull request body, name {rkey} and say what in it caused the bug.\n"
 
 

@@ -2,6 +2,7 @@
 
 You are working one ticket of **${project}** (GitHub `${repo}`).
 
+${security}
 ## The ticket
 
 ${description}

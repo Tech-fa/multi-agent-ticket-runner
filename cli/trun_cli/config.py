@@ -11,6 +11,10 @@ config.toml:
     accepted_unattended = true  # you confirmed the warning: agents run with permission prompts off (`--yes` sets it too)
     can = ["browser"]           # set by `trun can`: hands-on review tests this agent can do. Missing: trun finds
                                 # a browser by itself at start. Empty (`trun can --none`): none of them.
+    env_keep = ["NAME", "PREFIX_*"]  # extra environment variables jobs may inherit (names or PREFIX_*)
+    sandbox = "auto"            # auto | required | off. auto: use bwrap (Linux) or sandbox-exec (macOS) when present
+    sandbox_deny = []           # extra paths the sandbox may not read
+    sandbox_write = []          # extra paths the sandbox may write
 
     [agents.claude]
     bin = "/usr/local/bin/claude"   # default: found on PATH
@@ -60,7 +64,8 @@ def abilities(cfg: dict[str, Any]) -> list[str]:
     raw = cfg.get("can")
     chosen = {str(c).strip().lower() for c in raw} if isinstance(raw, list) else set()
     return [name for name in ABILITIES if name in chosen]
-DEFAULTS: dict[str, Any] = {"server": "", "agent": "claude", "at_a_time": 1, "quiet_seconds": 300, "max_minutes": 60}
+DEFAULTS: dict[str, Any] = {"server": "", "agent": "claude", "at_a_time": 1, "quiet_seconds": 300, "max_minutes": 60,
+                            "env_keep": [], "sandbox": "auto"}
 KEYRING_SERVICE = "trun"
 
 
@@ -85,6 +90,8 @@ def load() -> dict[str, Any]:
     if path.is_file():
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
+        except PermissionError:
+            data = {}  # sandboxed job: config.toml is on the deny list
         except (OSError, tomllib.TOMLDecodeError) as e:
             raise SystemExit(f"{path} is not valid TOML: {e}") from None
     out = {**DEFAULTS, **data}
