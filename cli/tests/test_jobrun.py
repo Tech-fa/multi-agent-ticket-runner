@@ -62,6 +62,9 @@ class FakeApi(Api):
         exp = datetime.now(timezone.utc) + timedelta(hours=1)
         return {"token": APP_TOKEN, "expires_at": exp.strftime("%Y-%m-%dT%H:%M:%SZ")}
 
+    def session(self):
+        return {"signed_in": True, "user": {"login": "tester"}}
+
     def kinds(self):
         return [c[0] for c in self.calls]
 

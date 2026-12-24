@@ -597,7 +597,7 @@ class JobRunner:
         """Implement and draft jobs keep the workspace. A review keeps it only for one's own pull request."""
         if self.kind != "review":
             return True
-        return _own_pull_request(self.job, self.prepared.env if self.prepared else None)
+        return _own_pull_request(self.job, self.prepared.env if self.prepared else None, self.api)
 
     def _run_entry(self, ws: Workspace | None) -> dict:
         return {"mode": "work", "pid": os.getpid(), "server": self.api.server, "key": self.key, "kind": self.kind,
@@ -872,16 +872,24 @@ class JobRunner:
         self.log(self.outcome)
 
 
-def _own_pull_request(job: dict, env: dict | None) -> bool:
+def _own_pull_request(job: dict, env: dict | None, api: Api) -> bool:
     """True when the signed-in GitHub login is the author of the pull request this review job checked out."""
     urls = (job.get("ticket") or {}).get("pr_urls") or []
     if not urls:
         return False
-    # The job may run as a GitHub App token, which is not the person. Compare the PR author
-    # with the GitHub login signed in on this machine.
-    me = gh.login().strip().lower()
+    # The job may run as a GitHub App token, which is not the person. The ticket-runner session is.
+    me = _session_login(api).strip().lower()
     author = _pull_request_author(str(urls[0]), env).strip().lower()
     return bool(me) and bool(author) and me == author
+
+
+def _session_login(api: Api) -> str:
+    try:
+        data = api.session()
+    except (ApiError, OSError):
+        return ""
+    user = data.get("user") if isinstance(data, dict) else None
+    return str(user.get("login") or "") if isinstance(user, dict) else ""
 
 
 def _pull_request_author(url: str, env: dict | None) -> str:
