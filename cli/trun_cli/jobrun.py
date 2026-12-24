@@ -10,6 +10,7 @@ While the agent runs:
   stop and report need-help with the last log lines;
 - `trun report …` run by the agent reaches this process through the workspace's relay folder, so the report
   carries the measured usage and the loop knows the job was reported.
+- after the agent exits, heartbeats stop and the final usage (including the last turn) is sent.
 Cleanup always runs: the config's cleanup, then every process left under the workspace. `trun work` then keeps the
 workspace, with its installed packages and services, for its next job (warm.py) and runs services.down and
 removes it when trun stops. Otherwise (--keep, `trun next`) services.down runs after the job.
@@ -346,6 +347,7 @@ class JobRunner:
                 self._merge(gh_token)
             finally:
                 self.done.set()
+                self._join_threads(threads)
                 config.drop_run(self.run_id)
             return self.outcome
         reused = False
@@ -385,6 +387,7 @@ class JobRunner:
             return self.outcome
         finally:
             self.done.set()
+            self._join_threads(threads)
             if self.reported.is_set():
                 try:
                     self.api.final_usage(self.run_id, self.usage())
@@ -407,6 +410,10 @@ class JobRunner:
             config.drop_run(self.run_id)
             if self.settings.keep:
                 self.log(f"workspace kept: {self.ws.root}")
+
+    def _join_threads(self, threads: list[threading.Thread]) -> None:
+        for thread in threads:
+            thread.join(timeout=30)
 
     def _run_entry(self, ws: Workspace | None) -> dict:
         return {"mode": "work", "pid": os.getpid(), "server": self.api.server, "key": self.key, "kind": self.kind,

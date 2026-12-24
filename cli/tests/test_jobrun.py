@@ -159,6 +159,43 @@ def test_report_through_the_relay_carries_measured_usage(machine):
     assert any("my token is [redacted]" in x for x in api.lines) and not any(GH_TOKEN in x for x in api.lines)
 
 
+def test_final_usage_is_sent_after_the_last_heartbeat(machine):
+    """The result event (cache tokens) arrives after the report. A heartbeat still in flight must not land later."""
+    api = FakeApi()
+    original = api.heartbeat
+    beat_started = threading.Event()
+    allow_finish = threading.Event()
+
+    def blocked(run_id, usage=None):
+        beat_started.set()
+        assert allow_finish.wait(5)
+        return original(run_id, usage)
+
+    api.heartbeat = blocked
+    body = """\
+        emit(usage(100, 20, 'm1'))
+        time.sleep(0.6)
+        sh("trun", "report", "done", "--pr", "https://github.com/acme/shop/pull/5", "--test-cmd", "npm test")
+        emit({"type": "result", "result": "ok",
+              "modelUsage": {"claude-test": {"inputTokens": 150, "outputTokens": 30,
+                                             "cacheReadInputTokens": 7, "cacheCreationInputTokens": 3}}})
+        """
+    r = runner(api, job(), body, machine, heartbeat_seconds=0.2)
+    worker = threading.Thread(target=r.run)
+    worker.start()
+    assert beat_started.wait(5)
+    time.sleep(1.5)  # the agent reports and exits while the heartbeat is still in flight
+    allow_finish.set()
+    worker.join(timeout=10)
+    assert not worker.is_alive()
+    kinds = [c[0] for c in api.calls]
+    assert "heartbeat" in kinds and "final_usage" in kinds
+    assert kinds.index("final_usage") > max(i for i, k in enumerate(kinds) if k == "heartbeat")
+    final = [c for c in api.calls if c[0] == "final_usage"][0][2]
+    assert (final["input_tokens"], final["output_tokens"], final["cache_read_tokens"],
+            final["cache_write_tokens"]) == (150, 30, 7, 3)
+
+
 def test_missing_requirement_releases_and_skips_the_project(machine, tmp_path):
     remotes = tmp_path / "remotes2"
     bare_repo(remotes, yml="requires: [git, no-such-tool-xyz, git >= 999]\n")
