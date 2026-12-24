@@ -92,15 +92,6 @@ export function BoardPage() {
     placeholderData: (prev) => prev,
   })
   const data = board.data
-  // Ticket search looks at the whole board, even while an epic filter hides some cards.
-  const allTicketsBoard = useQuery({
-    queryKey: ['board', projectId, ''],
-    queryFn: () => api.get<Board>(`/api/projects/${projectId}/board`, { epic: '' }),
-    enabled: projectId > 0 && epic !== '',
-    refetchInterval: holdRefresh ? false : 10_000,
-    refetchOnWindowFocus: !holdRefresh,
-    placeholderData: (prev) => prev,
-  })
   const project = data?.project
   // While the design ticket is open, every other to-do ticket waits on it (the server hands out only that one).
   const design = useDesign(projectId).data?.design
@@ -348,7 +339,7 @@ export function BoardPage() {
             projectId={projectId}
             epics={data.epics}
             epicFilter={data.epic_filter}
-            tickets={(epic !== '' ? (allTicketsBoard.data ?? data) : data).columns.flatMap((col) => col.tickets.map((t) => ({ key: t.key, summary: t.summary })))}
+            tickets={loadedTickets.map((t) => ({ key: t.key, summary: t.summary }))}
             onOpenTicket={(key) => setQuery({ edit: key })}
           />
           {design && <DesignBanner projectId={projectId} design={design} />}
