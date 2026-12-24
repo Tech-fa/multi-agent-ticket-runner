@@ -19,7 +19,7 @@ def _sha256(path: Path) -> str:
 
 
 def _copy_cli(dest: Path, *, image_style: bool) -> Path:
-    ignore = ["dist", "build", "*.egg-info", "__pycache__", ".pytest_cache", ".venv"]
+    ignore = ["dist", "build", "*.egg-info", "__pycache__", ".pytest_cache", ".venv", "published"]
     if image_style:
         # deploy/Dockerfile copies cli/, and .dockerignore drops tests and README.md.
         ignore += ["tests", "README.md"]
@@ -49,6 +49,48 @@ def test_image_and_release_wheel_builds_have_the_same_sha256(tmp_path):
     image_wheel = _wheel(image_src, tmp_path / "image-dist")
     assert _sha256(release_wheel) == _sha256(image_wheel)
     assert release_wheel.name == image_wheel.name
+
+
+def test_the_image_serves_the_staged_release_wheel_when_it_is_present(tmp_path):
+    """Official images copy cli/published from the GitHub release instead of building a second wheel."""
+    release_src = _copy_cli(tmp_path / "release-cli", image_style=False)
+    release_wheel = _wheel(release_src, tmp_path / "release-dist")
+    published = tmp_path / "published"
+    published.mkdir()
+    staged = published / release_wheel.name
+    staged.write_bytes(release_wheel.read_bytes())
+    (published / "SHA256SUMS").write_text(f"{_sha256(release_wheel)}  {release_wheel.name}\n", encoding="utf-8")
+    image_cli = tmp_path / "image-cli"
+    _copy_cli(image_cli, image_style=True)
+    image_published = image_cli / "published"
+    image_published.mkdir()
+    (image_published / release_wheel.name).write_bytes(staged.read_bytes())
+    (image_published / "SHA256SUMS").write_text((published / "SHA256SUMS").read_text(encoding="utf-8"), encoding="utf-8")
+    image_dist = tmp_path / "image-dist"
+    subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "install_cli_wheel.py"), str(image_cli), str(image_dist)],
+        check=True, capture_output=True, text=True,
+    )
+    image_wheel = image_dist / staged.name
+    assert _sha256(image_wheel) == _sha256(release_wheel)
+    checked = subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "check_cli_wheel.py"), str(image_wheel), str(published / "SHA256SUMS")],
+        check=True, capture_output=True, text=True,
+    )
+    assert "matches the published release" in checked.stdout
+
+
+def test_check_cli_wheel_fails_when_the_bytes_differ(tmp_path):
+    wheel = tmp_path / "trun-0.1.21-py3-none-any.whl"
+    wheel.write_bytes(b"server-wheel")
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_text(f"{'a' * 64}  {wheel.name}\n", encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "check_cli_wheel.py"), str(wheel), str(sums)],
+        capture_output=True, text=True,
+    )
+    assert done.returncode != 0
+    assert "does not match the published release" in (done.stderr + done.stdout)
 
 
 def test_release_version_write_stamps_the_commit_time_for_the_wheel(tmp_path):

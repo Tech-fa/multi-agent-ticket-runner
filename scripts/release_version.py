@@ -17,13 +17,23 @@ than the latest tag, or that was already released with other content.
     python3 scripts/release_version.py --write   # and writes them into the files (the image build does)
     python3 scripts/release_version.py --check   # and stops when a version must not be released
     python3 scripts/release_version.py --tags    # prints only the tags this commit still needs
+
+The Image workflow already runs --write before docker build. On that workflow, --write waits until the
+GitHub Release cli-v<cli version> exists, downloads that wheel and SHA256SUMS into cli/published/, and
+refuses a checksum mismatch. deploy/Dockerfile copies that file into the image, so the server serves the
+same bytes the release published. Progress goes to stderr: stdout is teed into GITHUB_OUTPUT.
 """
 
 from __future__ import annotations
 
+import hashlib
+import os
 import re
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 PARTS = {
@@ -82,6 +92,78 @@ def source_date_epoch(root: Path) -> str:
     return stamp
 
 
+def _download_base() -> str:
+    override = (os.environ.get("CLI_RELEASE_DOWNLOAD_BASE") or "").strip()
+    if override:
+        return override.rstrip("/")
+    repo = (os.environ.get("GITHUB_REPOSITORY") or "Tech-fa/multi-agent-ticket-runner").strip()
+    return f"https://github.com/{repo}/releases/download"
+
+
+def _fetch(url: str) -> bytes | None:
+    """The body, or None on 404. Other errors raise."""
+    request = urllib.request.Request(url, headers={"User-Agent": "ticket-runner-release"})
+    token = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+    if token and url.startswith("https://github.com/"):
+        request.add_header("Authorization", "Bearer " + token)
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.read()
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+
+
+def _published_sha256(sums: str, wheel_name: str) -> str:
+    for line in sums.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[-1].endswith(wheel_name) and len(parts[0]) == 64:
+            return parts[0].lower()
+        if len(parts) == 1 and len(parts[0]) == 64:
+            return parts[0].lower()
+    raise SystemExit(f"SHA256SUMS has no SHA-256 for {wheel_name}")
+
+
+def stage_published_cli_wheel(root: Path, version: str) -> None:
+    """On the Image workflow, wait for cli-v<version> and stage that wheel for the Docker build."""
+    if os.environ.get("GITHUB_WORKFLOW") != "Image":
+        return
+    if not (root / ".github" / "workflows" / "cli-release.yml").is_file():
+        return
+    wait = float(os.environ.get("CLI_RELEASE_WAIT_SECONDS") or "1200")
+    poll = float(os.environ.get("CLI_RELEASE_POLL_SECONDS") or "15")
+    wheel_name = f"trun-{version}-py3-none-any.whl"
+    base = f"{_download_base()}/cli-v{version}"
+    deadline = time.time() + wait
+    sums_bytes = None
+    wheel_bytes = None
+    while True:
+        sums_bytes = _fetch(f"{base}/SHA256SUMS")
+        wheel_bytes = _fetch(f"{base}/{wheel_name}") if sums_bytes is not None else None
+        if sums_bytes is not None and wheel_bytes is not None:
+            break
+        if time.time() >= deadline:
+            raise SystemExit(
+                f"timed out waiting for the GitHub release cli-v{version} "
+                f"({wheel_name} and SHA256SUMS). The image is not built until that release exists."
+            )
+        print(f"waiting for cli-v{version} ({wheel_name} and SHA256SUMS)", file=sys.stderr)
+        time.sleep(poll)
+    expected = _published_sha256(sums_bytes.decode("utf-8"), wheel_name)
+    digest = hashlib.sha256(wheel_bytes).hexdigest()
+    if digest != expected:
+        raise SystemExit(
+            f"The published wheel {wheel_name} does not match SHA256SUMS "
+            f"(wheel {digest}, published {expected})."
+        )
+    dest = root / "cli" / "published"
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / wheel_name).write_bytes(wheel_bytes)
+    (dest / "SHA256SUMS").write_bytes(sums_bytes)
+    print(f"staged {wheel_name} from cli-v{version} ({digest})", file=sys.stderr)
+
+
 def main() -> None:
     root = Path(__file__).resolve().parents[1]
     versions = {part: release_version(root, part) for part in PARTS}  # both before either file is written
@@ -103,6 +185,7 @@ def main() -> None:
     # The image build has no git history: the CLI wheel reads this file for SOURCE_DATE_EPOCH.
     if "--write" in sys.argv[1:]:
         (root / "cli" / "SOURCE_DATE_EPOCH").write_text(source_date_epoch(root) + "\n", encoding="utf-8")
+        stage_published_cli_wheel(root, versions["cli"])
 
 
 if __name__ == "__main__":

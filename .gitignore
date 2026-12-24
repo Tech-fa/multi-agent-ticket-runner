@@ -16,6 +16,8 @@ node_modules/
 
 # Written by scripts/release_version.py --write so the image and the GitHub release stamp the same wheel.
 cli/SOURCE_DATE_EPOCH
+# The published CLI wheel staged for the official image build.
+cli/published/
 
 # OS / editor noise
 .DS_Store

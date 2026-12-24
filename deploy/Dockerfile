@@ -13,13 +13,16 @@ COPY frontend/ ./
 RUN npm run build
 
 # The trun CLI from the same commit: the server serves it at /api/cli and expects this version (cliversion.py).
-# Python 3.12, and the setuptools/wheel versions pinned in cli/pyproject.toml, match the GitHub release build.
-# SOURCE_DATE_EPOCH comes from cli/SOURCE_DATE_EPOCH, written by scripts/release_version.py --write before this
-# build, so the wheel is byte-for-byte the file published on that release.
+# Official images copy the wheel from the GitHub release (cli/published, staged by
+# scripts/release_version.py --write on the Image workflow) and refuse a SHA256SUMS mismatch, so the
+# file the server serves is the file the release published. A local or self-hosted build with no
+# staged wheel still builds one: Python 3.12, pinned setuptools/wheel, SOURCE_DATE_EPOCH from
+# cli/SOURCE_DATE_EPOCH.
 FROM python:3.12-slim AS cli
 COPY cli/ /src/cli/
+COPY scripts/install_cli_wheel.py scripts/check_cli_wheel.py /src/scripts/
 RUN rm -rf /src/cli/build /src/cli/dist \
-  && pip wheel --no-deps --no-cache-dir --wheel-dir /dist /src/cli
+  && python /src/scripts/install_cli_wheel.py /src/cli /dist
 
 FROM python:3.12-slim
 
