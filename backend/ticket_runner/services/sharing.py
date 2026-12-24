@@ -22,6 +22,7 @@ SHARE_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{22,64}$")
 PUBLIC_BOARD_FIELDS = ("name", "columns")
 PUBLIC_COLUMN_FIELDS = ("name", "count", "tickets")
 PUBLIC_TICKET_FIELDS = ("key", "title", "priority")
+PUBLIC_PROJECT_FIELDS = ("id", "name", "hue", "initials")
 
 SHARE_BOARD_FIELDS = ("name", "columns")
 SHARE_COLUMN_FIELDS = ("name", "count", "tickets")
@@ -55,6 +56,13 @@ def public_project(db: Connection, project_id: int) -> dict | None:
     return project
 
 
+def list_public_projects(db: Connection) -> list[dict]:
+    """Public boards only: id, name, and the sidebar mark. Private projects stay off the list."""
+    from .projects import list_projects
+
+    return [p for p in list_projects(db) if project_is_public(p)]
+
+
 def project_by_share_code(db: Connection, code: str) -> dict | None:
     if not isinstance(code, str) or SHARE_CODE_RE.fullmatch(code) is None:
         return None
@@ -79,6 +87,16 @@ def create_share_link(db: Connection, project_id: int) -> str:
 
 def clear_share_link(db: Connection, project_id: int) -> None:
     db.execute("UPDATE projects SET share_code = '' WHERE id = :id", {"id": project_id})
+
+
+def public_project_out(project: dict, hue: int, initials: str) -> dict:
+    """Sidebar fields for a public project. Nothing else."""
+    return {
+        "id": int(project["id"]),
+        "name": str(project["name"]),
+        "hue": hue,
+        "initials": initials,
+    }
 
 
 def public_board_out(db: Connection, project: dict) -> dict:

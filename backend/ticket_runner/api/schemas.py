@@ -758,6 +758,17 @@ class PublicBoardOut(BaseModel):
     columns: list[PublicColumnOut]
 
 
+class PublicProjectOut(BaseModel):
+    id: int
+    name: str
+    hue: int
+    initials: str
+
+
+class PublicProjectListOut(BaseModel):
+    projects: list[PublicProjectOut]
+
+
 class ShareScopeOut(BaseModel):
     in_: list[str] = Field(alias="in")
     out: list[str]

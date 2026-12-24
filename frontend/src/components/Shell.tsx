@@ -5,12 +5,19 @@ import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 're
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { api, logout } from '../api'
-import { useNarrow, useProjects, useSession } from '../hooks'
+import { useNarrow, useProjects, usePublicProjects, useSession } from '../hooks'
 import { AppBrand } from './AppBrand'
 import { APP_NAME, LOGO_SRC } from '../brand'
 import { FlashMessages } from '../flash'
 import { useFlash } from '../flashContext'
 import type { JoinRequest, Project, User } from '../types'
+
+interface SideProject {
+  id: number
+  name: string
+  hue: number
+  initials: string
+}
 
 type Section = 'board' | 'requirements' | 'proposals' | 'settings' | 'new' | 'join' | 'profile' | 'connect' | 'my-proposals' | 'admin' | 'device' | 'usage' | ''
 
@@ -41,11 +48,15 @@ interface ShellProps {
 
 export function Shell({ projectId = 0, section, actions, children, ownFlash = false }: ShellProps) {
   const projects = useProjects()
+  const publicProjects = usePublicProjects()
   const session = useSession()
   const user = session.data?.user ?? null
   const isAdmin = user?.role === 'admin'
-  const list = projects.data?.projects ?? []
-  const project: Project | undefined = list.find((p) => p.id === projectId)
+  const mine = projects.data?.projects ?? []
+  const extras = (publicProjects.data?.projects ?? []).filter((p) => !mine.some((item) => item.id === p.id))
+  const list: SideProject[] = [...mine, ...extras].sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id)
+  const member: Project | undefined = mine.find((p) => p.id === projectId)
+  const project: SideProject | undefined = list.find((p) => p.id === projectId)
   const navigate = useNavigate()
   const location = useLocation()
   const queryClient = useQueryClient()
@@ -93,18 +104,18 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
     navigate('/login')
   }
 
-  const pending = project?.pending_proposals ?? 0
+  const pending = member?.pending_proposals ?? 0
   const joinRequests = useQuery({
     queryKey: ['requests', projectId],
     queryFn: () => api.get<{ requests: JoinRequest[] }>(`/api/projects/${projectId}/requests`),
-    enabled: projectId > 0 && Boolean(project?.can_edit),
+    enabled: projectId > 0 && Boolean(member?.can_edit),
   })
   const joinCount = joinRequests.data?.requests.length ?? 0
-  const tabs: [Section, string, string][] = projectId > 0
+  const tabs: [Section, string, string][] = member
     ? [
         ['board', 'Board', `/projects/${projectId}/board`],
         ['requirements', 'Requirements', `/projects/${projectId}/requirements`],
-        ...(project?.can_edit ? [['proposals', 'Proposals', `/projects/${projectId}/proposals`] as [Section, string, string]] : []),
+        ...(member.can_edit ? [['proposals', 'Proposals', `/projects/${projectId}/proposals`] as [Section, string, string]] : []),
         ['settings', 'Settings', `/projects/${projectId}/settings`],
       ]
     : []
@@ -148,7 +159,7 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
         <Link className="sidenav-brand" to="/"><AppBrand /></Link>
         <p className="sidenav-kicker" id="projects-label">Projects</p>
         <nav className="sidenav-scroll" aria-labelledby="projects-label">
-          {projects.isSuccess && list.length === 0 && <p className="sidenav-empty">{isAdmin || !user ? 'No projects yet' : 'No project yet'}</p>}
+          {projects.isSuccess && publicProjects.isSuccess && list.length === 0 && <p className="sidenav-empty">{isAdmin || !user ? 'No projects yet' : 'No project yet'}</p>}
           {list.map((item) => (
             <Link
               key={item.id}

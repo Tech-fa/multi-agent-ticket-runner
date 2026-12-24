@@ -2,18 +2,20 @@
 
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { api, githubStartUrl, messageOf, publicGet } from '../api'
 import { Dialog } from '../components/Dialog'
-import { useSession, useTitle } from '../hooks'
+import { usePublicProjects, useSession, useTitle } from '../hooks'
 import { site } from '../landing/site'
 import { priorityLabel } from '../priority'
 import type { PublicBoard as PublicBoardData } from '../types'
 
 const UNAVAILABLE = 'This board is not available.'
 
-export function PublicChrome({ children }: { children: ReactNode }) {
+export function PublicChrome({ children, projectId = 0 }: { children: ReactNode; projectId?: number }) {
   const session = useSession()
+  const publicProjects = usePublicProjects()
+  const list = publicProjects.data?.projects ?? []
   useEffect(() => {
     document.body.className = 'landing-page public-board'
     let robots = document.querySelector('meta[name="robots"]')
@@ -42,7 +44,27 @@ export function PublicChrome({ children }: { children: ReactNode }) {
           </nav>
         </header>
       </div>
-      {children}
+      <div className="public-body">
+        <aside className="sidenav public-sidenav" aria-labelledby="public-projects-label">
+          <p className="sidenav-kicker" id="public-projects-label">Projects</p>
+          <nav className="sidenav-scroll" aria-labelledby="public-projects-label">
+            {publicProjects.isSuccess && list.length === 0 && <p className="sidenav-empty">No public projects</p>}
+            {list.map((item) => (
+              <Link
+                key={item.id}
+                className="project-item"
+                to={`/projects/${item.id}/board`}
+                title={item.name}
+                aria-current={item.id === projectId ? 'page' : undefined}
+              >
+                <span className="project-mark" data-hue={item.hue}>{item.initials}</span>
+                <span className="project-label">{item.name}</span>
+              </Link>
+            ))}
+          </nav>
+        </aside>
+        {children}
+      </div>
     </div>
   )
 }
@@ -58,7 +80,7 @@ export function UnavailableBoard() {
   )
 }
 
-export function PublicBoardPage({ projectId }: { projectId: number }) {
+export function PublicBoardBody({ projectId }: { projectId: number }) {
   const session = useSession()
   const board = useQuery({
     queryKey: ['public-board', projectId],
@@ -76,37 +98,47 @@ export function PublicBoardPage({ projectId }: { projectId: number }) {
   const showJoin = joinOpen || (wantJoin && (session.data?.signed_in ?? false) && !pending)
 
   if (board.isError) {
-    return <UnavailableBoard />
+    return (
+      <main className="public-main">
+        <h1>{UNAVAILABLE}</h1>
+      </main>
+    )
   }
 
   return (
-    <PublicChrome>
-      <main className="public-main">
-        {board.isPending && <p className="lede">Loading…</p>}
-        {board.data && (
-          <>
-            <div className="public-head">
-              <h1>{board.data.name}</h1>
-              <JoinControl
-                projectId={projectId}
-                pending={pending}
-                signedIn={session.data?.signed_in ?? false}
-                githubEnabled={session.data?.github_enabled ?? false}
-                open={showJoin}
-                onOpen={() => setJoinOpen(true)}
-                onClose={() => {
-                  setJoinOpen(false)
-                  if (wantJoin) {
-                    params.delete('join')
-                    setParams(params, { replace: true })
-                  }
-                }}
-              />
-            </div>
-            <PublicColumns board={board.data} />
-          </>
-        )}
-      </main>
+    <main className="public-main">
+      {board.isPending && <p className="lede">Loading…</p>}
+      {board.data && (
+        <>
+          <div className="public-head">
+            <h1>{board.data.name}</h1>
+            <JoinControl
+              projectId={projectId}
+              pending={pending}
+              signedIn={session.data?.signed_in ?? false}
+              githubEnabled={session.data?.github_enabled ?? false}
+              open={showJoin}
+              onOpen={() => setJoinOpen(true)}
+              onClose={() => {
+                setJoinOpen(false)
+                if (wantJoin) {
+                  params.delete('join')
+                  setParams(params, { replace: true })
+                }
+              }}
+            />
+          </div>
+          <PublicColumns board={board.data} />
+        </>
+      )}
+    </main>
+  )
+}
+
+export function PublicBoardPage({ projectId }: { projectId: number }) {
+  return (
+    <PublicChrome projectId={projectId}>
+      <PublicBoardBody projectId={projectId} />
     </PublicChrome>
   )
 }
@@ -224,15 +256,19 @@ export function RequestJoinPage({ projectId }: { projectId: number }) {
   useTitle(project?.name ?? 'Board')
 
   if (directory.isError || (directory.isSuccess && project === undefined)) {
-    return <UnavailableBoard />
+    return (
+      <main className="public-main">
+        <h1>{UNAVAILABLE}</h1>
+      </main>
+    )
   }
 
   return (
-    <PublicChrome>
-      <main className="public-main">
-        {directory.isPending && <p className="lede">Loading…</p>}
-        {project && (
-          <>
+    <main className="public-main">
+      {directory.isPending && <p className="lede">Loading…</p>}
+      {project && (
+        <>
+          <div className="public-head">
             <h1>{project.name}</h1>
             <JoinControl
               projectId={projectId}
@@ -243,9 +279,9 @@ export function RequestJoinPage({ projectId }: { projectId: number }) {
               onOpen={() => setJoinOpen(true)}
               onClose={() => setJoinOpen(false)}
             />
-          </>
-        )}
-      </main>
-    </PublicChrome>
+          </div>
+        </>
+      )}
+    </main>
   )
 }
