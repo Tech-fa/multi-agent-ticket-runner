@@ -92,6 +92,24 @@ async def jobs_next(request: Request, db: Connection = Db):
     return ok(job)
 
 
+@router.post("/jobs/{run_id}/github-token", summary="A short-lived GitHub token for this job",
+             responses={**ENDED_409, 409: {"description": "The run ended, or the App may only read (reason app_read_only)."},
+                        429: {"description": "A token was already issued for this run in the last 5 minutes."}},
+             description=describe(ANY + RUN, """\
+A GitHub App installation token for this job's repository only, gone within the hour. `{token, expires_at}`.
+When the installation may only read, 409 `{error, reason: "app_read_only"}`. The token is never stored and
+never written to the ticket history."""))
+def jobs_github_token(run_id: str, request: Request, db: Connection = Db):
+    from ...services.jobs import AppReadOnly, TokenRateLimited, github_token
+
+    try:
+        return ok(_call(github_token, db, user_of(request), run_id))
+    except AppReadOnly as e:
+        return ok({"error": str(e), "reason": "app_read_only"}, 409)
+    except TokenRateLimited as e:
+        return ok({"error": str(e), "reason": "rate_limit"}, 429)
+
+
 @router.post("/jobs/{run_id}/heartbeat", summary="Keep a job's lease", response_model=s.LeaseOut,
              openapi_extra=json_body(s.UsageBody, required=False), responses=ENDED_409,
              description=describe(ANY + RUN, "Extends the lease. May carry the usage so far."))

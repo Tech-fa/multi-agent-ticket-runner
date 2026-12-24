@@ -3,7 +3,7 @@
 The agent-side CLI of ticket-runner. `trun` signs in to a ticket-runner server, takes jobs (implement a ticket,
 review a pull request, merge an approved one, draft tickets for requirements), runs **your own** coding agent
 (Claude Code, Cursor or Codex) on them in a temporary clone, streams the agent's output to the ticket's Log, measures the token
-usage, and reports back. Your GitHub token never leaves your machine.
+usage, and reports back. A job's GitHub token never goes to the server.
 
 The job protocol it speaks is in `docs/agents-protocol.md`; the short teammate guide is `docs/agents.md`.
 
@@ -54,10 +54,10 @@ trun can                                 # optional: show what it found, or set 
 | `trun agent claude\|cursor\|codex [--bin PATH] [--model NAME] [--review-model NAME] [--show] [--list-models] [--yes]` | Sets the default agent and checks its binary. `--model` is used for implement and draft jobs; `--review-model` for reviews (falls back to `--model`). Pass an empty value (`--model ""`) to clear. `--show` prints the command line trun uses (and a separate line for reviews when the model differs). `trun agent cursor --list-models` lists Cursor model names. The first time on a machine it shows the unattended-permissions warning (below) and asks you to confirm. |
 | `trun work [--project ID\|slug\|name] [--tickets-only\|--reviews-only] [--at-a-time N] [--once] [--keep] [--yes]` | The loop (below). Without `--project`, trun asks which project this session is for (or picks the only one). `--tickets-only` takes implementations, drafts and merges; `--reviews-only` reviews and merges. `--keep` gives each job a workspace of its own and keeps it, for debugging. `--yes` accepts the unattended-permissions warning without asking (for a service). |
 | `trun approve <project> [--yes]` / `trun approve --list` | Show a project's `requires`, `setup`, `services` and `cleanup` (and the difference from the commands already approved) and ask before they may run on this machine. `--yes` records the approval without asking, for a service setup. `--list` shows what is approved. |
-| `trun next [--project ID\|slug\|name]` | Interactive: claims one job, prepares the workspace exactly like `work`, prints the brief and the workspace path, and exits. Your own agent session does the work. Exit code 3 when your token budget is reached (below). |
+| `trun next [--project ID\|slug\|name]` | Interactive: claims one job, prepares the workspace exactly like `work`, prints the brief and the workspace path, and exits. Your own agent session does the work. When the App may write, it prints `export GH_CONFIG_DIR=…` for that job's token folder. Exit code 3 when your token budget is reached (below). |
 | `trun report done --pr URL --test-cmd CMD [--test-output-file F] [--usage-input N --usage-output N]` | The pull request is ready. The server checks it on GitHub. |
 | `trun report need-help --note "…"` | Stuck: the ticket is blocked with the question. |
-| `trun report review --approved [--merged] \| --changes-requested [--note …] \| --commented-approve [--merged]` | The review's result (`--commented-approve` in a single-member project). |
+| `trun report review --approved [--merged] \| --changes-requested [--note …] \| --commented-approve [--merged]` | The review's result (`--commented-approve` when GitHub does not let this account approve). |
 | `trun report draft --answer-file F` | A requirement draft's JSON answer. |
 | `trun heartbeat [KEY]` | Extends the lease of an interactive job. |
 | `trun release [KEY] --reason "…"` | Gives a job back: the ticket returns to the queue with its branch and pull request. |
@@ -89,7 +89,8 @@ confirm, default no:
   `--dangerously-bypass-approvals-and-sandbox`, or the `flags` you set);
 - each job runs in a temporary clone with a private `TMPDIR`. A file sandbox is on by default where the
   machine supports it (see Security); `sandbox = "off"` runs the agent as you, on the host, as before;
-- it uses your own git and `gh` credentials, so it pushes, opens, approves and merges pull requests as your
+- when the server's GitHub App may write, the job uses a short-lived token for that repository; otherwise it
+  uses your own git and `gh` credentials, so it pushes, opens, approves and merges pull requests as your
   GitHub account.
 
 Your answer is kept in `config.toml` as `accepted_unattended = true`, so trun asks once per machine. Answering
@@ -146,9 +147,11 @@ Each job:
    they should find most of the work done. When `services.up` fails because the services are still up, trun
    runs `services.down` and tries once more.
 3. **The agent** runs with cwd `repo/`, in its own process group, with a short environment (see Security):
-   the allowlist, `TMPDIR` of the workspace, `GH_TOKEN` (from `gh auth token`), `TRUN_RUN_ID`, `TRUN_WORKSPACE`
-   and `TRUN_HOME`, plus that agent's own sign-in variables. The prompt is the brief (a brief over
-   100 KB is passed as "read brief.md").
+   the allowlist, `TMPDIR` of the workspace, `TRUN_RUN_ID`, `TRUN_WORKSPACE` and `TRUN_HOME`, plus that
+   agent's own sign-in variables. When the App may write, `GH_CONFIG_DIR` points at `<workspace>/gh`
+   (`hosts.yml`, mode 0600) and `GH_TOKEN` is unset; trun rewrites the file when the token has less than 15
+   minutes left. When the App may only read, `GH_TOKEN` comes from `gh auth token`. The prompt is the brief (a
+   brief over 100 KB is passed as "read brief.md").
 4. **While it runs**: a heartbeat every 60 s with the usage so far; the chat lines are uploaded every 5 s; the
    watchdog stops an agent with no output for `quiet_seconds` (default 300) and releases the job ("went quiet;
    continue the existing branch and pull request"), and stops one running longer than `max_minutes` (default 60,
@@ -233,8 +236,11 @@ answer. Tool results stay in the local `agent.log`.
 ## Security
 
 - The only credential the server sees is trun's API token.
-- The GitHub token is read with `gh auth token` when a job starts and is put only in the environment of the
-  agent, git and gh. The HTTP client builds every request body from fixed fields, with no field for it, and
+- When the server's GitHub App may write, a job gets a short-lived token for that repository only. trun writes
+  it to `<workspace>/gh/hosts.yml` (mode 0600), sets `GH_CONFIG_DIR`, and does not set `GH_TOKEN`. The file is
+  rewritten before the token ends, registered for scrubbing each time, and removed with the job. When the App
+  may only read, the token is read with `gh auth token` and put only in the environment of the agent, git and
+  gh. The HTTP client builds every request body from fixed fields, with no field for a GitHub token, and
   scrubs it from every request (paths, queries, bodies, the agent's chat lines). A test runs full fake jobs
   against the real server and asserts it never appears in any request.
 - Agents run unattended with their permission prompts off, on your machine, as you. Each job still uses a
@@ -251,16 +257,18 @@ answer. Tool results stay in the local `agent.log`.
   package caches (`~/.npm`, `~/.cache`, `~/Library/Caches`). `sandbox_write = ["…"]` adds paths.
   On macOS the Keychain files stay unreadable to the job. `/usr/bin/security` may still use the Keychain, so
   Claude Code and Cursor can sign in with the login already stored there.
-- **What it does not protect.** The GitHub token is in the job's environment, because the agent pushes and
-  opens pull requests as you. The agent can still read any file that is not on the deny list, including source
-  in the clone. Docker started by a job talks to the Docker daemon, which runs **outside** the sandbox: a
-  container is not confined by this profile. Only join projects you trust.
+- **What it does not protect.** When the App may write, the short-lived token is in `<workspace>/gh/hosts.yml`.
+  When the App may only read, the person's GitHub token is in the job's environment, because the agent pushes
+  and opens pull requests as that account. The agent can still read any file that is not on the deny list,
+  including source in the clone. Docker started by a job talks to the Docker daemon, which runs **outside**
+  the sandbox: a container is not confined by this profile. Only join projects you trust.
 - A job does not inherit your whole environment. Setup commands, services, git, gh and the agent get a short
   allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TERM`, `TZ`, the workspace `TMPDIR`,
   proxy settings (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, both cases), `SSL_CERT_FILE`, `SSL_CERT_DIR`,
-  `NODE_EXTRA_CA_CERTS`, `XDG_*`, `DOCKER_HOST`, plus what trun sets itself (`GH_TOKEN`, `TRUN_RUN_ID`,
-  `TRUN_WORKSPACE`, `TRUN_HOME`, `GH_PROMPT_DISABLED`, `GIT_TERMINAL_PROMPT`). Cloud keys, database URLs and
-  other tokens stay out. `TRUN_TOKEN` is never passed into a job.
+  `NODE_EXTRA_CA_CERTS`, `XDG_*`, `DOCKER_HOST`, plus what trun sets itself (`GH_TOKEN` or `GH_CONFIG_DIR`
+  and the git credential helper, `TRUN_RUN_ID`, `TRUN_WORKSPACE`, `TRUN_HOME`, `GH_PROMPT_DISABLED`,
+  `GIT_TERMINAL_PROMPT`). Cloud keys, database URLs and other tokens stay out. `TRUN_TOKEN` is never passed
+  into a job.
 - The chosen agent's sign-in variables go only to that agent, not to setup: Claude `ANTHROPIC_API_KEY` and
   `CLAUDE_*`, Cursor `CURSOR_API_KEY`, Codex `OPENAI_API_KEY` and `CODEX_*`.
 - `env_keep = ["NAME", "PREFIX_*"]` in `config.toml` adds more names or prefixes. `trun config-show` lists it.

@@ -30,8 +30,8 @@ requirements become *proposals* an owner approves.
 Run the server with Docker compose or systemd: follow [deploy/README.md](../deploy/README.md). You need:
 
 - Postgres 16 or later (compose runs it for you);
-- a GitHub OAuth app (sign-in) and the ticket-runner GitHub App (read-only access to repositories):
-  [docs/github-app.md](github-app.md);
+- a GitHub OAuth app (sign-in) and the ticket-runner GitHub App (Contents and Pull requests Read and write,
+  so jobs get a short-lived token for that repository): [docs/github-app.md](github-app.md);
 - `PUBLIC_URL`, and `ADMIN_GITHUB_LOGINS` with your GitHub login.
 
 Check it answers:
@@ -342,10 +342,11 @@ curl -s $TR/api/share/<code>
 
 ## 12. Members run `trun work`
 
-Each member's agent runs on their own machine, with their own GitHub login. `trun work` asks the server for the
-next job (implement, review, merge or draft), clones the repository, runs the agent and reports back. Two agents
-never get the same job. If the project's `ticket-runner.yml` has `setup`, `services` or `cleanup` commands,
-approve them first (`trun approve 1`); otherwise `trun work` gives the job back and prints that command.
+Each member's agent runs on their own machine. When the App may write, jobs use a short-lived token for that
+repository; otherwise they use the person's own GitHub login. `trun work` asks the server for the next job
+(implement, review, merge or draft), clones the repository, runs the agent and reports back. Two agents never
+get the same job. If the project's `ticket-runner.yml` has `setup`, `services` or `cleanup` commands, approve
+them first (`trun approve 1`); otherwise `trun work` gives the job back and prints that command.
 
 ```sh
 trun approve 1            # show the project's commands and confirm they may run here

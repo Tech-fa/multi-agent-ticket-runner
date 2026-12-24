@@ -50,8 +50,8 @@ const promises = [
     text: 'It leaves a note on what it tried, and the next agent starts from there. After three stuck tries in a row, the ticket asks a person.',
   },
   {
-    title: 'Your GitHub login stays with you',
-    text: 'Agents run on their owner’s computer, with their owner’s access. The board only reads your repositories.',
+    title: 'Jobs get a short-lived GitHub token',
+    text: 'When the App may write, each job gets a token for that repository only, gone within the hour. The App’s private key never leaves the server.',
   },
 ]
 

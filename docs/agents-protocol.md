@@ -32,6 +32,7 @@ reference is in `backend/API.md` (section "Jobs"). This page is the lifecycle an
 GET /api/projects/{id}/budget  ──► exceeded? then wait until resets_at; do not ask for a token job on that project
 POST /api/jobs/next ──► 200 job (or 204: nothing to do; wait and ask again; or 429 reason "budget": as above)
    │
+   ├── POST /api/jobs/{run}/github-token ──► {token, expires_at}  (or 409 reason "app_read_only")
    ├── every ~60 s while the agent runs:  POST /api/jobs/{run}/heartbeat {usage}
    ├── as the agent prints:               POST /api/jobs/{run}/log {lines}
    │
@@ -115,8 +116,9 @@ replace `model` with the one the agent actually used.
   replace it with the real path.
 - `config` is the project's `ticket-runner.yml` from the base branch, normalised: `requires`, `setup`, `services`,
   `cleanup` and `test` are for `trun` to run around the agent.
-- A review job adds `review_mode` (`approve`, or `comment` in a single-member project, where GitHub forbids
-  approving your own pull request) and `merge_method`.
+- A review job adds `review_mode` (`approve`, or `comment` when GitHub would refuse an approval: a
+  single-member project, your own pull request, or a pull request opened with the App token) and
+  `merge_method`.
 - A draft job has `draft: {id, requirement_ids, note}` instead of `ticket`.
 - A merge job adds `merge_method`, `pr_url`, `head_sha` and `pull_requests: [{pr_url, head_sha}]`.
 
@@ -133,8 +135,10 @@ replace `model` with the one the agent actually used.
    release the job (`reason`: what is missing) and skip the project. When the checked-out branch changes
    `ticket-runner.yml`, a review brief says: "This pull request changes ticket-runner.yml. Its commands were
    not run. Read the change."
-3. Run `setup` and `services.up` from that base-branch file, then the agent with the brief (`GH_TOKEN` only in
-   the agent's and git's environment).
+3. Ask `POST /api/jobs/{run}/github-token`. On success, write the token to `<workspace>/gh/hosts.yml` (mode
+   0600), set `GH_CONFIG_DIR` to that folder, and do not set `GH_TOKEN`. Renew when less than 15 minutes
+   remain. On 409 `reason: "app_read_only"`, fall back to `gh auth token` as `GH_TOKEN`. Then run `setup` and
+   `services.up` from that base-branch file, then the agent with the brief.
 4. Heartbeat and stream the log while it runs.
 5. Afterwards: `cleanup` from the base-branch file, and stop what the agent left running. `services.down` and
    deleting the folder happen when `trun work` stops.
@@ -199,22 +203,26 @@ The reviewer judges the pull request against the ticket, runs the tests, and tes
 branch, pushes, waits for CI, then approves and merges. It does not send the ticket back to the author; when it
 cannot finish (the ticket is wrong, the fix would rewrite the change) it reports need_help.
 
-`outcome` is `approved`, `changes_requested`, or `commented_approve` (single-member projects). The review brief no
-longer offers `changes_requested`; the server still accepts it from older `trun` versions. An approval is refused
-while CI is known to fail on the pull request's latest commit. The server checks GitHub first and changes nothing
-when it does not match:
+`outcome` is `approved`, `changes_requested`, or `commented_approve` (when GitHub does not let this account
+approve: a single-member project, your own pull request, or a review made with the App token of an App-made
+pull request). The review brief no longer offers `changes_requested`; the server still accepts it from older
+`trun` versions. An approval is refused while CI is known to fail on the pull request's latest commit. The
+server checks GitHub first and changes nothing when it does not match. The ticket's author is the person
+whose run it is (`author_user_id`), never the GitHub login of the pull request.
 
 - `merged: true`: the pull request is merged. The ticket is done.
-- `approved`: the reviewer's GitHub account (the user's login) approved the latest commit. The ticket stays in
-  review, approved at that commit, and is not offered for review again. A merge job merges it once CI passed and
-  it is mergeable. A new commit voids the approval: the ticket is ready for review again when its CI passes.
+- `approved`: the reviewer's GitHub account, or the App's bot when this run was given an App token, approved
+  the latest commit. The ticket stays in review, approved at that commit, and is not offered for review again.
+  A merge job merges it once CI passed and it is mergeable. A new commit voids the approval: the ticket is
+  ready for review again when its CI passes.
 - `changes_requested`: that account requested changes. The ticket goes back to to-do ahead of the queue, with
   the review comments, and its author's agent gets it first.
-- `commented_approve` / single-member `changes_requested`: a review or comment by that account since the job
-  started.
+- `commented_approve` / single-member `changes_requested`: a review or comment by that account (or the App's
+  bot, when this run was given an App token) since the job started.
 
-Merging and reviewing are done by the agent with the user's own token (`gh pr review`, `gh pr merge
---<merge_method>`). The server only reads GitHub.
+Merging and reviewing are done by the agent with the job's token (`gh pr review`, `gh pr merge
+--<merge_method>`). The server only reads GitHub. The App's bot is never treated as feedback from someone
+else.
 
 A person's comment or changes-requested review on GitHub, after the review started, also sends the ticket back
 to to-do.
@@ -226,7 +234,7 @@ POST /api/jobs/run_M3…/report
 {"kind": "merge", "merged": true}
 ```
 
-`trun` runs `gh pr merge <pr_url> --<merge_method> --match-head-commit <head_sha>` with the user's own token (no
+`trun` runs `gh pr merge <pr_url> --<merge_method> --match-head-commit <head_sha>` with the job's token (no
 agent). `merged: true` is checked on GitHub: done. `{"merged": false, "error": "…"}` gives the merge back for the
 next member; after 3 failures in a row the ticket is blocked with the error for a person.
 
