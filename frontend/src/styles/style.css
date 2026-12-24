@@ -11,7 +11,7 @@
     --paper: #ffffff;
     --white: #fff;
     --blue: #0071e3;
-    --blue-hover: #0077ed;
+    --blue-hover: #0066cc;
     --blue-press: #006edb;
     --link: #0066cc;
     --accent: var(--blue);
@@ -759,6 +759,7 @@ a.button-link:hover { background: var(--blue-hover); }
     padding: 0 0.35rem;
     border-radius: 999px;
     background: var(--count-bg);
+    color: var(--ink);
     font-weight: 600;
     letter-spacing: 0;
     text-transform: none;
@@ -852,7 +853,7 @@ a.epic-link:hover { text-decoration: underline; }
     padding: 0 0.375rem;
     border-radius: 0.1875rem;
     background: var(--count-bg);
-    color: var(--muted);
+    color: var(--ink);
     font-size: 0.75rem;
     font-weight: 600;
     line-height: 1.45;
@@ -1285,6 +1286,8 @@ button:disabled { opacity: 0.45; cursor: default; }
         background: var(--overlay);
         cursor: pointer;
     }
+    .menu-backdrop:hover,
+    .menu-backdrop:active { background: var(--overlay); }
     .sidenav {
         display: none;
         position: fixed;
@@ -1488,11 +1491,11 @@ button:disabled { opacity: 0.45; cursor: default; }
 .req-add, .draft-form, .draft { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 16px; margin: 12px 0; }
 .req-add > summary, .req-edit > summary { cursor: pointer; font-weight: 600; }
 .req-edit { margin-top: 6px; }
-.req-edit > summary { font-weight: 400; color: var(--accent-text); font-size: 12px; }
+.req-edit > summary { font-weight: 400; color: var(--accent-text); font-size: 0.9375rem; }
 .req-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px 12px; margin-top: 10px; }
 .req-form label { display: flex; flex-direction: column; gap: 4px; font-weight: 600; font-size: var(--text-small); }
 .req-form .span-all { grid-column: 1 / -1; }
-.req-form textarea, .req-form input, .req-form select, .draft-form textarea { width: 100%; font: inherit; }
+.req-form textarea, .req-form input, .req-form select, .draft-form textarea { width: 100%; font: inherit; font-size: var(--text); }
 .req-delete { margin-top: 8px; }
 .draft-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; }
 .draft-form label { flex: 1 1 320px; display: flex; flex-direction: column; gap: 4px; font-weight: 600; font-size: var(--text-small); }
