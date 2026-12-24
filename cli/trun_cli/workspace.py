@@ -98,6 +98,8 @@ class Workspace:
         self.usage = root / "usage.json"
         self.relay = root / "relay"
         self.last: tuple[dict, dict] | None = None  # (config, environment) of the last job in a kept workspace
+        # Clone-time git files, held in this process so a job cannot rewrite the copy refresh restores.
+        self._clone_git: dict[str, bytes | None] | None = None
 
     @classmethod
     def create(cls, key: str) -> "Workspace":
@@ -143,6 +145,8 @@ class Workspace:
             return git(list(args), cwd=self.repo, env=env).stdout
 
         dot = self.repo / ".git"
+        if dot.is_symlink() or not dot.is_dir():
+            raise GitError("kept clone's .git is not a directory")
         for name in ("index.lock", "HEAD.lock", "config.lock"):  # a git command that was stopped half way
             (dot / name).unlink(missing_ok=True)
         for name in ("rebase-merge", "rebase-apply"):
@@ -178,25 +182,47 @@ class Workspace:
         info = dot / "info"
         _copy_or_clear(info / "exclude", self.root / CLONE_GIT_EXCLUDE)
         _copy_or_clear(info / "attributes", self.root / CLONE_GIT_ATTRIBUTES)
+        self._clone_git = {
+            CLONE_GIT_CONFIG: (self.root / CLONE_GIT_CONFIG).read_bytes(),
+            CLONE_GIT_EXCLUDE: (self.root / CLONE_GIT_EXCLUDE).read_bytes()
+            if (self.root / CLONE_GIT_EXCLUDE).is_file() else None,
+            CLONE_GIT_ATTRIBUTES: (self.root / CLONE_GIT_ATTRIBUTES).read_bytes()
+            if (self.root / CLONE_GIT_ATTRIBUTES).is_file() else None,
+        }
+
+    def _trusted_clone_git(self) -> dict[str, bytes | None]:
+        """The clone-time git files kept in this process. The workspace-root copy is rewritten from them."""
+        saved = self._clone_git
+        if not saved or not saved.get(CLONE_GIT_CONFIG):
+            raise GitError("kept clone has no saved git config")
+        self._write_snapshot(saved)
+        return saved
+
+    def _write_snapshot(self, saved: dict[str, bytes | None]) -> None:
+        for name, data in saved.items():
+            path = self.root / name
+            _remove_path(path)
+            if data is not None:
+                path.write_bytes(data)
 
     def _restore_clone_git(self) -> None:
         """Put hooks, config, info, worktrees and modules back to the state of the fresh clone."""
-        saved = self.root / CLONE_GIT_CONFIG
-        if not saved.is_file():
-            raise GitError("kept clone has no saved git config")
+        saved = self._trusted_clone_git()
         dot = self.repo / ".git"
-        _replace_from(saved, dot / "config")
+        _write_bytes(dot / "config", saved[CLONE_GIT_CONFIG] or b"")
         self._reset_hooks()
         info = dot / "info"
+        if info.is_symlink() or (info.exists() and not info.is_dir()):
+            _remove_path(info)
         info.mkdir(exist_ok=True)
-        exclude_saved = self.root / CLONE_GIT_EXCLUDE
-        attributes_saved = self.root / CLONE_GIT_ATTRIBUTES
-        if exclude_saved.is_file():
-            _replace_from(exclude_saved, info / "exclude")
+        exclude = saved.get(CLONE_GIT_EXCLUDE)
+        attributes = saved.get(CLONE_GIT_ATTRIBUTES)
+        if exclude is not None:
+            _write_bytes(info / "exclude", exclude)
         else:
             _remove_path(info / "exclude")
-        if attributes_saved.is_file():
-            _replace_from(attributes_saved, info / "attributes")
+        if attributes is not None:
+            _write_bytes(info / "attributes", attributes)
         else:
             _remove_path(info / "attributes")
         self._remove_worktrees()
@@ -263,7 +289,13 @@ class Workspace:
 
 
 def _copy_file(src: Path, dest: Path) -> None:
-    dest.write_bytes(src.read_bytes())
+    _write_bytes(dest, src.read_bytes())
+
+
+def _write_bytes(dest: Path, data: bytes) -> None:
+    _remove_path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
 
 
 def _copy_or_clear(src: Path, dest: Path) -> None:
@@ -271,12 +303,6 @@ def _copy_or_clear(src: Path, dest: Path) -> None:
         _copy_file(src, dest)
     else:
         dest.unlink(missing_ok=True)
-
-
-def _replace_from(src: Path, dest: Path) -> None:
-    _remove_path(dest)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    _copy_file(src, dest)
 
 
 def _remove_path(path: Path) -> None:

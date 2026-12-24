@@ -131,9 +131,10 @@ Each job:
    own steps. The first job clones. While `trun work` runs, later jobs reuse the folder: changes, local branches
    and untracked files are removed and `origin` is fetched, but files git ignores and `node_modules`, `.venv` and
    `venv` stay, so packages are not installed again. Refresh also puts git's own files back to what the fresh
-   clone had: everything in `.git/hooks` is removed, `.git/config` is rewritten from the copy kept in the
-   workspace root, `.git/info/attributes` and `.git/info/exclude` go back to the clone-time content, and git
-   worktrees and `.git/modules` are removed. One job uses a folder at a time (`--at-a-time 2` keeps two). A
+   clone had: everything in `.git/hooks` is removed, `.git/config` is rewritten to the content trun saved at
+   clone time (a copy is kept in the workspace root), `.git/info/attributes` and `.git/info/exclude` go back
+   to the clone-time content, and git worktrees and `.git/modules` are removed. One job uses a folder at a
+   time (`--at-a-time 2` keeps two). A
    folder whose setup failed is not reused. A workspace that ran a review of someone else's pull request is not
    kept: it is removed after the job, unless the pull request's author is the person running trun. Implement
    and draft jobs keep it. The log line is `Not keeping this workspace: it ran someone else's pull request.`

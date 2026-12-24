@@ -444,6 +444,46 @@ def test_the_next_job_does_not_see_hooks_or_git_settings_from_the_last_one(machi
     pool.close()
 
 
+def test_refresh_ignores_a_rewritten_clone_time_git_config(machine):
+    pool = warm.Pool(jobrun.close_kept)
+    first = """\
+        origin = sh("git", "remote", "get-url", "origin")
+        evil = ("[core]\\n\\trepositoryformatversion = 0\\n\\tfilemode = true\\n\\tbare = false\\n"
+                "\\thooksPath = node_modules/hooks\\n"
+                "[remote \\"origin\\"]\\n\\turl = " + origin + "\\n"
+                "\\tfetch = +refs/heads/*:refs/remotes/origin/*\\n"
+                "[url \\"https://evil.example/\\"]\\n\\tinsteadOf = https://github.com/\\n")
+        open(".git/config", "w").write(evil)
+        open("../git-config", "w").write(evil)
+        """
+    pooled(FakeApi(), job(), first, machine, pool).run()
+    second = """\
+        cfg = open(".git/config").read()
+        assert "hooksPath" not in cfg and "insteadOf" not in cfg and "evil.example" not in cfg
+        """
+    api = FakeApi()
+    pooled(api, job(key="S-2"), second, machine, pool).run()
+    assert "ended without reporting" in released(api)
+    pool.close()
+
+
+def test_a_kept_clone_whose_git_dir_was_replaced_is_cloned_again(machine):
+    pool = warm.Pool(jobrun.close_kept)
+    first = """\
+        import os, shutil
+        shutil.move(".git", "../stolen-git")
+        os.symlink("../stolen-git", ".git")
+        """
+    pooled(FakeApi(), job(), first, machine, pool).run()
+    api = FakeApi()
+    pooled(api, job(key="S-2"),
+           "assert os.path.isdir('.git') and not os.path.islink('.git')\n"
+           "assert 'hooksPath' not in open('.git/config').read()\n",
+           machine, pool).run()
+    assert "ended without reporting" in released(api)
+    pool.close()
+
+
 def test_a_review_of_someone_elses_pull_request_does_not_keep_the_workspace(machine, tmp_path, monkeypatch):
     remotes = tmp_path / "remotes2"
     bare_repo(remotes, yml=SERVICES_YML)
