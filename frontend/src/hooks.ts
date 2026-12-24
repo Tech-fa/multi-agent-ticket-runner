@@ -1,8 +1,8 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { APP_NAME } from './brand'
 import { useQuery } from '@tanstack/react-query'
-import { api, getSession } from './api'
-import type { AgentsMe, ProjectList } from './types'
+import { api, getSession, publicGet } from './api'
+import type { AgentsMe, ProjectList, PublicProjectList } from './types'
 
 /** True when the viewport is at most `query` (the phone layout uses 52rem). */
 export function useNarrow(query = '(max-width: 52rem)'): boolean {
@@ -26,6 +26,15 @@ export function useProjects() {
   return useQuery({
     queryKey: ['projects'],
     queryFn: () => api.get<ProjectList>('/api/projects'),
+  })
+}
+
+/** Public boards, for the side bar. Needs no login. */
+export function usePublicProjects() {
+  return useQuery({
+    queryKey: ['public-projects'],
+    queryFn: () => publicGet<PublicProjectList>('/api/public/projects'),
+    retry: false,
   })
 }
 

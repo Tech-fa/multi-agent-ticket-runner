@@ -8,6 +8,7 @@ from ticket_runner.db import open_database
 from ticket_runner.services.sharing import (
     PUBLIC_BOARD_FIELDS,
     PUBLIC_COLUMN_FIELDS,
+    PUBLIC_PROJECT_FIELDS,
     PUBLIC_TICKET_FIELDS,
     SHARE_BOARD_FIELDS,
     SHARE_COLUMN_FIELDS,
@@ -98,6 +99,36 @@ def _setup(client, monkeypatch):
         "anon": new_client(admin),
         "private": private_id, "public": public_id, "p_key": p_key, "u_key": u_key, "code": code,
     }
+
+
+def test_public_project_list_shows_only_public_boards(client, monkeypatch):
+    team = _setup(client, monkeypatch)
+    listed = team["anon"].get("/api/public/projects")
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    assert set(body) == {"projects"}
+    assert [p["id"] for p in body["projects"]] == [team["public"]]
+    for project in body["projects"]:
+        assert set(project) == set(PUBLIC_PROJECT_FIELDS), project
+        assert project["name"] == "Public"
+        assert isinstance(project["hue"], int) and 0 <= project["hue"] <= 7
+        assert project["initials"] != ""
+    dumped = listed.text
+    for leak in ("Private", "olive", "mira", "github_repo", "share_code", team["code"]):
+        assert leak not in dumped
+    assert listed.headers["x-robots-tag"] == "noindex"
+
+    outsider, _ = team["outsider"]
+    signed = outsider.get("/api/public/projects")
+    assert signed.status_code == 200
+    assert [p["id"] for p in signed.json()["projects"]] == [team["public"]]
+    mine = outsider.get("/api/projects").json()["projects"]
+    assert mine == []
+
+    admin, ah = team["admin"]
+    assert admin.put(f"/api/projects/{team['public']}/public-board", json={"enabled": False}, headers=ah).status_code == 200
+    gone = team["anon"].get("/api/public/projects")
+    assert gone.status_code == 200 and gone.json() == {"projects": []}
 
 
 def test_public_answers_have_only_the_allowed_fields(client, monkeypatch):

@@ -41,7 +41,7 @@ so client routes work. Everything under `/api/` is JSON. It replaces the PHP pag
   (or `1`/`true`).
 - Every route needs a login except `/api/session*`, `/api/auth/*`, `POST /api/device/start`,
   `POST /api/device/token`, `POST /api/github/webhook` (signature-checked instead),
-  `GET /api/public/projects/{id}/board`, `GET /api/share/{code}` and `GET /api/share/{code}/tickets/{key}`.
+  `GET /api/public/projects`, `GET /api/public/projects/{id}/board`, `GET /api/share/{code}` and `GET /api/share/{code}/tickets/{key}`.
 
 ## Roles
 
@@ -63,7 +63,7 @@ Project-scoped responses carry the caller's `role` (`admin`|`owner`|`member`), `
 
 | Who | Routes |
 |---|---|
-| anyone | `GET /api/session`, `POST /api/session/login\|logout`, `GET /api/auth/github/*`, `POST /api/device/start\|token`, `POST /api/github/webhook` (HMAC), `GET /api/public/projects/{id}/board`, `GET /api/share/{code}`, `GET /api/share/{code}/tickets/{key}` |
+| anyone | `GET /api/session`, `POST /api/session/login\|logout`, `GET /api/auth/github/*`, `POST /api/device/start\|token`, `POST /api/github/webhook` (HMAC), `GET /api/public/projects`, `GET /api/public/projects/{id}/board`, `GET /api/share/{code}`, `GET /api/share/{code}/tickets/{key}` |
 | signed in | `GET /api/projects` (only visible ones), `GET /api/projects/directory`, `POST /api/projects/{id}/join\|leave`, `/api/tokens*`, `GET /api/device`, `POST /api/device/approve`, `GET /api/jobs/mine`, the caller's own runs under `/api/jobs/{run_id}/*` |
 | member+ (jobs) | `POST /api/jobs/next` for their approved project (the admin: any project) |
 | member+ | `GET` board, ticket-form, ticket, ticket history, chat, map, requirements, project detail, style, style-page, members, file download, github, skills, proposals (members: their own); propose ticket create/edit/delete/requeue, requirement writes, import, drafts queue; `GET export/requirements`, `export/backlog`; withdraw their own proposal; `GET /api/me/proposals` |
@@ -345,6 +345,14 @@ turned-off share link, all answer 404 `{"error": "This board is not available."}
 addresses also answer 404 with *This board is not available*. The same address is limited
 per client (429). Responses carry `X-Robots-Tag: noindex`. Share-link responses also send `Referrer-Policy: no-referrer`.
 Share codes are at least 128 bits and are not written to logs.
+
+`GET /api/public/projects` lists every project whose board is public:
+
+```
+{projects: [{id, name, hue, initials}]}
+```
+
+Private projects are left out. The side bar uses this list so anyone who can open a public board can also find it there.
 
 `GET /api/public/projects/{id}/board` (only when the owner turned the public board on):
 

@@ -3,10 +3,11 @@
 import { useQuery } from '@tanstack/react-query'
 import { useParams } from 'react-router-dom'
 import { api } from '../api'
+import { Shell } from '../components/Shell'
 import { useSession } from '../hooks'
 import type { ProjectList } from '../types'
 import { BoardPage } from './Board'
-import { PublicBoardPage, RequestJoinPage, UnavailableBoard } from './PublicBoard'
+import { PublicBoardBody, PublicBoardPage, RequestJoinPage } from './PublicBoard'
 
 export function BoardGate() {
   const projectId = Number(useParams().id)
@@ -50,10 +51,24 @@ function OutsiderBoard({ projectId }: { projectId: number }) {
     return null
   }
   if (pub.data === true) {
-    return <PublicBoardPage projectId={projectId} />
+    return (
+      <Shell projectId={projectId} section="board">
+        <PublicBoardBody projectId={projectId} />
+      </Shell>
+    )
   }
   if (pub.isError) {
-    return <UnavailableBoard />
+    return (
+      <Shell projectId={projectId} section="board">
+        <main className="public-main">
+          <h1>This board is not available.</h1>
+        </main>
+      </Shell>
+    )
   }
-  return <RequestJoinPage projectId={projectId} />
+  return (
+    <Shell projectId={projectId} section="board">
+      <RequestJoinPage projectId={projectId} />
+    </Shell>
+  )
 }

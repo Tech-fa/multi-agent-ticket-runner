@@ -795,6 +795,18 @@ export interface PublicBoard {
   columns: PublicColumn[]
 }
 
+/** GET /api/public/projects: a public board as the side bar shows it. */
+export interface PublicProject {
+  id: number
+  name: string
+  hue: number
+  initials: string
+}
+
+export interface PublicProjectList {
+  projects: PublicProject[]
+}
+
 export interface ShareTicket {
   key: string
   title: string

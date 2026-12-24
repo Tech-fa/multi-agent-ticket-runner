@@ -14,7 +14,17 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from ...db import Connection
-from ..deps import SIGNED_IN, ApiError, Db, client_address, ok, require_project_owner, session_user
+from ..deps import (
+    SIGNED_IN,
+    ApiError,
+    Db,
+    chrome_hue,
+    chrome_initials,
+    client_address,
+    ok,
+    require_project_owner,
+    session_user,
+)
 from ..forms import read_body
 from ..openapi import OWNER, PUBLIC, PUBLIC_OP, SIGNED_IN_ERRORS, describe, errors
 from .. import schemas as s
@@ -100,6 +110,21 @@ def _share_project(db: Connection, code: str) -> dict:
 
 
 # --- public reads (no login) -------------------------------------------------------------------------
+
+@router.get("/public/projects", summary="Public projects",
+            response_model=s.PublicProjectListOut, openapi_extra=PUBLIC_OP, responses=errors(429),
+            description=describe(PUBLIC, "Every project whose board is public: id, name, hue and initials. "
+                                         "Private projects are left out."))
+def public_projects(request: Request, db: Connection = Db):
+    from ...services.sharing import list_public_projects, public_project_out
+
+    _limit(request)
+    projects = []
+    for project in list_public_projects(db):
+        name = str(project["name"])
+        projects.append(public_project_out(project, chrome_hue(name), chrome_initials(name)))
+    return _json({"projects": projects})
+
 
 @router.get("/public/projects/{project_id}/board", summary="A public project's board",
             response_model=s.PublicBoardOut, openapi_extra=PUBLIC_OP, responses=errors(404, 429),
