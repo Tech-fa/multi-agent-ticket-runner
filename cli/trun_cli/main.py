@@ -1176,8 +1176,9 @@ def _project_commands(project: dict) -> dict:
     ws = Workspace.create("approve-" + str(project.get("id") or "project"))
     try:
         ws.clone(repo, env)
-        ws.checkout_base(str(project.get("base_branch") or "main"), env)
-        cfg, note = projconf.read(ws.repo, None)
+        base = str(project.get("base_branch") or "main")
+        ws.checkout_base(base, env)
+        cfg, note = projconf.read(ws.repo, None, base)
         if note:
             say(note)
         return cfg

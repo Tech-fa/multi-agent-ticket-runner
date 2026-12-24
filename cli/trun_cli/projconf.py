@@ -98,7 +98,7 @@ def _git_show(repo: Path, spec: str) -> bytes | None:
     return done.stdout
 
 
-def read(repo: Path, job_config: Any, base: str = "main") -> tuple[dict, str]:
+def read(repo: Path, job_config: Any, base: str) -> tuple[dict, str]:
     """(config, note): origin/<base>'s ticket-runner.yml when it is there and readable, else the job's copy."""
     raw = _git_show(Path(repo), f"origin/{base}:{CONFIG_FILE}")
     if raw is None:
