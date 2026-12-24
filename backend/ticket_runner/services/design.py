@@ -32,6 +32,7 @@ from ..coerce import to_int, to_str, trim
 from .evidence import text_length
 from .events import log_event
 from .project_config import DESIGN_DEFAULT_PATH
+from .untrusted import wrap_untrusted
 
 THEMES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "design_themes")
 DESIGN_SUMMARY = "Design theme"
@@ -264,7 +265,8 @@ def design_ticket_block(db: Connection, project: dict, ticket: dict) -> str:
         "",
         "The look the owner described:",
         "",
-        *["> " + line if line else ">" for line in description.splitlines()],
+        wrap_untrusted("ticket-text", "\n".join("> " + line if line else ">" for line in description.splitlines()),
+                       author="the owner"),
         "",
         f"- It covers {DESIGN_SECTIONS}. Each part shows the real component with the class names or tokens to reuse.",
         "- Self-contained: CSS and any script inline. No external network assets: no fonts, images, stylesheets or "

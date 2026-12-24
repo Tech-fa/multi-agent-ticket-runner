@@ -1214,7 +1214,8 @@ def test_review_brief_puts_the_tickets_test_instructions_before_the_projects(tea
     db.execute("UPDATE projects SET config_json = :c", {"c": json.dumps(cfg)})
     in_review(db, team["pid"], "S-1", team["alice"], test_instructions="Open /cart, add two items, empty it.")
     brief = nxt(db, team["bob"], kinds=["review"])["brief"]
-    assert brief.index("This ticket says how to test it:\n     Open /cart") < brief.index("     npm run dev")
+    assert brief.index("This ticket says how to test it:") < brief.index("     Open /cart")
+    assert brief.index("     Open /cart") < brief.index("     npm run dev")
     assert "test needs" not in brief
 
 

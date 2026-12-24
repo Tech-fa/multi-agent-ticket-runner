@@ -3,6 +3,7 @@
 You are drafting tickets for **${project}** (GitHub `${repo}`). You are in a fresh clone at `<clone>` of `${base}`.
 Read it, and the project skills, so the tickets fit how the project is built. Change nothing and push nothing.
 
+${security}
 ## Project skills
 
 ${skills}

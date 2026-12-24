@@ -61,9 +61,67 @@ def setup_git() -> tuple[bool, str]:
     return done.returncode == 0, (done.stdout + done.stderr).strip()
 
 
-def job_env(base: dict | None = None, gh_token: str = "", gh_config_dir: str = "") -> dict[str, str]:
-    env = dict(os.environ if base is None else base)
-    env.pop("GH_TOKEN", None)
+# What a job may inherit from the person's environment. Prefixes end with _.
+_KEEP_EXACT = frozenset({
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TZ", "TMPDIR",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "DOCKER_HOST",
+})
+_KEEP_PREFIXES = ("LC_", "XDG_")
+_NEVER = frozenset({"TRUN_TOKEN"})
+
+
+def env_keep_list(raw: object = None) -> list[str]:
+    """`env_keep` from config.toml: names and PREFIX_* patterns. Anything else is ignored."""
+    if raw is None:
+        from . import config
+        raw = config.load().get("env_keep")
+    if not isinstance(raw, list):
+        return []
+    return [str(item).strip() for item in raw if str(item).strip()]
+
+
+def _kept_by_pattern(name: str, patterns: list[str]) -> bool:
+    for pattern in patterns:
+        if pattern.endswith("*") and len(pattern) > 1:
+            if name.startswith(pattern[:-1]):
+                return True
+        elif name == pattern:
+            return True
+    return False
+
+
+def allowed_in_job(name: str, extra: list[str] | None = None) -> bool:
+    """True when this name may be copied from the person's environment into a job."""
+    if name in _NEVER:
+        return False
+    if name in _KEEP_EXACT or name.startswith(_KEEP_PREFIXES):
+        return True
+    return _kept_by_pattern(name, extra if extra is not None else env_keep_list())
+
+
+def held_back_count(base: dict | None = None, env_keep: list[str] | None = None) -> int:
+    """How many of the person's variables a job will not inherit."""
+    source = os.environ if base is None else base
+    extra = env_keep_list() if env_keep is None else env_keep
+    return sum(1 for name in source if not allowed_in_job(str(name), extra))
+
+
+def held_back_line(count: int | None = None) -> str:
+    n = held_back_count() if count is None else count
+    noun = "variable" if n == 1 else "variables"
+    return (f"Held back {n} environment {noun} from jobs. "
+            'To keep one, set env_keep = ["NAME"] in config.toml.')
+
+
+def job_env(base: dict | None = None, gh_token: str = "", gh_config_dir: str = "",
+            env_keep: list[str] | None = None) -> dict[str, str]:
+    source = os.environ if base is None else base
+    extra = env_keep_list() if env_keep is None else env_keep
+    env = {str(k): str(v) for k, v in source.items() if allowed_in_job(str(k), extra)}
+    env.pop("TRUN_TOKEN", None)
+    env.pop("GH_TOKEN", None)  # trun sets this from `gh auth token`, never copies a leftover
+    env.pop("GH_CONFIG_DIR", None)  # trun sets this for an App token, never copies a leftover
     if gh_config_dir:
         env["GH_CONFIG_DIR"] = gh_config_dir
         env["GIT_CONFIG_COUNT"] = "2"
