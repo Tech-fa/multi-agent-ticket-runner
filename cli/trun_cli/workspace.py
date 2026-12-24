@@ -50,7 +50,10 @@ def git(args: list[str], cwd: Path | str | None = None, env: dict | None = None,
     done = subprocess.run(["git", *args], cwd=str(cwd) if cwd else None, env=env, capture_output=True, text=True,
                           timeout=timeout)
     if check and done.returncode != 0:
-        raise GitError("git " + " ".join(args[:3]) + " failed: " + (done.stderr or done.stdout).strip()[-1500:])
+        named = args
+        while len(named) >= 2 and named[0] == "-c":
+            named = named[2:]  # -c key=value is not the command: keep "git clone … failed"
+        raise GitError("git " + " ".join(named[:3]) + " failed: " + (done.stderr or done.stdout).strip()[-1500:])
     return done
 
 
@@ -155,7 +158,9 @@ class Workspace:
             except (GitError, OSError, subprocess.SubprocessError):
                 shutil.rmtree(self.repo, ignore_errors=True)  # beyond repair: start from a fresh clone
         mirror = refresh_mirror(repo, env)
-        git(["clone", "--quiet", "--reference-if-able", str(mirror), "--dissociate", clone_url(repo), str(self.repo)], env=env)
+        # After a fetch git may write a commit-graph in the mirror; a --dissociate clone then
+        # fails with "unable to parse commit". This -c applies to the clone only, not the new repo.
+        git(["-c", "core.commitGraph=false", "clone", "--quiet", "--reference-if-able", str(mirror), "--dissociate", clone_url(repo), str(self.repo)], env=env)
 
     def checkout_implement(self, key: str, base: str, env: dict | None = None) -> str:
         """Branch KEY: the existing origin/KEY on a re-run, else a new branch from origin/BASE."""

@@ -238,6 +238,32 @@ def test_workspace_containing(machine):
     assert Workspace.containing(Path("/")) is None
 
 
+def test_clone_works_when_the_mirror_has_a_commit_graph(machine):
+    """git 2.54 can fail a --dissociate clone after the mirror writes a commit-graph."""
+    from helpers import git
+    from trun_cli.workspace import Workspace, refresh_mirror
+
+    mirror = refresh_mirror("acme/shop")
+    git("--git-dir", str(mirror), "commit-graph", "write", "--reachable")
+    ws = Workspace.create("S-1")
+    ws.clone("acme/shop")
+    remote = machine["tmp"] / "remotes" / "acme" / "shop.git"
+    assert git("rev-parse", "HEAD", cwd=ws.repo) == git("--git-dir", str(remote), "rev-parse", "main")
+    assert (ws.repo / "cart.txt").read_text() == "cart\n"
+    assert (ws.repo / "AGENTS.md").is_file()
+    assert (ws.repo / "ticket-runner.yml").is_file()
+
+
+def test_a_failed_clone_error_names_git_clone(machine, monkeypatch):
+    from trun_cli.workspace import GitError, Workspace, refresh_mirror
+
+    refresh_mirror("acme/shop")
+    monkeypatch.setenv("TRUN_GIT_URL_TEMPLATE", "file:///no/such/repo/{owner}/{name}.git")
+    ws = Workspace.create("S-1")
+    with pytest.raises(GitError, match="git clone"):
+        ws.clone("acme/shop")
+
+
 # --- the workspace `trun work` keeps between jobs ------------------------------------------------------------
 
 SERVICES_YML = """version: 1
