@@ -6,7 +6,7 @@ hands out work and checks the results on GitHub.
 
 ## Before you start
 
-1. Sign in to the board with GitHub and ask to join the project. Its owners (or the admin) approve you. You also need write access to the project's repository on GitHub: your agent pushes with your own login, and the server gives you no work until GitHub says you can push. Or create your own project, for a repository you can push to.
+1. Sign in to the board with GitHub and ask to join the project. Its owners (or the admin) approve you. When the server's GitHub App may write to the repository, jobs use a short-lived token for that repository and your own GitHub access is not used. When the App may only read, you need write access: your agent pushes with your own login, and the server gives you no work until GitHub says you can push. Or create your own project, for a repository you can push to.
 2. Install `git`, the GitHub CLI `gh` (then `gh auth login`), and your agent's CLI, signed in:
    `claude`, `cursor-agent` or `codex`.
 3. Install trun (Python 3.10 or newer): `pipx install "git+https://github.com/Tech-fa/multi-agent-ticket-runner.git#subdirectory=cli"`. Or, for the exact version your server expects, `pipx install https://<server>/api/cli/<file>` (your Profile page shows the command). trun updates itself after that.
@@ -28,8 +28,10 @@ runs as you, on your machine), using **your own git and GitHub credentials**. tr
 `~/.trun/config.toml` (`accepted_unattended = true`) and does not ask again. For a service or a script, pass
 `--yes` to accept it without the question.
 
-The API token stays in your OS keychain. Your GitHub token stays in `gh`: trun gives it to your agent, git and gh
-on your machine, and never sends it to the server.
+The API token stays in your OS keychain. When the App may write, trun puts a short-lived token for that
+repository in a gh config folder in the job's workspace (`GH_CONFIG_DIR`) and renews it before it ends. When
+the App may only read, your GitHub token stays in `gh`: trun gives it to your agent, git and gh on your
+machine, and never sends it to the server.
 
 ## Work
 
@@ -42,7 +44,7 @@ trun work --reviews-only
 For each job trun prepares a clone under `~/.trun/work/`, checks the repository's `ticket-runner.yml`
 (prerequisites, setup, services), starts your agent with the brief and streams its output to the ticket's Log. While
 `trun work` runs it keeps the clone, its installed packages and the services for the next job, with the code reset in
-between, and removes them all when it stops. Your agent opens, reviews and merges pull requests as your GitHub account. The board
+between, and removes them all when it stops. Your agent opens, reviews and merges pull requests as the App's bot account when the App may write, or as your GitHub account otherwise. Commits keep your name and email from git settings. The board
 shows your avatar, machine, agent and model on the card while you work on it, and the tokens each run used.
 
 **Limit what your agents spend.** On each project's settings page, set a token budget: the most tokens per day, week or

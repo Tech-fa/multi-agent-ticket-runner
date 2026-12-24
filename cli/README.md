@@ -3,7 +3,7 @@
 The agent-side CLI of ticket-runner. `trun` signs in to a ticket-runner server, takes jobs (implement a ticket,
 review a pull request, merge an approved one, draft tickets for requirements), runs **your own** coding agent
 (Claude Code, Cursor or Codex) on them in a temporary clone, streams the agent's output to the ticket's Log, measures the token
-usage, and reports back. Your GitHub token never leaves your machine.
+usage, and reports back. A job's GitHub token never goes to the server.
 
 The job protocol it speaks is in `docs/agents-protocol.md`; the short teammate guide is `docs/agents.md`.
 
@@ -57,7 +57,7 @@ trun can                                 # optional: show what it found, or set 
 | `trun next [--project ID\|slug\|name]` | Interactive: claims one job, prepares the workspace exactly like `work`, prints the brief and the workspace path, and exits. Your own agent session does the work. Exit code 3 when your token budget is reached (below). |
 | `trun report done --pr URL --test-cmd CMD [--test-output-file F] [--usage-input N --usage-output N]` | The pull request is ready. The server checks it on GitHub. |
 | `trun report need-help --note "…"` | Stuck: the ticket is blocked with the question. |
-| `trun report review --approved [--merged] \| --changes-requested [--note …] \| --commented-approve [--merged]` | The review's result (`--commented-approve` in a single-member project). |
+| `trun report review --approved [--merged] \| --changes-requested [--note …] \| --commented-approve [--merged]` | The review's result (`--commented-approve` when GitHub does not let this account approve). |
 | `trun report draft --answer-file F` | A requirement draft's JSON answer. |
 | `trun heartbeat [KEY]` | Extends the lease of an interactive job. |
 | `trun release [KEY] --reason "…"` | Gives a job back: the ticket returns to the queue with its branch and pull request. |
@@ -139,8 +139,10 @@ Each job:
    then `services.up`, before every job: on a kept folder they should find most of the work done. When
    `services.up` fails because the services are still up, trun runs `services.down` and tries once more.
 3. **The agent** runs with cwd `repo/`, in its own process group, with your environment plus `TMPDIR`,
-   `GH_TOKEN` (from `gh auth token`), `TRUN_RUN_ID` and `TRUN_WORKSPACE`. The prompt is the brief (a brief over
-   100 KB is passed as "read brief.md").
+   `TRUN_RUN_ID` and `TRUN_WORKSPACE`. When the App may write, `GH_CONFIG_DIR` points at `<workspace>/gh`
+   (`hosts.yml`, mode 0600) and `GH_TOKEN` is unset; trun rewrites the file when the token has less than 15
+   minutes left. When the App may only read, `GH_TOKEN` comes from `gh auth token`. The prompt is the brief (a
+   brief over 100 KB is passed as "read brief.md").
 4. **While it runs**: a heartbeat every 60 s with the usage so far; the chat lines are uploaded every 5 s; the
    watchdog stops an agent with no output for `quiet_seconds` (default 300) and releases the job ("went quiet;
    continue the existing branch and pull request"), and stops one running longer than `max_minutes` (default 60,
@@ -221,8 +223,11 @@ answer. Tool results stay in the local `agent.log`.
 ## Security
 
 - The only credential the server sees is trun's API token.
-- The GitHub token is read with `gh auth token` when a job starts and is put only in the environment of the
-  agent, git and gh. The HTTP client builds every request body from fixed fields, with no field for it, and
+- When the server's GitHub App may write, a job gets a short-lived token for that repository only. trun writes
+  it to `<workspace>/gh/hosts.yml` (mode 0600), sets `GH_CONFIG_DIR`, and does not set `GH_TOKEN`. The file is
+  rewritten before the token ends, registered for scrubbing each time, and removed with the job. When the App
+  may only read, the token is read with `gh auth token` and put only in the environment of the agent, git and
+  gh. The HTTP client builds every request body from fixed fields, with no field for a GitHub token, and
   scrubs it from every request (paths, queries, bodies, the agent's chat lines). A test runs full fake jobs
   against the real server and asserts it never appears in any request.
 - Agents run unattended with their permission prompts off, on your machine, as you. Isolation is the temporary clone,

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers import GH_TOKEN, YML, approve_yml, bare_repo, executable, fake_agent, fake_gh, trun_shim
+from helpers import APP_TOKEN, GH_TOKEN, YML, approve_yml, bare_repo, executable, fake_agent, fake_gh, trun_shim
 from trun_cli import config, jobrun, warm
 from trun_cli.client import Api, ApiError
 from trun_cli.workspace import Workspace
@@ -54,6 +54,13 @@ class FakeApi(Api):
 
     def file_bytes(self, url):
         return b"PNG"
+
+    def github_token(self, run_id):
+        from datetime import datetime, timedelta, timezone
+
+        self.calls.append(("github_token", run_id))
+        exp = datetime.now(timezone.utc) + timedelta(hours=1)
+        return {"token": APP_TOKEN, "expires_at": exp.strftime("%Y-%m-%dT%H:%M:%SZ")}
 
     def kinds(self):
         return [c[0] for c in self.calls]
@@ -142,7 +149,15 @@ def test_report_through_the_relay_carries_measured_usage(machine):
     api = FakeApi()
     body = """\
         emit(usage(100, 20, 'm1'))
-        emit("my token is " + os.environ["GH_TOKEN"])
+        token = os.environ.get("GH_TOKEN") or ""
+        cfg = os.environ.get("GH_CONFIG_DIR") or ""
+        if cfg:
+            for line in open(os.path.join(cfg, "hosts.yml"), encoding="utf-8"):
+                if "oauth_token:" in line:
+                    token = line.split(":", 1)[1].strip()
+        emit("my token is " + token)
+        assert "GH_TOKEN" not in os.environ
+        assert cfg.endswith("/gh")
         assert os.environ["TMPDIR"].endswith("/tmp") and os.environ["TRUN_RUN_ID"] == "run_S-1"
         assert open("../brief.md").read().startswith("# Ticket S-1\\nWork in " + os.getcwd())
         assert os.path.isfile("../files/9-mock.png")
@@ -157,7 +172,10 @@ def test_report_through_the_relay_carries_measured_usage(machine):
     final = [c for c in api.calls if c[0] == "final_usage"][0]
     assert final[2]["input_tokens"] == 150  # the totals after the agent exited
     assert r.outcome == "reported done" and "release" not in api.kinds()
-    assert any("my token is [redacted]" in x for x in api.lines) and not any(GH_TOKEN in x for x in api.lines)
+    assert any("my token is [redacted]" in x for x in api.lines) and not any(APP_TOKEN in x or GH_TOKEN in x for x in api.lines)
+    assert "github_token" in api.kinds()
+    gh_log = machine["tmp"] / "gh.log"
+    assert not gh_log.exists() or '["auth", "token"]' not in gh_log.read_text()
 
 
 def test_missing_requirement_releases_and_skips_the_project(machine, tmp_path):
@@ -388,3 +406,73 @@ exit 0
     r.run()
     assert log.read_text().splitlines() == [f"ps -aq --filter label=trun.workspace={r.ws.root}", "rm -f -v abc123"]
     pool.close()
+
+
+def test_job_gets_gh_config_dir_and_no_gh_token(machine):
+    api = FakeApi()
+    seen = machine["tmp"] / "env.txt"
+    body = f"""\
+        cfg = os.environ.get("GH_CONFIG_DIR") or ""
+        token = ""
+        if cfg:
+            for line in open(os.path.join(cfg, "hosts.yml"), encoding="utf-8"):
+                if "oauth_token:" in line:
+                    token = line.split(":", 1)[1].strip()
+        open({str(seen)!r}, "w").write(cfg + "\\n" + token + "\\n" + os.environ.get("GH_TOKEN", "unset"))
+        emit("token " + token)
+        """
+    runner(api, job(), body, machine).run()
+    cfg, token, gh_token = seen.read_text().splitlines()
+    assert cfg.endswith("/gh") and token == APP_TOKEN and gh_token == "unset"
+    assert any("token [redacted]" in x for x in api.lines)
+    assert not any(APP_TOKEN in x for x in api.lines)
+    gh_log = machine["tmp"] / "gh.log"
+    assert not gh_log.exists() or '["auth", "token"]' not in gh_log.read_text()
+
+
+def test_token_file_is_rewritten_before_the_token_ends(machine):
+    from datetime import datetime, timedelta, timezone
+
+    class Soon(FakeApi):
+        def __init__(self):
+            super().__init__()
+            self.n = 0
+
+        def github_token(self, run_id):
+            self.n += 1
+            self.calls.append(("github_token", run_id, self.n))
+            token = APP_TOKEN if self.n == 1 else APP_TOKEN + "2"
+            minutes = 10 if self.n == 1 else 60
+            exp = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+            return {"token": token, "expires_at": exp.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+    api = Soon()
+    seen = machine["tmp"] / "renewed.txt"
+    body = f"""\
+        time.sleep(1.2)
+        cfg = os.environ["GH_CONFIG_DIR"]
+        text = open(os.path.join(cfg, "hosts.yml"), encoding="utf-8").read()
+        open({str(seen)!r}, "w").write(text)
+        """
+    runner(api, job(), body, machine, heartbeat_seconds=0.3).run()
+    assert APP_TOKEN + "2" in seen.read_text()
+    assert api.n >= 2
+
+
+def test_app_read_only_falls_back_to_gh_auth_token(machine):
+    class ReadOnly(FakeApi):
+        def github_token(self, run_id):
+            self.calls.append(("github_token", run_id))
+            raise ApiError(409, "The GitHub App may only read acme/shop.", {"reason": "app_read_only"})
+
+    said = []
+    api = ReadOnly()
+    fake_agent(machine["bin"], "claude", """\
+        emit("my token is " + os.environ["GH_TOKEN"])
+        """)
+    s = jobrun.Settings(machine="box", agent="claude", heartbeat_seconds=60, log_seconds=0.2)
+    jobrun.JobRunner(api, job(), s, threading.Event(), say=said.append).run()
+    assert any("get your own GitHub token" in x and "may only read acme/shop" in x for x in said)
+    assert '["auth", "token"]' in (machine["tmp"] / "gh.log").read_text()
+    assert any("my token is [redacted]" in x for x in api.lines)
+    assert not any(GH_TOKEN in x for x in api.lines)

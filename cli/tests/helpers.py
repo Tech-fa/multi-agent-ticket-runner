@@ -14,6 +14,7 @@ import yaml
 
 CLI_DIR = Path(__file__).resolve().parents[1]
 GH_TOKEN = "gho_SENTINELtoken0123456789abcdefSECRET"
+APP_TOKEN = "ghs_APPTOKENsentinel0123456789abcdefSECRET"
 YML = """version: 1
 requires: [git]
 setup: ["echo setup-ran > ../setup.txt"]
@@ -69,7 +70,15 @@ def fake_gh(bin_dir: Path, log: Path, pr_url: str = "https://github.com/acme/sho
         import json, os, subprocess, sys
         args = sys.argv[1:]
         with open({str(log)!r}, "a") as fh:
-            fh.write(json.dumps({{"args": args, "cwd": os.getcwd(), "gh_token": os.environ.get("GH_TOKEN") == {GH_TOKEN!r}}}) + "\\n")
+            cfg = os.environ.get("GH_CONFIG_DIR") or ""
+            hosts = ""
+            if cfg:
+                try:
+                    hosts = open(os.path.join(cfg, "hosts.yml"), encoding="utf-8").read()
+                except OSError:
+                    hosts = ""
+            fh.write(json.dumps({{"args": args, "cwd": os.getcwd(), "gh_token": os.environ.get("GH_TOKEN") == {GH_TOKEN!r},
+                                  "gh_config_dir": cfg, "hosts": hosts}}) + "\\n")
         if args[:2] == ["auth", "token"]:
             print({GH_TOKEN!r}); sys.exit(0)
         if args[:2] in (["auth", "status"], ["auth", "setup-git"]):

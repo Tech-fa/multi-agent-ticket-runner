@@ -53,6 +53,7 @@ export interface JoinRequest extends Membership {
   user: UserSummary
   github_repo: string
   github_access: GitHubAccessLevel
+  app_may_write?: boolean
 }
 
 export interface Member {
@@ -60,6 +61,7 @@ export interface Member {
   role: 'owner' | 'member'
   since: string
   github_access: GitHubAccessLevel
+  app_may_write?: boolean
 }
 
 export type BudgetPeriod = 'day' | 'week' | 'month'
@@ -165,6 +167,7 @@ export interface GitHubView {
   app_configured: boolean
   installed: boolean
   install_url: string
+  app_may_write: boolean
   default_branch: string
   base_branch: string
   config: {

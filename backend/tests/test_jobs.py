@@ -8,6 +8,7 @@ import threading
 
 import pytest
 
+from _github_fixtures import app_env  # noqa: F401
 from _jobs_fixtures import (
     REPO, SHA, SKILL, app, at, changed, check, member, pr_obj, pr_routes, project, review, row, run,
     ticket, user,
@@ -196,7 +197,7 @@ def test_the_only_connected_agent_reviews_its_own_pull_request(team):
     assert nxt(db, team["bob"], kinds=["draft"], now=at(-30)) is None
     job = nxt(db, team["alice"], kinds=["review"])
     assert job["ticket"]["key"] == "S-1" and job["review_mode"] == "comment"
-    assert "--comment" in job["brief"] and "no other member's agent is connected" in job["brief"]
+    assert "--comment" in job["brief"] and "does not let this account approve" in job["brief"]
 
 
 def test_an_agent_over_its_budget_does_not_count_as_a_reviewer(team):
@@ -1317,3 +1318,111 @@ def test_bot_comment_is_still_ignored(team):
     assert t["status"] == "in_review" and "Bump the lockfile" not in (t["pr_comments"] or "")
     events = fetch_all(db, "SELECT kind FROM events WHERE ticket_key = 'S-1'")
     assert not any(e["kind"] == "ignored_comment" for e in events)
+
+
+def test_app_bot_comment_is_not_feedback_from_someone_else(team, monkeypatch):
+    monkeypatch.setenv("GITHUB_APP_SLUG", "ticket-runner-test")
+    db = team["db"]
+    in_review(db, team["pid"], "S-1", team["alice"])
+    gate(db, comments=[{"id": "comment:9", "author": "ticket-runner-test[bot]", "body": "Opened by the App.",
+                        "created_at": "2026-12-16T09:10:00Z", "url": "", "kind": "comment", "state": "",
+                        "bot": True, "author_association": "NONE"}], checks={"t": "success"})
+    t = row(db, "S-1")
+    assert t["status"] == "in_review" and "Opened by the App." not in (t["pr_comments"] or "")
+
+
+def test_report_review_accepts_a_comment_by_the_app_bot(team, monkeypatch):
+    monkeypatch.setenv("GITHUB_APP_SLUG", "ticket-runner-test")
+    db = team["db"]
+    job = reviewing(team)
+    db.execute("UPDATE job_runs SET github_token_app = 1 WHERE id = :id", {"id": job["run_id"]})
+    client, _ = app(pr_routes(pr_obj(), reviews=[review("ticket-runner-test[bot]", "COMMENTED",
+                                                        when="2026-12-16T10:03:00Z", body="Approved: checked.")]))
+    jobs.report_review(db, team["bob"], job["run_id"], "commented_approve", False, lookup=client, now=at(10))
+    t = row(db, "S-1")
+    assert t["status"] == "in_review" and t["approved_head_sha"] == SHA
+
+
+def test_member_without_push_access_gets_a_job_when_the_app_may_write(team, app_env, monkeypatch):
+    from _github_fixtures import repo_routes
+    from ticket_runner.services import repo_access
+
+    db = team["db"]
+    ticket(db, team["pid"], "S-1")
+    app_env.routes.update(repo_routes(REPO))
+    monkeypatch.setattr(repo_access, "project_access", lambda project, login, client=None: "read")
+    job = nxt(db, team["alice"])
+    assert job["ticket"]["key"] == "S-1"
+
+
+def _job_token_setup(team, app_env):
+    from _github_fixtures import repo_routes
+
+    db = team["db"]
+    ticket(db, team["pid"], "S-1")
+    app_env.routes.update(repo_routes(REPO))
+    return nxt(db, team["alice"])
+
+
+def test_github_token_is_limited_to_the_job_repository(team, app_env, caplog):
+    import json
+    import logging
+
+    from _github_fixtures import JOB_TOKEN
+    from ticket_runner.services.github_app import JOB_TOKEN_PERMISSIONS
+
+    db = team["db"]
+    job = _job_token_setup(team, app_env)
+    caplog.set_level(logging.DEBUG)
+    out = jobs.github_token(db, team["alice"], job["run_id"], now=at(0))
+    assert out["token"] == JOB_TOKEN and out["expires_at"]
+    posts = [r for r in app_env.requests if r.method == "POST" and r.url.path.endswith("/access_tokens")
+             and r.content]
+    assert posts
+    body = json.loads(posts[-1].content)
+    assert body["repositories"] == ["shop"]
+    assert body["permissions"] == JOB_TOKEN_PERMISSIONS
+    assert JOB_TOKEN not in caplog.text
+    events = fetch_all(db, "SELECT kind, detail FROM events WHERE ticket_key = 'S-1'")
+    token_events = [e for e in events if e["kind"] == "github_token"]
+    assert token_events and JOB_TOKEN not in json.dumps(token_events)
+    assert json.loads(token_events[0]["detail"])["run_id"] == job["run_id"]
+    stored = json.dumps(dict(run(db, job["run_id"])))
+    assert JOB_TOKEN not in stored
+
+
+def test_github_token_refuses_another_person_an_ended_run_and_a_draft(team, app_env):
+    from _github_fixtures import repo_routes
+
+    db = team["db"]
+    job = _job_token_setup(team, app_env)
+    with pytest.raises(jobs.JobNotFound):
+        jobs.github_token(db, team["bob"], job["run_id"], now=at(0))
+    jobs.release(db, team["alice"], job["run_id"], "stop", now=at(1))
+    with pytest.raises(jobs.JobEnded):
+        jobs.github_token(db, team["alice"], job["run_id"], now=at(1))
+    db.execute("""INSERT INTO drafts (project_id, requirement_ids, note, status, created_at, updated_at)
+                  VALUES (:p, 'FR-1', 'please', 'queued', '2026-01-01', '2026-01-01')""", {"p": team["pid"]})
+    db.execute("UPDATE tickets SET status = 'done'")
+    app_env.routes.update(repo_routes(REPO))
+    draft = nxt(db, team["bob"], kinds=["draft"])
+    with pytest.raises(ValueError, match="implement, review or merge"):
+        jobs.github_token(db, team["bob"], draft["run_id"], now=at(2))
+
+
+def test_github_token_app_read_only_and_rate_limit(team, app_env):
+    from _github_fixtures import READ_PERMISSIONS, repo_routes
+
+    db = team["db"]
+    job = _job_token_setup(team, app_env)
+    jobs.github_token(db, team["alice"], job["run_id"], now=at(0))
+    with pytest.raises(jobs.TokenRateLimited):
+        jobs.github_token(db, team["alice"], job["run_id"], now=at(4))
+    jobs.github_token(db, team["alice"], job["run_id"], now=at(5))
+    app_env.installation_permissions = dict(READ_PERMISSIONS)
+    app_env.routes.update(repo_routes(REPO))
+    jobs.release(db, team["alice"], job["run_id"], "again", now=at(6))
+    db.execute("UPDATE tickets SET status = 'todo', claim_run_id = '', claim_user_id = NULL")
+    job2 = nxt(db, team["alice"], now=at(7))
+    with pytest.raises(jobs.AppReadOnly):
+        jobs.github_token(db, team["alice"], job2["run_id"], now=at(7))

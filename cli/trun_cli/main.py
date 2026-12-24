@@ -238,7 +238,8 @@ def logout() -> None:
 @app.command()
 def github(yes: bool = typer.Option(False, "--yes", "-y", help="Run `gh auth setup-git` without asking.")) -> None:
     """Check the GitHub CLI: installed, signed in, and set up as git's credential helper. trun never reads or
-    uploads the token itself; jobs get it from `gh auth token` as GH_TOKEN, only on this machine."""
+    uploads the token itself. Jobs get a short-lived App token from the server when it may write, else
+    `gh auth token` as GH_TOKEN, only on this machine."""
     if gh.gh_bin() is None:
         fail("The GitHub CLI `gh` is not installed. Install it from https://cli.github.com, then run `gh auth login`.")
     ok, message = gh.auth_status()
@@ -597,32 +598,39 @@ def next_job(project: Optional[str] = typer.Option(None, "--project", help="Only
     if job is None:
         say("No job right now.")
         return
-    try:
-        token = gh.token()
-    except gh.GhError as e:
-        try:
-            api.release(str(job["run_id"]), str(e))
-        except ApiError:
-            pass
-        fail(str(e))
-    api.add_secret(token)
     key = jobrun.job_key(job)
     if job["kind"] == "merge":
         runner = jobrun.JobRunner(api, job, settings, threading.Event(), say)
         runner.run()
         return
     ws = Workspace.create(key)
+    github = jobrun.JobToken()
     try:
-        prepared = jobrun.prepare(api, job, ws, token, say)
+        github.start(api, job, ws, say)
+    except (gh.GhError, ApiError) as e:
+        ws.drop_gh()
+        ws.remove()
+        try:
+            api.release(str(job["run_id"]), str(e))
+        except ApiError:
+            pass
+        fail(str(e))
+    try:
+        prepared = jobrun.prepare(api, job, ws, github.token, say, env=github.env(ws, job))
     except jobrun.Released as e:
+        ws.drop_gh()
         ws.remove()
         fail("Released the job: " + str(e))
+    note = github.brief_note(ws)
+    if note:
+        ws.brief.write_text(ws.brief.read_text(encoding="utf-8") + note, encoding="utf-8")
     jobrun.write_json(ws.root / "trun.json", {"run_id": job["run_id"], "pid": 0, "mode": "interactive",
                                               "server": api.server, "key": key, "kind": job["kind"]})
     config.put_run(str(job["run_id"]), {
         "mode": "interactive", "server": api.server, "key": key, "kind": job["kind"], "workspace": str(ws.root),
         "project_id": int((job.get("project") or {}).get("id") or 0), "started_at": time.time(),
         "lease_expires_at": str(job.get("lease_expires_at") or ""), "agent": settings.agent, "config": prepared.cfg,
+        "github_token_expires": github.expires, "run_id": str(job["run_id"]),
     })
     say(ws.brief.read_text(encoding="utf-8"))
     say("\n" + "-" * 72)
@@ -677,6 +685,7 @@ def _keep_lease(api: Any, run_id: str, entry: dict) -> None:
     if entry.get("mode") != "interactive":
         return
     try:
+        jobrun.renew_interactive(api, {**entry, "run_id": run_id})
         result = api.heartbeat(run_id)
         config.put_run(run_id, {"lease_expires_at": str(result.get("lease_expires_at") or "")})
     except ApiError:
@@ -712,7 +721,7 @@ def finish_interactive(run_id: str, entry: dict) -> None:
     if str(entry.get("workspace") or "") and ws_root.is_dir():
         ws = Workspace(ws_root)
         cfg = entry.get("config") if isinstance(entry.get("config"), dict) else None
-        env = jobrun.job_env(ws, {"run_id": run_id}, "")
+        env = jobrun.job_env(ws, {"run_id": run_id})
         try:
             here = Path.cwd().resolve()
             inside = here == ws_root.resolve() or ws_root.resolve() in here.parents
@@ -806,6 +815,7 @@ def heartbeat(key: str = typer.Argument("", help="The ticket key or run id (defa
     run_id, entry = find_run(key)
     api = api_for_run(entry)
     try:
+        jobrun.renew_interactive(api, {**entry, "run_id": run_id})
         result = api.heartbeat(run_id)
     except ApiError as e:
         if e.status in (404, 409) and entry.get("mode") == "interactive":

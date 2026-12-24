@@ -1,8 +1,9 @@
-"""The server's own read-only access to GitHub: a GitHub App.
+"""The server's GitHub App: it reads GitHub, and it mints short-lived tokens for jobs.
 
-The server only ever READS GitHub through this client: repository metadata, file contents, pull requests,
-reviews, comments, check runs and commit statuses. It never opens, reviews, comments on or merges anything;
-people's agents do that with their own tokens.
+The server itself only READS GitHub through this client: repository metadata, file contents, pull requests,
+reviews, comments, check runs and commit statuses. It never opens, reviews, comments on or merges anything.
+Jobs get a separate installation token, limited to that job's repository and gone within the hour; the
+person's own token is the fallback when the installation may only read.
 
 Config (environment or .env):
 - GITHUB_APP_ID: the App's numeric id.
@@ -38,6 +39,15 @@ JWT_BACKDATE_SECONDS = 60
 MAX_PAGES = 30
 PER_PAGE = 100
 USER_AGENT = "ticket-runner-github-app"
+
+# Permissions of a job's installation token: that one repository, contents and pull requests writable.
+JOB_TOKEN_PERMISSIONS = {
+    "contents": "write",
+    "pull_requests": "write",
+    "checks": "read",
+    "statuses": "read",
+    "metadata": "read",
+}
 
 # Tests replace this with an httpx.MockTransport. None uses the real network.
 TRANSPORT: httpx.BaseTransport | None = None
@@ -93,6 +103,19 @@ def install_url(slug: str | None = None) -> str:
     return "" if slug == "" else "https://github.com/apps/" + slug + "/installations/new"
 
 
+def app_bot_login(slug: str | None = None) -> str:
+    """The App's bot account on GitHub (`<slug>[bot]`), or '' when the slug is not set."""
+    slug = _env("GITHUB_APP_SLUG") if slug is None else slug
+    return "" if slug == "" else slug + "[bot]"
+
+
+def permissions_may_write(permissions: Any) -> bool:
+    """True when the installation (or a token) grants contents write and pull requests write."""
+    if not isinstance(permissions, dict):
+        return False
+    return str(permissions.get("contents") or "") == "write" and str(permissions.get("pull_requests") or "") == "write"
+
+
 def clear_token_cache() -> None:
     with _TOKEN_LOCK:
         _TOKEN_CACHE.clear()
@@ -116,7 +139,8 @@ def _next_link(header: str) -> str | None:
 
 
 class GitHubApp:
-    """A read-only client for one GitHub App. Every helper returns plain dicts or lists of dicts."""
+    """A client for one GitHub App. Read helpers return plain dicts or lists of dicts. Job tokens are minted
+    separately and never cached with the read-only installation token."""
 
     def __init__(self, app_id: str, private_key: str, api_url: str = DEFAULT_API_URL, slug: str = "",
                  transport: httpx.BaseTransport | None = None, clock: Callable[[], float] = time.time,
@@ -171,6 +195,18 @@ class GitHubApp:
             _TOKEN_CACHE[key] = (token, expires)
         return token
 
+    def job_installation_token(self, installation_id: int, repository: str) -> dict[str, Any]:
+        """An installation token for one repository, with JOB_TOKEN_PERMISSIONS. Not cached: each job (and each
+        renewal) gets its own. Returns {token, expires_at, permissions}. Raises GitHubAppError."""
+        data = self._call("POST", f"/app/installations/{int(installation_id)}/access_tokens", auth="app",
+                          json_body={"repositories": [str(repository)], "permissions": dict(JOB_TOKEN_PERMISSIONS)})
+        token = data.get("token") if isinstance(data, dict) else None
+        if not isinstance(token, str) or token == "":
+            raise GitHubAppError("GitHub did not return an installation token.")
+        expires = data.get("expires_at") if isinstance(data, dict) else None
+        permissions = data.get("permissions") if isinstance(data, dict) and isinstance(data.get("permissions"), dict) else {}
+        return {"token": token, "expires_at": str(expires or ""), "permissions": permissions}
+
     # --- transport ----------------------------------------------------------------------------------
 
     def _headers(self, auth: str | int) -> dict[str, str]:
@@ -178,11 +214,12 @@ class GitHubApp:
             return {"Authorization": "Bearer " + self.app_jwt()}
         return {"Authorization": "token " + self.installation_token(int(auth))}
 
-    def _send(self, method: str, url: str, auth: str | int, params: dict | None = None) -> httpx.Response:
+    def _send(self, method: str, url: str, auth: str | int, params: dict | None = None,
+              json_body: dict | None = None) -> httpx.Response:
         if not url.startswith("http"):
             url = self.api_url + url
         try:
-            return self._http.request(method, url, params=params, headers=self._headers(auth))
+            return self._http.request(method, url, params=params, json=json_body, headers=self._headers(auth))
         except httpx.HTTPError as e:
             raise GitHubAppError("Could not reach GitHub: " + type(e).__name__ + ".") from None
 
@@ -209,8 +246,9 @@ class GitHubApp:
         except ValueError:
             raise GitHubAppError("GitHub sent something that is not JSON for " + self._what(method, url) + ".") from None
 
-    def _call(self, method: str, path: str, auth: str | int, params: dict | None = None) -> Any:
-        response = self._send(method, path, auth, params)
+    def _call(self, method: str, path: str, auth: str | int, params: dict | None = None,
+              json_body: dict | None = None) -> Any:
+        response = self._send(method, path, auth, params, json_body)
         return self._check(response, method, path)
 
     def _get_or_none(self, path: str, auth: str | int, params: dict | None = None) -> Any:
@@ -240,14 +278,16 @@ class GitHubApp:
     # --- read helpers -------------------------------------------------------------------------------
 
     def find_installation(self, owner: str, repo: str) -> dict | None:
-        """{id, account, repository_selection} of the installation on owner/repo, or None when the App is not
-        installed there."""
+        """{id, account, repository_selection, permissions} of the installation on owner/repo, or None when the
+        App is not installed there."""
         data = self._get_or_none(f"/repos/{owner}/{repo}/installation", "app")
         if not isinstance(data, dict) or not isinstance(data.get("id"), int):
             return None
         account = data.get("account") if isinstance(data.get("account"), dict) else {}
+        permissions = data.get("permissions") if isinstance(data.get("permissions"), dict) else {}
         return {"id": int(data["id"]), "account": str(account.get("login") or ""),
-                "repository_selection": str(data.get("repository_selection") or "")}
+                "repository_selection": str(data.get("repository_selection") or ""),
+                "permissions": {str(k): str(v) for k, v in permissions.items()}}
 
     def repo_info(self, installation_id: int, owner: str, repo: str) -> dict:
         data = self._call("GET", f"/repos/{owner}/{repo}", installation_id)
