@@ -12,7 +12,8 @@ config.toml:
     can = ["browser"]           # set by `trun can`: hands-on review tests this agent can do. Missing: trun finds
                                 # a browser by itself at start. Empty (`trun can --none`): none of them.
     env_keep = ["NAME", "PREFIX_*"]  # extra environment variables jobs may inherit (names or PREFIX_*)
-    sandbox = "auto"            # auto | required | off. auto: use bwrap (Linux) or sandbox-exec (macOS) when present
+    sandbox = "auto"            # auto | required | off. auto: use bwrap (Linux) or sandbox-exec (macOS) when present.
+                                # trun work refuses to start without a working sandbox unless this is "off"
     sandbox_deny = []           # extra paths the sandbox may not read
     sandbox_write = []          # extra paths the sandbox may write
     auto_update = "ask"         # ask | on | off. Whether this server may replace trun on this machine

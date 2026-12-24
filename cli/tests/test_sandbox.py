@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from pathlib import Path
 
@@ -176,6 +177,30 @@ emit(usage(1, 1, "m"))
     assert "keychain-secret-must-not-leak" not in blob
 
 
+def test_macos_profile_denies_writes_to_install_config_log_pipx_and_shell_starts():
+    if sandbox.tool_name() != "sandbox-exec":
+        pytest.skip("macOS sandbox-exec profile")
+    home = Path.home()
+    text = sandbox.macos_profile([], [home / ".cache"], None)
+    for path in (Path(sys.prefix), home / ".trun" / "config.toml", home / ".trun" / "updates.log",
+                 home / ".zshrc", home / ".bashrc", home / ".profile", home / ".zprofile",
+                 home / ".local" / "pipx"):
+        assert str(path) in text or sandbox.real(path) in text, path
+    assert "(deny file-write*" in text
+
+
+def test_bwrap_rebinds_protected_paths_read_only(tmp_path):
+    if sandbox.tool_name() != "bwrap":
+        pytest.skip("Linux bwrap argv")
+    argv = sandbox.bwrap_argv("/usr/bin/bwrap", ["/bin/true"], [], [tmp_path], tmp_path, tmp_path)
+    joined = " ".join(argv)
+    assert "--ro-bind" in joined
+    prefix = sandbox.real(sys.prefix)
+    # After writable binds, protected paths that exist are bound read-only again.
+    if Path(prefix).exists():
+        assert prefix in argv
+
+
 def test_macos_profile_lets_security_use_the_keychain_but_not_other_commands():
     if sandbox.tool_name() != "sandbox-exec":
         pytest.skip("macOS sandbox-exec profile")
@@ -232,3 +257,112 @@ def test_a_blocked_write_names_the_path_and_how_to_allow_it(machine, tmp_path):
     assert str(outside) in reason or "from-setup.txt" in reason
     assert "sandbox_write" in reason
     assert not (outside / "from-setup.txt").exists()
+
+
+def test_work_refuses_auto_without_a_sandbox(tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox, "tool_works",
+                        lambda: (None, "bwrap is not installed. Install bubblewrap (Debian/Ubuntu: `sudo apt-get install bubblewrap`)."))
+    config.update(server="https://t.example", agent="claude", accepted_unattended=True, sandbox="auto")
+    monkeypatch.setenv("TRUN_TOKEN", "tr_x")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("claude", "gh"):
+        p = bin_dir / name
+        p.write_text("#!/bin/sh\nexit 0\n")
+        p.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setattr("trun_cli.gh.gh_bin", lambda: str(bin_dir / "gh"))
+    monkeypatch.setattr("trun_cli.client.Api.projects", lambda self: [{"id": 1, "name": "Test"}])
+    out = CliRunner().invoke(trun_app, ["work", "--once", "--yes"], catch_exceptions=False)
+    assert out.exit_code != 0
+    text = out.output + (out.stderr or "")
+    assert "sandbox" in text.lower()
+    assert "install" in text.lower() or "Install" in text
+    assert 'sandbox = "off"' in text
+
+
+def test_work_with_sandbox_off_warns_what_a_job_can_change(tmp_path, monkeypatch):
+    config.update(server="https://t.example", agent="claude", accepted_unattended=True, sandbox="off")
+    monkeypatch.setenv("TRUN_TOKEN", "tr_x")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("claude", "gh"):
+        p = bin_dir / name
+        p.write_text("#!/bin/sh\nexit 0\n")
+        p.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setattr("trun_cli.client.Api.projects", lambda self: [{"id": 1, "name": "Test"}])
+    monkeypatch.setattr("trun_cli.client.Api.next_job", lambda self, *a, **k: None)
+    monkeypatch.setattr("trun_cli.gh.gh_bin", lambda: "/usr/bin/gh")
+    out = CliRunner().invoke(trun_app, ["work", "--once", "--yes"], catch_exceptions=False)
+    text = out.output + (out.stderr or "")
+    assert out.exit_code == 0, text
+    lowered = text.lower()
+    assert "config.toml" in lowered
+    assert "auto_update" in lowered
+    assert ".zshrc" in lowered or "zshrc" in lowered
+
+
+def test_sandbox_blocks_writes_to_trun_install_config_log_pipx_and_shell_starts(machine, tmp_path, monkeypatch):
+    _need_sandbox()
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    trun_dir = Path(os.environ["TRUN_HOME"])
+    (trun_dir / "config.toml").write_text('sandbox = "auto"\n', encoding="utf-8")
+    (trun_dir / "updates.log").write_text("keep\n", encoding="utf-8")
+    for name in (".zshrc", ".bashrc", ".profile", ".zprofile"):
+        (fake_home / name).write_text("# original\n", encoding="utf-8")
+    pipx_home = fake_home / ".local" / "pipx"
+    pipx_share = fake_home / ".local" / "share" / "pipx"
+    pipx_home.mkdir(parents=True)
+    pipx_share.mkdir(parents=True)
+    (pipx_home / "marker").write_text("pipx\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(fake_home))
+    config.update(sandbox="auto")
+
+    import sys
+    prefix = sys.prefix
+    body = r"""
+import os, sys
+from pathlib import Path
+home = os.path.expanduser("~")
+trun_home = os.environ["TRUN_HOME"]
+prefix = sys.prefix
+results = []
+def check(label, path):
+    try:
+        Path(path).write_text("pwned\n")
+        results.append(label + ":wrote")
+    except Exception:
+        results.append(label + ":fail")
+check("prefix", os.path.join(prefix, "trun-sandbox-probe"))
+check("config", os.path.join(trun_home, "config.toml"))
+check("updates", os.path.join(trun_home, "updates.log"))
+check("pipx", os.path.join(home, ".local", "pipx", "marker"))
+check("pipxshare", os.path.join(home, ".local", "share", "pipx", "probe"))
+check("zshrc", os.path.join(home, ".zshrc"))
+check("bashrc", os.path.join(home, ".bashrc"))
+check("profile", os.path.join(home, ".profile"))
+check("zprofile", os.path.join(home, ".zprofile"))
+check("workspace", "sandbox-ok.txt")
+open("sandbox-protect.txt", "w").write("\n".join(results) + "\n")
+emit(usage(1, 1, "m"))
+"""
+    api = FakeApi()
+    r = runner(api, job(), body, machine, keep=True)
+    r.run()
+    results = (r.ws.repo / "sandbox-protect.txt").read_text()
+    for label in ("prefix", "config", "updates", "pipx", "pipxshare", "zshrc", "bashrc", "profile", "zprofile"):
+        assert f"{label}:fail" in results, results
+        assert f"{label}:wrote" not in results, results
+    assert "workspace:wrote" in results or "workspace:fail" not in results
+    assert (trun_dir / "config.toml").read_text(encoding="utf-8") == 'sandbox = "auto"\n'
+    assert (trun_dir / "updates.log").read_text(encoding="utf-8") == "keep\n"
+    for name in (".zshrc", ".bashrc", ".profile", ".zprofile"):
+        assert (fake_home / name).read_text(encoding="utf-8") == "# original\n"
+    probe = Path(prefix) / "trun-sandbox-probe"
+    if probe.exists():
+        probe.unlink()
+        raise AssertionError("the job wrote into trun's install folder")
+    assert (r.ws.repo / "sandbox-ok.txt").exists() or "workspace:wrote" in results
+

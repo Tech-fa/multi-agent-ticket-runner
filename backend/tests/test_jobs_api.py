@@ -251,3 +251,28 @@ def test_review_wait_says_when_no_connected_agent_can_do_the_test(client, shop):
                                                "can": ["browser"]}, headers=b).status_code == 204
     wait = _board_card(client, shop, a)["review_wait"]
     assert wait == "Waiting for a reviewer: the next free agent takes it."
+
+
+def test_an_open_run_can_report_on_the_previous_cli_but_cannot_take_a_new_job(client, shop):
+    """After the server starts expecting a newer trun, a run that is already open still reports."""
+    import os
+    from pathlib import Path
+
+    a = {**shop["alice"]["h"], "User-Agent": "trun/0.1.0"}
+    job = client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude"},
+                      headers=shop["alice"]["h"]).json()
+    folder = Path(os.environ["TICKET_RUNNER_ROOT"]) / "cli-dist"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "trun-0.2.0-py3-none-any.whl").write_bytes(b"wheel 0.2.0")
+    refused = client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude"}, headers=a)
+    assert refused.status_code == 426
+    beat = client.post(f"/api/jobs/{job['run_id']}/heartbeat", json={}, headers=a)
+    assert beat.status_code == 200, beat.text
+    log = client.post(f"/api/jobs/{job['run_id']}/log", json={"lines": ["still uploading"]}, headers=a)
+    assert log.status_code == 200, log.text
+    shop["fake"].routes.update(pr_routes(pr_obj(body="## Testing\n\n`npm test`\n"),
+                                         files=[{"filename": "x.py", "status": "added"}],
+                                         checks=[check("test", "success")]))
+    reported = client.post(f"/api/jobs/{job['run_id']}/report",
+                           json={"kind": "done", "pr_urls": [PR], "test_cmd": "npm test"}, headers=a)
+    assert reported.status_code == 200, reported.text
