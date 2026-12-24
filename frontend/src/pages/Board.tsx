@@ -1,10 +1,11 @@
-// The board: banners, the epic bar, columns (including Human approval), and the ticket, import and stop dialogs. Polls every 10 s,
+// The board: banners, filters, columns (including Human approval), and the ticket, import and stop dialogs. Polls every 10 s,
 // since agents pick up tickets at any time.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, messageOf, seg } from '../api'
+import { BoardFilters } from '../components/BoardFilters'
 import { DesignBanner } from '../components/Design'
 import { Dialog } from '../components/Dialog'
 import { GetStarted } from '../components/GetStarted'
@@ -89,6 +90,15 @@ export function BoardPage() {
     placeholderData: (prev) => prev,
   })
   const data = board.data
+  // Ticket search looks at the whole board, even while an epic filter hides some cards.
+  const allTicketsBoard = useQuery({
+    queryKey: ['board', projectId, ''],
+    queryFn: () => api.get<Board>(`/api/projects/${projectId}/board`, { epic: '' }),
+    enabled: projectId > 0 && epic !== '',
+    refetchInterval: holdRefresh ? false : 10_000,
+    refetchOnWindowFocus: !holdRefresh,
+    placeholderData: (prev) => prev,
+  })
   const project = data?.project
   // While the design ticket is open, every other to-do ticket waits on it (the server hands out only that one).
   const design = useDesign(projectId).data?.design
@@ -301,21 +311,13 @@ export function BoardPage() {
             canEdit={canEdit}
           />
           {(data.agents?.connected ?? 0) > 0 && <AgentsBar agents={data.agents} />}
-          {data.epics.length > 0 && (
-            <nav className="epic-bar" aria-label="Epics">
-              <Link to={`/projects/${projectId}/board`} aria-current={data.epic_filter === '' ? 'page' : undefined}>All</Link>
-              {data.epics.map((e) => (
-                <Link
-                  key={e.id}
-                  to={`/projects/${projectId}/board?epic=${encodeURIComponent(e.id)}`}
-                  aria-current={data.epic_filter === e.id ? 'page' : undefined}
-                  title={e.description !== '' ? e.description : undefined}
-                >
-                  <span className="epic-link" data-hue={e.hue}>{e.id}</span> {e.name} <span className="count">{e.done}/{e.total}</span>
-                </Link>
-              ))}
-            </nav>
-          )}
+          <BoardFilters
+            projectId={projectId}
+            epics={data.epics}
+            epicFilter={data.epic_filter}
+            tickets={(epic !== '' ? (allTicketsBoard.data ?? data) : data).columns.flatMap((col) => col.tickets.map((t) => ({ key: t.key, summary: t.summary })))}
+            onOpenTicket={(key) => setQuery({ edit: key })}
+          />
           {design && <DesignBanner projectId={projectId} design={design} />}
           <NeedsYou
             projectId={projectId}
