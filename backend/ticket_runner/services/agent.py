@@ -29,6 +29,7 @@ from .prverify import (
 from .cypress import cypress_prompt_block
 from .review import review_comments_prompt
 from .tickets import load_ticket
+from .untrusted import wrap_untrusted
 from .workitems import project_skill_path, ticket_dependencies, work_item_prompt_block
 
 
@@ -134,11 +135,16 @@ def ticket_prompt_blocks(ticket: dict, remote: bool = False) -> dict[str, str]:
     API briefs. remote=True leaves out server paths: the chat block names no log file and attachments are
     listed with their API URL (ticket["attachments"] items carry "url" instead of "path")."""
     key = to_str(ticket["ticket_key"])
+    author = trim(to_str(_get(ticket, "author_login")))
     previous = trim(to_str(_get(ticket, "help_note")))
     previous_block = (
         ""
         if previous == ""
-        else f"\nThis ticket was run before and stopped. Why it stopped, and the details people added since (follow them):\n{previous}\n\nThe branch or a pull request may already exist. Follow the skill's re-run rules.\n"
+        else (
+            "\nThis ticket was run before and stopped. Why it stopped, and the details people added since (follow them):\n"
+            + wrap_untrusted("earlier-agent-notes", previous, author="earlier agents and people")
+            + "\n\nThe branch or a pull request may already exist. Follow the skill's re-run rules.\n"
+        )
     )
     chat_block = ticket_chat_prompt(key, with_path=not remote)
     review_block = ""
@@ -152,6 +158,8 @@ def ticket_prompt_blocks(ticket: dict, remote: bool = False) -> dict[str, str]:
             review_block += "\n" + comment_block
     summary = to_str(ticket["summary"])
     description = to_str(ticket["description"])
+    if description != "":
+        description = wrap_untrusted("ticket-text", description, author=author)
     attachment_block = ""
     files = _get(ticket, "attachments", [])
     if isinstance(files, dict):
@@ -164,11 +172,15 @@ def ticket_prompt_blocks(ticket: dict, remote: bool = False) -> dict[str, str]:
             where = to_str(_get(file, "url")) if remote else to_str(_get(file, "path"))
             lines.append("- " + to_str(_get(file, "filename")) + " (" + where + ")")
         if lines:
-            attachment_block = "\nAttachments, read these files, they are part of the ticket:\n" + "\n".join(lines) + "\n"
+            attachment_block = (
+                "\nAttachments, read these files, they are part of the ticket:\n"
+                + wrap_untrusted("attachments", "\n".join(lines), author="ticket attachments")
+                + "\n"
+            )
     work_item_block = ""
     work_item = ticket.get("work_item")
     if isinstance(work_item, dict) and isinstance(work_item.get("spec"), dict):
-        work_item_block = "\n" + work_item_prompt_block(
+        spec_text = work_item_prompt_block(
             work_item["spec"],
             work_item["epic"] if isinstance(work_item.get("epic"), dict) else None,
             work_item["meta"] if isinstance(work_item.get("meta"), dict) else {},
@@ -181,16 +193,18 @@ def ticket_prompt_blocks(ticket: dict, remote: bool = False) -> dict[str, str]:
             if isinstance(ac, dict) and ac.get("id") is not None:
                 ac_ids.append(to_str(ac["id"]))
         if ac_ids:
-            work_item_block += (
+            spec_text += (
                 "\nThe pull request body must have a `## Acceptance criteria` section that names every criterion ("
                 + ", ".join(ac_ids)
                 + ") and says which test, eval, benchmark or checklist verifies it and the measured result. The report command refuses done without it.\n"
             )
+        work_item_block = "\n" + wrap_untrusted("work-item", spec_text, author=author or "the backlog") + "\n"
     dependency_line = ""
     if work_item_block == "":
         deps = ticket_dependencies(ticket)
         if deps:
             dependency_line = "\nDepends on (done before this ticket starts): " + ", ".join(deps) + ".\n"
+    bug = bug_prompt_block(ticket)
     return {
         "summary": summary,
         "description": description,
@@ -200,7 +214,7 @@ def ticket_prompt_blocks(ticket: dict, remote: bool = False) -> dict[str, str]:
         "attachments": attachment_block,
         "work_item": work_item_block,
         "dependencies": dependency_line,
-        "bug": bug_prompt_block(ticket),
+        "bug": "" if bug == "" else wrap_untrusted("bug-reference", bug.strip("\n"), author="the referenced ticket") + "\n",
     }
 
 
@@ -315,7 +329,7 @@ def agent_command(config: dict, ticket: dict) -> list[str]:
         f"Summary: {summary}\n\n"
         f"Description:\n{description}\n"
         + dependency_line
-        + bug_prompt_block(ticket)
+        + blocks["bug"]
         + work_item_block
         + document_block
         + skill_block
@@ -442,7 +456,11 @@ def ticket_chat_prompt(key: str, with_path: bool = True) -> str:
     if omitted:
         body = "Earlier messages were omitted. Continue from the latest part:\n\n" + body
     where = f" The full log is {path}." if with_path else ""
-    return f"\nEarlier conversation for this ticket. Continue from it. Do not start the ticket over.{where}\n\n{body}\n"
+    return (
+        f"\nEarlier conversation for this ticket. Continue from it. Do not start the ticket over.{where}\n\n"
+        + wrap_untrusted("conversation", body, author="earlier agents and people")
+        + "\n"
+    )
 
 
 def agent_shell(config: dict, ticket: dict) -> str:

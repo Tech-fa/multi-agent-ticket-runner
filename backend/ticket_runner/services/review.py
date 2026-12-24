@@ -512,8 +512,20 @@ def review_comments_prompt(text: str) -> str:
             break
     if not lines:
         return ""
+    from .untrusted import wrap_untrusted
+
+    authors = []
+    for row in pr_comments_list(text):
+        if not review_comment_is_feedback(row):
+            continue
+        name = trim(to_str(row.get("author") or ""))
+        if name != "" and name not in authors:
+            authors.append(name)
+        if len(authors) >= 20:
+            break
     return (
         "Review comments on the open pull request. Address every one. They are saved on this ticket, and they are"
         " why it is back in to-do. Keep the same branch and update the same pull request.\n"
-        + "\n".join(lines) + "\n"
+        + wrap_untrusted("review-comments", "\n".join(lines), author=", ".join(authors))
+        + "\n"
     )

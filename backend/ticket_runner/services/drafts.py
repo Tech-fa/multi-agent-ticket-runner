@@ -33,6 +33,7 @@ from .reqcatalog import requirement_catalogue
 from .tickets import (apply_ticket_edit, insert_parsed_ticket, list_tickets, new_ticket_row, parse_ticket_form,
                       require_editable, ticket_input_from_row, tickets_by_key)
 from .watchdog import pid_matches, stop_process
+from .untrusted import wrap_untrusted
 from .workitems import criterion_covers, item_requirement_ids, list_epics, ticket_spec, work_item_meta
 
 DRAFT_OPEN_STATUSES = ["queued", "running", "ready", "failed"]
@@ -156,17 +157,19 @@ def draft_context_markdown(db: Connection, project: dict, draft: dict, remote: b
     lines.append("")
     lines.append("## Requirements to deliver")
     lines.append("")
+    req_lines = []
     for id in draft_requirement_ids(draft):
         req = catalogue.get(id, {})
         source = get(req, "source", "")
         tags = [t for t in (to_str(get(req, "kind", "")), to_str(get(req, "priority", "")),
                             "source: " + to_str(source) if source != "" else "") if t not in ("", "0")]
-        lines.append("- **" + id + "**" + ("" if not tags else " (" + ", ".join(tags) + ")") + ": " + to_str(get(req, "text", "")))
+        req_lines.append("- **" + id + "**" + ("" if not tags else " (" + ", ".join(tags) + ")") + ": " + to_str(get(req, "text", "")))
+    lines.append(wrap_untrusted("untrusted-text", "\n".join(req_lines), author="the requirements") if req_lines else "")
     note = trim(to_str(get(draft, "note", "")))
     if note != "":
-        lines += ["", "## Note from the person who asked", "", note]
-    lines += ["", "## Existing tickets of this project", "",
-              "Key | status | epic | title | requirements | criteria", "--- | --- | --- | --- | --- | ---"]
+        lines += ["", "## Note from the person who asked", "",
+                  wrap_untrusted("untrusted-text", note, author="the person who asked")]
+    ticket_lines = ["Key | status | epic | title | requirements | criteria", "--- | --- | --- | --- | --- | ---"]
     for ticket in list_tickets(db, project_id):
         spec = ticket_spec(ticket) or {}
         acs = []
@@ -174,7 +177,7 @@ def draft_context_markdown(db: Connection, project: dict, draft: dict, remote: b
             if is_array(ac) and coerce.isset(ac, "id"):
                 covers = criterion_covers(ac)
                 acs.append(to_str(ac["id"]) + ("" if not covers else " (" + " ".join(covers) + ")"))
-        lines.append(" | ".join([
+        ticket_lines.append(" | ".join([
             to_str(ticket["ticket_key"]),
             to_str(ticket["status"]),
             to_str(get(ticket, "epic", "")),
@@ -182,16 +185,20 @@ def draft_context_markdown(db: Connection, project: dict, draft: dict, remote: b
             " ".join(item_requirement_ids(spec)),
             ", ".join(acs),
         ]))
+    lines += ["", "## Existing tickets of this project", "",
+              wrap_untrusted("untrusted-text", "\n".join(ticket_lines), author="existing tickets")]
     epics = list_epics(db, project_id)
     if epics:
-        lines += ["", "## Epics", ""]
+        epic_lines = []
         for epic in epics.values():
             description = to_str(epic["description"])
-            lines.append("- " + to_str(epic["epic_id"]) + " " + to_str(epic["name"]) + (": " + description if description != "" else ""))
+            epic_lines.append("- " + to_str(epic["epic_id"]) + " " + to_str(epic["name"]) + (": " + description if description != "" else ""))
+        lines += ["", "## Epics", "", wrap_untrusted("untrusted-text", "\n".join(epic_lines), author="the backlog")]
     for key, title in (("conventions", "Backlog conventions"), ("global_definition_of_done", "Global definition of done"), ("tech_stack", "Tech stack")):
         value = trim(to_str(meta.get(key, "")))
         if value not in ("", "{}", "[]"):
-            lines += ["", "## " + title, "", "```json", value, "```"]
+            lines += ["", "## " + title, "",
+                      wrap_untrusted("untrusted-text", "```json\n" + value + "\n```", author="the backlog")]
     docs = [] if remote else materialize_project_documents(db, project_id)
     if docs:
         lines += ["", "## Project documents (read the knowledge documents before drafting)", ""]
