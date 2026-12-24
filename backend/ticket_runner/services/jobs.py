@@ -1348,9 +1348,11 @@ def _latest_reviews(reviews: list[dict]) -> dict[str, dict]:
     return out
 
 
-def _app_comments(client: Any, inst: int, owner: str, name: str, number: int, reviews: list[dict]) -> list[dict]:
+def _app_comments(client: Any, inst: int, owner: str, name: str, number: int, reviews: list[dict],
+                  members: set[str] | None = None) -> list[dict]:
     from .github_app import GitHubAppError
     from .github_sync import comment_from_github
+    from .review import comment_author_may_write
 
     rows = [c for c in (comment_from_github(r, "review") for r in reviews) if c]
     try:
@@ -1359,7 +1361,7 @@ def _app_comments(client: Any, inst: int, owner: str, name: str, number: int, re
         rows += [c for c in (comment_from_github(r, "comment") for r in client.issue_comments(inst, owner, name, number)) if c]
     except GitHubAppError:
         pass
-    return rows
+    return [c for c in rows if comment_author_may_write(c, members)]
 
 
 def report_review(db: Connection, user: dict, run_id: str, outcome: str, merged: bool = False, note: str = "",
@@ -1374,6 +1376,7 @@ def report_review(db: Connection, user: dict, run_id: str, outcome: str, merged:
       back to to-do ahead of the queue with the comments stored, the original author's agent first."""
     from .github_app import GitHubAppError
     from .github_sync import upsert_pr
+    from .members import approved_logins
     from .review import merge_pr_comments, pr_comments_list, review_comments_json, review_time_unix
 
     now = _utc(now)
@@ -1424,7 +1427,8 @@ def report_review(db: Connection, user: dict, run_id: str, outcome: str, merged:
                 problems.append(url + " was not found on GitHub.")
                 continue
             prs.append(pr)
-            comments = _app_comments(client, inst, owner, name, parsed[1], reviews)
+            comments = _app_comments(client, inst, owner, name, parsed[1], reviews,
+                                     approved_logins(db, int(project["id"])))
             live_comments += comments
             mine = _latest_reviews(reviews).get(login)
             head_sha = str((pr.get("head") or {}).get("sha") or "")
@@ -1474,7 +1478,9 @@ def report_review(db: Connection, user: dict, run_id: str, outcome: str, merged:
                        {"now": stamp, "u": int(user["id"]), "sha": sha, "id": int(ticket["id"])})
             result, status = "approved", "in_review"
         else:
-            comments = merge_pr_comments(pr_comments_list(to_str(ticket.get("pr_comments") or "")), live_comments)
+            members = approved_logins(db, int(project["id"]))
+            comments = merge_pr_comments(pr_comments_list(to_str(ticket.get("pr_comments") or ""), members),
+                                         live_comments, members)
             if note:
                 comments.append({"id": "note:" + run_id, "author": login, "body": note, "created_at": stamp,
                                  "url": "", "kind": "comment", "state": ""})
@@ -1482,7 +1488,7 @@ def report_review(db: Connection, user: dict, run_id: str, outcome: str, merged:
             db.execute(f"""UPDATE tickets SET status = 'todo', pr_comments = :c, claim_boost = :boost, queue_order = NULL,
                            review_rounds = COALESCE(review_rounds, 0) + 1, ci_state = '', {CLEAR_REVIEWER},
                            updated_at = :now WHERE id = :id""",
-                       {"c": review_comments_json(comments), "boost": boost, "now": stamp, "id": int(ticket["id"])})
+                       {"c": review_comments_json(comments, members), "boost": boost, "now": stamp, "id": int(ticket["id"])})
             _place_returned_todo(db, key)
             result, status = "changes_requested", "todo"
         _close_run(db, run_id, result, now, note)
@@ -1706,10 +1712,11 @@ def ci_verdict(checks: dict, required: list[str]) -> tuple[str, list[str]]:
     return "pending", []
 
 
-def _feedback_after_epoch(ticket: dict, row: dict, ignore: set[str]) -> list[dict]:
+def _feedback_after_epoch(ticket: dict, row: dict, ignore: set[str], members: set[str] | None = None) -> list[dict]:
     """Comments that send the ticket back (review_once's rules): a person's comment or changes-requested review
-    after the review epoch. The PR author's own comments and the active reviewer's do not count."""
-    from .review import review_comment_is_feedback, review_time_unix
+    after the review epoch. The PR author's own comments and the active reviewer's do not count.
+    Only people who may write to the repository (or approved project members) count."""
+    from .review import comment_author_may_write, review_comment_is_feedback, review_time_unix
 
     epoch = review_time_unix(to_str(ticket.get("review_epoch") or ""))
     if epoch == 0:
@@ -1718,16 +1725,62 @@ def _feedback_after_epoch(ticket: dict, row: dict, ignore: set[str]) -> list[dic
     for c in row.get("comments") or []:
         if str(c.get("author") or "").lower() in ignore:
             continue
+        if not comment_author_may_write(c, members):
+            continue
         if review_comment_is_feedback(c) and review_time_unix(to_str(c.get("created_at") or "")) > epoch:
             out.append(c)
     for login, review in ((row.get("reviews") or {}).get("by_user") or {}).items():
         if str(login).lower() in ignore or review.get("state") != "CHANGES_REQUESTED":
             continue
+        if not comment_author_may_write({"author": login, "author_association": review.get("author_association")}, members):
+            continue
         if review_time_unix(to_str(review.get("submitted_at") or "")) > epoch:
             out.append({"id": "review-state:" + str(login), "author": str(login), "body": "Changes requested.",
                         "created_at": str(review.get("submitted_at") or ""), "url": "", "kind": "review",
-                        "state": "CHANGES_REQUESTED"})
+                        "state": "CHANGES_REQUESTED",
+                        "author_association": str(review.get("author_association") or "")})
     return out
+
+
+def note_ignored_pr_comments(db: Connection, repo: str, number: int, comments: list[dict]) -> None:
+    """History for comments that may not instruct an agent. One event per ticket and comment id."""
+    from .members import approved_logins
+    from .review import comment_author_may_write, review_comment_worth_storing, ticket_pr_list
+
+    url = f"https://github.com/{repo}/pull/{number}".lower()
+    projects = fetch_all(db, "SELECT id FROM projects WHERE github_repo <> '' AND lower(github_repo) = lower(:r)",
+                         {"r": repo})
+    for project in projects:
+        pid = int(project["id"])
+        members = approved_logins(db, pid)
+        tickets = fetch_all(db, "SELECT ticket_key, pr_urls FROM tickets WHERE project_id = :p AND pr_urls <> ''",
+                            {"p": pid})
+        for ticket in tickets:
+            if url not in [u.lower().rstrip("/") for u in ticket_pr_list(to_str(ticket.get("pr_urls") or ""))]:
+                continue
+            key = str(ticket["ticket_key"])
+            seen = set()
+            for event in fetch_all(db, "SELECT detail FROM events WHERE ticket_key = :k AND kind = 'ignored_comment'",
+                                   {"k": key}):
+                try:
+                    detail = json.loads(str(event.get("detail") or "{}"))
+                except ValueError:
+                    detail = {}
+                if isinstance(detail, dict) and detail.get("id"):
+                    seen.add(str(detail["id"]))
+            for comment in comments:
+                if not isinstance(comment, dict) or comment.get("bot"):
+                    continue
+                if not review_comment_worth_storing(comment) and not str(comment.get("body") or "").strip():
+                    continue
+                if comment_author_may_write(comment, members):
+                    continue
+                cid = str(comment.get("id") or "")
+                login = str(comment.get("author") or "")
+                if cid == "" or cid in seen or login == "":
+                    continue
+                log_event(db, pid, key, None, "ignored_comment", {"login": login, "id": cid})
+                seen.add(cid)
 
 
 def on_pr_state_changed(db: Connection, row: dict, now: datetime | None = None) -> None:
@@ -1752,6 +1805,7 @@ def on_pr_state_changed(db: Connection, row: dict, now: datetime | None = None) 
 def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -> str:
     """Apply the pull request state to one in-review ticket. Returns what happened ('' for nothing)."""
     from .github_sync import pr_state_row
+    from .members import approved_logins
     from .review import merge_pr_comments, pr_comments_list, review_comments_json, ticket_pr_list
 
     now = _utc(now)
@@ -1801,14 +1855,17 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
         if reviewer:
             ignore.add(reviewer.lower())
         ignore.discard("")
-        feedback = [c for r in rows for c in _feedback_after_epoch(ticket, r, ignore)]
+        members = approved_logins(db, pid)
+        for r in rows:
+            note_ignored_pr_comments(db, str(r.get("repo") or ""), int(r.get("number") or 0), r.get("comments") or [])
+        feedback = [c for r in rows for c in _feedback_after_epoch(ticket, r, ignore, members)]
         if feedback:
-            comments = merge_pr_comments(pr_comments_list(to_str(ticket.get("pr_comments") or "")),
-                                         [c for r in rows for c in r.get("comments") or []] + feedback)
+            comments = merge_pr_comments(pr_comments_list(to_str(ticket.get("pr_comments") or ""), members),
+                                         [c for r in rows for c in r.get("comments") or []] + feedback, members)
             boost = to_int(ticket.get("claim_boost") or 0) or int(time.time())
             db.execute(f"""UPDATE tickets SET status = 'todo', pr_comments = :c, claim_boost = :boost, queue_order = NULL,
                            ci_state = '', {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, updated_at = :now WHERE id = :id""",
-                       {"c": review_comments_json(comments), "boost": boost, "now": stamp, "id": int(ticket["id"])})
+                       {"c": review_comments_json(comments, members), "boost": boost, "now": stamp, "id": int(ticket["id"])})
             _place_returned_todo(db, key)
             _close_review_run(db, ticket, "changes_requested_by_others", now)
             log_event(db, pid, key, None, "changes_requested", {"by": sorted({str(c.get("author")) for c in feedback})})

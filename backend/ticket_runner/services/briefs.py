@@ -91,7 +91,10 @@ def _blocks(db: Connection, ticket: dict, review: bool = False) -> tuple[str, st
     source = _ticket_for_blocks(db, ticket)
     if review:
         source["pr_urls"] = ""  # the reviewer's brief names the pull request itself
-    b = ticket_prompt_blocks(source, remote=True)
+    from .members import approved_logins
+
+    members = approved_logins(db, to_int(ticket.get("project_id") or 0))
+    b = ticket_prompt_blocks(source, remote=True, members=members)
     parts = [b["dependencies"], b["bug"], b["work_item"], b["attachments"]]
     if not review:
         parts += [b["previous"], b["chat"], b["review"]]

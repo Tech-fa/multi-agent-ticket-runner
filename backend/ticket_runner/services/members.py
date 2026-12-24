@@ -54,6 +54,13 @@ def visible_project_ids(db: Connection, user: dict) -> set[int] | None:
     return {int(r["project_id"]) for r in rows}
 
 
+def approved_logins(db: Connection, project_id: int) -> set[str]:
+    """GitHub logins of the project's approved owners and members, lowercased."""
+    rows = fetch_all(db, """SELECT u.login FROM project_members m JOIN users u ON u.id = m.user_id
+                            WHERE m.project_id = :p AND m.status = 'approved'""", {"p": int(project_id)})
+    return {str(r["login"]).lower() for r in rows if r.get("login")}
+
+
 def user_memberships(db: Connection, user_id: int) -> list[dict]:
     """The user's memberships that still mean something (not left), newest first, with the project name."""
     rows = fetch_all(

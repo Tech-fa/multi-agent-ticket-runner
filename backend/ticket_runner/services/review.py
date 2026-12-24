@@ -43,6 +43,26 @@ def review_author_is_bot(author: dict) -> bool:
     return login != "" and login.endswith("[bot]")
 
 
+# GitHub associations that mean the author may write to the repository.
+WRITE_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+
+
+def comment_author_may_write(row: dict, members: set[str] | None = None) -> bool:
+    """True when this comment may be treated as instructions for an agent.
+
+    members is None on the legacy local-review path, which has no GitHub association: keep those comments.
+    On a GitHub project, OWNER, MEMBER and COLLABORATOR count, and so does an approved project member.
+    """
+    if members is None:
+        return True
+    assoc = upper(to_str(row.get("author_association") if row.get("author_association") is not None else
+                         row.get("authorAssociation") if row.get("authorAssociation") is not None else ""))
+    if assoc in WRITE_ASSOCIATIONS:
+        return True
+    login = lower(trim(to_str(row.get("author") if row.get("author") is not None else "")))
+    return login != "" and login in members
+
+
 def review_store_comment(row: dict) -> dict:
     state = upper(to_str(row.get("state") if row.get("state") is not None else ""))
     body = trim(to_str(row.get("body") if row.get("body") is not None else ""))
@@ -51,7 +71,7 @@ def review_store_comment(row: dict) -> dict:
     url = to_str(row.get("url") if row.get("url") is not None else "")
     if not url.startswith("https://"):
         url = ""
-    return {
+    stored = {
         "id": to_str(row.get("id") if row.get("id") is not None else ""),
         "author": to_str(row.get("author") if row.get("author") is not None else ""),
         "body": body,
@@ -60,6 +80,11 @@ def review_store_comment(row: dict) -> dict:
         "kind": to_str(row.get("kind") if row.get("kind") is not None else "comment"),
         "state": state,
     }
+    assoc = to_str(row.get("author_association") if row.get("author_association") is not None else
+                   row.get("authorAssociation") if row.get("authorAssociation") is not None else "")
+    if assoc != "":
+        stored["author_association"] = assoc
+    return stored
 
 
 def _empty(value: Any) -> bool:
@@ -89,13 +114,15 @@ def _strcmp(a: str, b: str) -> int:
     return (ab > bb) - (ab < bb)
 
 
-def merge_pr_comments(stored: list, live: list) -> list[dict]:
+def merge_pr_comments(stored: list, live: list, members: set[str] | None = None) -> list[dict]:
     by_id: dict[str, dict] = {}
     for row in list(stored) + list(live):
         if not isinstance(row, dict) or not _empty(row.get("bot")):
             continue
         stored_row = review_store_comment(row)
         if not review_comment_worth_storing(stored_row):
+            continue
+        if not comment_author_may_write(stored_row, members):
             continue
         # PHP array keys: a numeric id string becomes an int key, but order and lookup are the same.
         by_id[stored_row["id"]] = stored_row
@@ -110,7 +137,7 @@ def merge_pr_comments(stored: list, live: list) -> list[dict]:
     return all_rows
 
 
-def pr_comments_list(text: str) -> list[dict]:
+def pr_comments_list(text: str, members: set[str] | None = None) -> list[dict]:
     text = trim(text)
     if text == "":
         return []
@@ -123,11 +150,11 @@ def pr_comments_list(text: str) -> list[dict]:
     if not isinstance(data, list):
         return []
     rows = [row for row in data if isinstance(row, dict)]
-    return merge_pr_comments(rows, [])
+    return merge_pr_comments(rows, [], members)
 
 
-def review_comments_json(comments: list) -> str:
-    comments = merge_pr_comments(comments, [])
+def review_comments_json(comments: list, members: set[str] | None = None) -> str:
+    comments = merge_pr_comments(comments, [], members)
     if not comments:
         return ""
     return json_encode(comments, unescaped_slashes=True, unescaped_unicode=True)
@@ -487,10 +514,10 @@ def review_once(
     return ", ".join(notes)
 
 
-def review_comments_prompt(text: str) -> str:
+def review_comments_prompt(text: str, members: set[str] | None = None) -> str:
     """Text for the agent prompt. Empty when there is nothing to address."""
     lines: list[str] = []
-    for row in pr_comments_list(text):
+    for row in pr_comments_list(text, members):
         if not review_comment_is_feedback(row):
             continue
         body = trim(to_str(row.get("body") or ""))
