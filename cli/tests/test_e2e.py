@@ -137,7 +137,9 @@ def world(client, app_env, tmp_path, monkeypatch):  # noqa: F811
         return c
 
     monkeypatch.setattr(trun_client, "HTTP_FACTORY", factory)
-    config.update(server=SERVER, agent="claude", heartbeat_seconds=0.5, log_seconds=0.3, accepted_unattended=True)
+    config.update(server=SERVER, agent="claude", heartbeat_seconds=0.5, log_seconds=0.3, accepted_unattended=True,
+                  env_keep=["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
+                            "FAKE_TRACE"])
 
     def run_rows():
         conn = open_database()

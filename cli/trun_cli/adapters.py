@@ -103,8 +103,20 @@ class Adapter:
     def argv(self, binary: str, prompt: str, flags: list[str] | None = None, extra: list[str] | None = None) -> list[str]:
         raise NotImplementedError
 
-    def env(self) -> dict[str, str]:
-        return {}
+    sign_in: tuple[str, ...] = ()
+    sign_in_prefixes: tuple[str, ...] = ()
+
+    def env(self, base: dict | None = None) -> dict[str, str]:
+        """The variables this agent needs to sign in, copied from the person's environment."""
+        source = os.environ if base is None else base
+        out: dict[str, str] = {}
+        for name, value in source.items():
+            key = str(name)
+            if key == "TRUN_TOKEN":
+                continue
+            if key in self.sign_in or key.startswith(self.sign_in_prefixes):
+                out[key] = str(value)
+        return out
 
     # --- MCP servers (browser check at start; list commands only, never a prompt) -----------------------------
 
@@ -147,6 +159,8 @@ class ClaudeAdapter(Adapter):
 
     name = "claude"
     bins = ("claude",)
+    sign_in = ("ANTHROPIC_API_KEY",)
+    sign_in_prefixes = ("CLAUDE_",)
     default_flags = ["--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions"]
     verified = "claude 2.1.349 --help: -p/--print, --output-format stream-json, --verbose, --permission-mode bypassPermissions"
 
@@ -262,6 +276,7 @@ class CursorAdapter(Adapter):
 
     name = "cursor"
     bins = ("cursor-agent", "agent")
+    sign_in = ("CURSOR_API_KEY",)
     default_flags = ["--force", "--trust", "--output-format", "stream-json"]
     verified = "cursor-agent 2026.12.14 --help: -p/--print, --output-format stream-json, -f/--force, --trust"
 
@@ -326,6 +341,8 @@ class CodexAdapter(Adapter):
 
     name = "codex"
     bins = ("codex",)
+    sign_in = ("OPENAI_API_KEY",)
+    sign_in_prefixes = ("CODEX_",)
     default_flags = ["--json", "--dangerously-bypass-approvals-and-sandbox"]
     verified = "codex-cli 0.44.0 exec --help: --json, --dangerously-bypass-approvals-and-sandbox"
 
