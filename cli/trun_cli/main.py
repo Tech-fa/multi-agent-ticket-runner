@@ -627,6 +627,7 @@ def next_job(project: Optional[str] = typer.Option(None, "--project", help="Only
     github = jobrun.JobToken()
     try:
         github.start(api, job, ws, say)
+        jobrun.arm_job_scrubbing(api, github.env(ws, job))
     except (gh.GhError, ApiError) as e:
         ws.drop_gh()
         ws.remove()
@@ -728,7 +729,17 @@ def api_for_run(entry: dict) -> Any:
     ws_root = Path(str(entry.get("workspace") or ""))
     if entry.get("mode") == "work" and str(entry.get("workspace") or "") and parent_alive(ws_root):
         return RelayApi(ws_root, str(entry.get("server") or ""))
-    return api_from_config(server=str(entry.get("server") or ""))
+    api = api_from_config(server=str(entry.get("server") or ""))
+    ws_root = Path(str(entry.get("workspace") or ""))
+    env = jobrun.job_env(jobrun.Workspace(ws_root) if ws_root.is_dir() else None,
+                         {"run_id": str(entry.get("run_id") or "")})
+    env.update(os.environ)
+    jobrun.arm_job_scrubbing(api, env)
+    if ws_root.is_dir():
+        token = gh.read_hosts_token(ws_root / "gh")
+        if token:
+            api.add_secret(token)
+    return api
 
 
 def _keep_lease(api: Any, run_id: str, entry: dict) -> None:

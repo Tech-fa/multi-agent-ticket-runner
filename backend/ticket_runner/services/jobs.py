@@ -884,15 +884,27 @@ def append_log(db: Connection, user: dict, run_id: str, lines: Any, now: datetim
         raise JobEnded("This job has ended (" + (to_str(run["outcome"]) or "closed") + "). Ask for the next job.")
     if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
         raise ValueError("lines must be a list of strings.")
-    from .log_scrub import scrub_host_paths
+    from .log_scrub import scrub_log_chunk, scrub_shared
+    from .runner import ticket_agent_file
 
-    scrubbed = [scrub_host_paths(line.rstrip("\r\n")) for line in lines]
+    scrubbed = [scrub_shared(line.rstrip("\r\n")) for line in lines]
     text = "".join(line + "\n" for line in scrubbed)
     size = len(text.encode("utf-8"))
     if size > LOG_MAX_BYTES:
         raise ValueError(f"Send at most {LOG_MAX_BYTES // 1024} KB of log a call.")
     if text != "":
-        _append_file(_log_path_key(run), text)
+        key = _log_path_key(run)
+        path = ticket_agent_file(key, "log")
+        existing = ""
+        try:
+            with open(path, encoding="utf-8") as fh:
+                existing = fh.read()
+        except OSError:
+            existing = ""
+        combined = scrub_log_chunk(existing + text)
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(combined)
     return {"run_id": run_id, "bytes": size}
 
 
@@ -902,7 +914,9 @@ def release(db: Connection, user: dict, run_id: str, reason: str = "", usage: An
     the ticket for another reviewer, a draft goes back to the queue, a merge waits for the next member's trun."""
     now = _utc(now)
     cleaned = clean_usage(usage)
-    reason = trim(to_str(reason))[:1000]
+    from .log_scrub import scrub_shared
+
+    reason = scrub_shared(trim(to_str(reason)))[:1000]
     with transaction(db):
         run = _own_run(db, user, run_id)
         _store_usage(db, run_id, cleaned)
@@ -938,9 +952,9 @@ def last_agent_output(key: str, entries: int = 6, limit: int = 1500) -> str:
             continue
         if text:
             lines.append(("$ " if entry["role"] == "tool" else "") + (text if len(text) <= 400 else text[:400] + "…"))
-    from .log_scrub import scrub_host_paths
+    from .log_scrub import scrub_shared
 
-    out = scrub_host_paths("\n".join(lines[-entries:]))
+    out = scrub_shared("\n".join(lines[-entries:]))
     return out if len(out) <= limit else "…" + out[-limit:]
 
 
@@ -1282,7 +1296,9 @@ def report_done(db: Connection, user: dict, run_id: str, pr_urls: Any, test_cmd:
                     lock_project(db, int(run["project_id"]))
                     _store_usage(db, run_id, cleaned)
                     head_sha = ",".join(str((p.get("head") or {}).get("sha") or "") for p in prs)
-                    output = to_str(test_output)
+                    from .log_scrub import scrub_shared
+
+                    output = scrub_shared(to_str(test_output))
                     raw = output.encode("utf-8")
                     if len(raw) > TEST_OUTPUT_MAX_BYTES:
                         output = "[truncated]\n" + raw[-TEST_OUTPUT_MAX_BYTES:].decode("utf-8", "ignore")
@@ -1347,7 +1363,9 @@ def report_need_help(db: Connection, user: dict, run_id: str, note: str, usage: 
 
     now = _utc(now)
     cleaned = clean_usage(usage)
-    note = trim(to_str(note))
+    from .log_scrub import scrub_shared
+
+    note = scrub_shared(trim(to_str(note)))
     if note == "":
         raise ValueError("need_help requires a note.")
     if len(note) > 4000:
@@ -1545,7 +1563,9 @@ def report_review(db: Connection, user: dict, run_id: str, outcome: str, merged:
         if cleaned:
             _store_usage(db, run_id, cleaned)
         raise ValueError("Not reported. " + " ".join(problems))
-    note = trim(to_str(note))[:4000]
+    from .log_scrub import scrub_shared
+
+    note = scrub_shared(trim(to_str(note)))[:4000]
     stamp = _stamp(now)
     marked_done = False
     key = ""
@@ -1604,7 +1624,9 @@ def report_merge(db: Connection, user: dict, run_id: str, merged: bool, error: s
 
     now = _utc(now)
     cleaned = clean_usage(usage)
-    error = trim(to_str(error))[:2000]
+    from .log_scrub import scrub_shared
+
+    error = scrub_shared(trim(to_str(error)))[:2000]
     run = _own_run(db, user, run_id, open_only=False)
     _require_kind(run, "merge")
     key = to_str(run["ticket_key"])

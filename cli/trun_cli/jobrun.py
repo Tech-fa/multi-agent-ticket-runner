@@ -30,7 +30,7 @@ from typing import Any, Callable
 
 from . import adapters, approve, config, gh, procs, projconf, sandbox
 from .client import Api, ApiError
-from .log_scrub import scrub_host_paths
+from .log_scrub import scrub_host_paths, secrets_from_env
 from .warm import Pool
 from .workspace import GitError, Workspace, safe_filename
 
@@ -174,6 +174,13 @@ def job_env(ws: Workspace | None, job: dict, gh_token: str = "", gh_config_dir: 
         env["TRUN_WORKSPACE"] = str(ws.root)
     env["TRUN_HOME"] = str(config.home())
     return env
+
+
+def arm_job_scrubbing(api: Api, env: dict | None = None) -> None:
+    """Register the trun token and secret-looking job environment values for request scrubbing."""
+    api.add_secret(api.token)
+    for value in secrets_from_env(env):
+        api.add_secret(value)
 
 
 def _parse_expires(value: str) -> float:
@@ -346,6 +353,7 @@ def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[st
     repo = str(project.get("github_repo") or "")
     base = str(project.get("base_branch") or "main")
     env = env if env is not None else job_env(ws, job, gh_token)
+    arm_job_scrubbing(api, env)
     notes: list[str] = []
     pgids: list[int] = []
     try:
@@ -514,6 +522,7 @@ class JobRunner:
             return self.outcome
         try:
             self.github.start(self.api, self.job, self.ws, self.log)
+            arm_job_scrubbing(self.api, self.github.env(self.ws, self.job))
         except (gh.GhError, ApiError) as e:
             self.ws.drop_gh()
             if self.pool is None:
@@ -621,6 +630,7 @@ class JobRunner:
         argv = self.adapter.argv(binary, adapters.prompt_for(brief, str(self.ws.brief)), self.settings.agent_flags,
                                  extra)
         env = {**self.prepared.env, **self.adapter.env()}
+        arm_job_scrubbing(self.api, env)
         limit = self._max_seconds()
         model = config.model_for_job(agent_cfg, self.kind)
         model_bit = f", model {model}" if model else ""

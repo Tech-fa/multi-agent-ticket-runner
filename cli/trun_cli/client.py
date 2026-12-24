@@ -2,8 +2,8 @@
 
 Every request body is built here from fixed fields: there is no "send this dict" method, and no body has a
 field for a GitHub token. As a second guard, every request (path, query and body) is scrubbed of the secrets
-registered with the client (the GitHub token, when a job runs) before it leaves, so even an agent that prints
-its token into the chat log cannot send it.
+registered with the client (the trun token, the GitHub token, secret-looking job environment values) and of
+known secret shapes before it leaves, so even an agent that prints a secret into the chat log cannot send it.
 
 Tests replace HTTP_FACTORY to serve the real backend app in-process.
 """
@@ -83,6 +83,7 @@ class Api:
         self._http = http
         self._secrets: set[str] = set()
         self._lock = threading.Lock()
+        self.add_secret(token)
         # The trun version the server expects (its X-Trun-Version header), "" until a response said it.
         self.expected_version = ""
 
@@ -100,7 +101,9 @@ class Api:
         for s in secrets:
             if s in text:
                 text = text.replace(s, REDACTED)
-        return text
+        from .log_scrub import scrub_secrets
+
+        return scrub_secrets(text)
 
     @property
     def http(self) -> httpx.Client:
