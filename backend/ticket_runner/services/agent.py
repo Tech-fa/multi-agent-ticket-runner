@@ -129,7 +129,7 @@ def install_skill_rule(config: dict) -> None:
         raise RuntimeError("Could not write the skills rule.") from None
 
 
-def ticket_prompt_blocks(ticket: dict, remote: bool = False) -> dict[str, str]:
+def ticket_prompt_blocks(ticket: dict, remote: bool = False, members: set[str] | None = None) -> dict[str, str]:
     """The ticket's parts of the agent prompt, shared by the server-run agent (agent_command) and the jobs
     API briefs. remote=True leaves out server paths: the chat block names no log file and attachments are
     listed with their API URL (ticket["attachments"] items carry "url" instead of "path")."""
@@ -143,7 +143,7 @@ def ticket_prompt_blocks(ticket: dict, remote: bool = False) -> dict[str, str]:
     chat_block = ticket_chat_prompt(key, with_path=not remote)
     review_block = ""
     existing_prs = trim(to_str(_get(ticket, "pr_urls")))
-    comment_block = review_comments_prompt(to_str(_get(ticket, "pr_comments")))
+    comment_block = review_comments_prompt(to_str(_get(ticket, "pr_comments")), members)
     if existing_prs != "" or comment_block != "":
         review_block = "\n"
         if existing_prs != "":
