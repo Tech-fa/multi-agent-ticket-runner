@@ -193,7 +193,7 @@ An owner's requirement is added at once (201 `{id, notice}`); a member's is sent
 
 ### One by one
 
-- **Web:** *Requirements → Add requirement*.
+- **Web:** *Requirements → Add requirement*. Area, Id and Source are under *More options*.
 - **trun:**
 
   ```sh
@@ -231,7 +231,7 @@ it defines; it removes nothing. A minimal file, `requirements.json`:
 
 Check it first (nothing changes), then import:
 
-- **Web:** *Requirements → Import requirements*, pick the file, *Check*, then *Import*.
+- **Web:** *Requirements → More → Import*, pick the file, *Check*, then *Import*.
 - **trun:**
 
   ```sh
@@ -378,7 +378,7 @@ for anyone writing another client. The web board shows who works on what, live.
 Take the requirements, or the whole backlog (epics, requirements and work items, without statuses), to another
 ticket-runner or into version control.
 
-- **Web:** *Requirements → Export requirements* or *Export backlog*.
+- **Web:** *Requirements → More → Export requirements* or *Export backlog*.
 - **trun:**
 
   ```sh

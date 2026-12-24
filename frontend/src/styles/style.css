@@ -146,9 +146,7 @@ button.create-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 2rem;
-    height: 2rem;
-    padding: 0;
+    gap: 0.35rem;
 }
 
 .login button { justify-self: stretch; }
@@ -392,12 +390,24 @@ body.app {
     color: var(--accent);
 }
 
+.topbar-plain {
+    align-items: center;
+    padding-bottom: 0.7rem;
+}
+
+.topbar-plain .project-heading {
+    padding-bottom: 0;
+    font-size: 1rem;
+}
+
 .topbar-actions {
     display: flex;
     align-items: center;
     gap: 0.5rem;
     padding-bottom: 0.45rem;
 }
+
+.topbar-plain .topbar-actions { padding-bottom: 0; }
 
 .runner {
     display: flex;
@@ -1169,6 +1179,7 @@ button:disabled { opacity: 0.45; cursor: default; }
         gap: 0.35rem 0.75rem;
         padding: 0.35rem 0.75rem 0;
     }
+    .topbar-plain { padding-bottom: 0.35rem; }
     .project-heading { display: none; }
     .topbar-empty { display: none; }
     .tabs { flex-wrap: wrap; }
@@ -1268,11 +1279,23 @@ button:disabled { opacity: 0.45; cursor: default; }
     .req-table { display: block; overflow-x: auto; }
     .arch { min-width: 0; }
     .arch-wrap, .cols, .mask { max-width: 100%; }
-    input, textarea, select { font-size: 16px; }
+    input, textarea, select,
+    .req-form input, .req-form textarea, .req-form select,
+    .draft-form input, .draft-form textarea, .draft-form select,
+    .card-actions .assignee select,
+    textarea.code {
+        font-size: 16px;
+    }
 }
 
 @media (pointer: coarse) {
-    input, textarea, select { font-size: 16px; }
+    input, textarea, select,
+    .req-form input, .req-form textarea, .req-form select,
+    .draft-form input, .draft-form textarea, .draft-form select,
+    .card-actions .assignee select,
+    textarea.code {
+        font-size: 16px;
+    }
 }
 
 @media (max-width: 52rem), (pointer: coarse) {
@@ -1284,17 +1307,26 @@ button:disabled { opacity: 0.45; cursor: default; }
     .board-switch button,
     .menu-btn,
     .epic-bar a,
-    .settings-nav a {
+    .settings-nav a,
+    .more-menu-list button,
+    .more-menu-list a {
         min-height: 44px;
     }
     button.icon,
-    button.create-btn,
     .card-menu-btn,
     .menu-btn {
         min-width: 44px;
         min-height: 44px;
         width: 44px;
         height: 44px;
+    }
+    button.create-btn,
+    a.create-btn {
+        min-width: 44px;
+        min-height: 44px;
+        width: auto;
+        height: auto;
+        padding: 0.4rem 0.7rem;
     }
     .sidenav-foot button { min-height: 44px; }
 }
@@ -1349,7 +1381,7 @@ button:disabled { opacity: 0.45; cursor: default; }
 .style-preview { width: 100%; height: 32rem; border: 1px solid #ccd; border-radius: 6px; background: #fff; margin-bottom: 0.75rem; }
 textarea.code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; }
 
-a.create-btn { display: inline-flex; align-items: center; justify-content: center; width: 2rem; height: 2rem; padding: 0; }
+a.create-btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem; }
 .req-preview { margin: 0.25rem 0 0; padding-left: 1.1rem; font-size: 0.9rem; }
 .req-preview li { margin: 0.15rem 0; }
 
@@ -1387,3 +1419,14 @@ button.link {
 .agents-active { color: #1d7a46; font-weight: 650; }
 .agents-limited { color: var(--danger); }
 .review-wait { margin: 0; color: var(--muted); font-size: 0.8125rem; }
+
+/* After later font: inherit rules, so phone fields stay at 16px and iPhones do not zoom. */
+@media (max-width: 52rem), (pointer: coarse) {
+    input, textarea, select,
+    .req-form input, .req-form textarea, .req-form select,
+    .draft-form input, .draft-form textarea, .draft-form select,
+    .card-actions .assignee select,
+    textarea.code {
+        font-size: 16px;
+    }
+}

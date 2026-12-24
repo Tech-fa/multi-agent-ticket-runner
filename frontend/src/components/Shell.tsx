@@ -14,6 +14,22 @@ import type { JoinRequest, Project, User } from '../types'
 
 type Section = 'board' | 'requirements' | 'proposals' | 'settings' | 'new' | 'join' | 'profile' | 'connect' | 'my-proposals' | 'admin' | 'device' | 'usage' | ''
 
+const PAGE_TITLES: Record<Section, string> = {
+  board: '',
+  requirements: '',
+  proposals: '',
+  settings: '',
+  new: 'New project',
+  join: 'Your projects',
+  profile: 'Profile',
+  connect: 'Connect your agent',
+  'my-proposals': 'My proposals',
+  admin: 'Admin',
+  device: 'Approve a device',
+  usage: 'Usage',
+  '': 'Get started',
+}
+
 interface ShellProps {
   projectId?: number
   section: Section
@@ -109,7 +125,7 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
         <Link className="mobile-bar-brand" to="/" aria-label={APP_NAME}>
           <img src={LOGO_SRC} alt="" width={28} height={28} />
         </Link>
-        <p className="mobile-bar-project">{project?.name ?? APP_NAME}</p>
+        <p className="mobile-bar-project">{project?.name ?? (PAGE_TITLES[section] || APP_NAME)}</p>
         <button
           ref={menuBtn}
           type="button"
@@ -175,9 +191,9 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
         </div>
       </aside>
       <div className="workspace">
-        <header className={'topbar' + (tabs.length === 0 && !actions ? ' topbar-empty' : '')}>
+        <header className={tabs.length > 0 ? 'topbar' : 'topbar topbar-plain' + (!actions ? ' topbar-empty' : '')}>
           <div className="topbar-lead">
-            <p className="project-heading">{project?.name ?? APP_NAME}</p>
+            <p className="project-heading">{project?.name ?? (PAGE_TITLES[section] || APP_NAME)}</p>
             {tabs.length > 0 && (
               <nav className="tabs" aria-label="Project">
                 {tabs.map(([key, label, to]) => (

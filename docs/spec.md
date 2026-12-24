@@ -364,7 +364,7 @@ A project can have one style page. It is optional. It is a single HTML document 
 
 ## Adding a ticket (changed)
 
-The plus button opens the full ticket form, the same one used to edit a ticket, instead of a title-and-details box.
+Add ticket opens the full ticket form, the same one used to edit a ticket, instead of a title-and-details box.
 
 - Fields: title, epic, phase, priority, estimate, details, short name, goal, why, what it provides, dependencies, requirements, scope, deliverables, decisions, what done looks like, human checks, definition of done, acceptance criteria, metrics and files.
 - **Requirements**: one id per line. When the project has a requirements list (from the work items file), a new id must be in it, and each id's text is shown under the box.
@@ -381,7 +381,7 @@ A project's requirements, or its whole backlog, can be taken to another ticket-r
 - Tickets whose key is not a work item id (board tickets such as `T-12`, draft tickets such as `S-4`) are left out and listed in `excluded` with the reason; a dependency on one is dropped and named there. They are not renamed to fresh `WI-NNN` ids, because a renamed copy imported back into an instance that still has the original would be a second ticket for the same work. Leaving them out keeps every re-import idempotent. An item that would fail the import checks (an epic or requirement that is gone, no acceptance criteria) is left out the same way, so an export always imports.
 - `exported_from` (the instance's `PUBLIC_URL` or "", the project name, the time) and `excluded` are metadata that import ignores. Members can export.
 
-**Import** uses the existing Import (the Board, or Import requirements on the Requirements tab, `trun import-requirements --project ID FILE [--check]`). A file with `requirements` and no `work_items` (missing or empty) is a requirements-only file: its requirements are added, or replace the entry with the same id (the file wins, also over a board requirement), and nothing is removed; tickets, epics and the other backlog fields are untouched. A full file follows the Work items rules, and its requirements follow the catalogue rule below. The summary counts requirements added, updated, unchanged and (full file only) removed. Check shows those counts with nothing changed: the import runs and is rolled back. A member's import is a proposal an owner approves, as before.
+**Import** uses the existing Import (the Board, or Import in More on the Requirements tab, `trun import-requirements --project ID FILE [--check]`). A file with `requirements` and no `work_items` (missing or empty) is a requirements-only file: its requirements are added, or replace the entry with the same id (the file wins, also over a board requirement), and nothing is removed; tickets, epics and the other backlog fields are untouched. A full file follows the Work items rules, and its requirements follow the catalogue rule below. The summary counts requirements added, updated, unchanged and (full file only) removed. Check shows those counts with nothing changed: the import runs and is rolled back. A member's import is a proposal an owner approves, as before.
 
 ## Requirement catalogue and agent drafts (added)
 

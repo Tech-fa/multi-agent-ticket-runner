@@ -4,11 +4,13 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { api, messageOf, seg } from '../api'
+import { MoreMenu } from '../components/MoreMenu'
 import { Shell } from '../components/Shell'
 import { WhyField } from '../components/WhyField'
 import { useTitle } from '../hooks'
 import { ImportDialog } from './ImportDialog'
 import { useFlash } from '../flashContext'
+import { priorityChoices, priorityLabel } from '../priority'
 import { SENT, withReason } from '../proposing'
 import type { Draft, RequirementRow, RequirementsPage as Data } from '../types'
 import { useRun } from '../useRun'
@@ -39,6 +41,7 @@ export function RequirementsPage() {
   const [note, setNote] = useState('')
   const [draftWhy, setDraftWhy] = useState('')
   const [importOpen, setImportOpen] = useState(false)
+  const [formOpen, setFormOpen] = useState<boolean | undefined>(undefined)
   const { run, busy } = useRun()
   const { notice, error } = useFlash()
   useTitle('Requirements')
@@ -62,6 +65,18 @@ export function RequirementsPage() {
   const kindLabel = (k: string) => data?.kinds[k] ?? k
   const proposing = data !== undefined && !data.can_edit && data.can_propose
   const canWrite = data !== undefined && (data.can_edit || data.can_propose)
+  const addOpen = formOpen ?? (data !== undefined && data.total === 0)
+  const addLabel = proposing ? 'Propose a requirement' : 'Add requirement'
+  const actions = data ? (
+    <>
+      {canWrite && <button type="button" onClick={() => setFormOpen(true)}>{addLabel}</button>}
+      <MoreMenu>
+        <a role="menuitem" href={`/api/projects/${projectId}/export/backlog`} download title="Requirements, epics and every work item, for another ticket-runner. Statuses are not exported.">Export backlog</a>
+        <a role="menuitem" href={`/api/projects/${projectId}/export/requirements`} download>Export requirements</a>
+        {canWrite && <button type="button" role="menuitem" className="text" onClick={() => setImportOpen(true)}>Import</button>}
+      </MoreMenu>
+    </>
+  ) : undefined
 
   async function queueDraft(event: FormEvent) {
     event.preventDefault()
@@ -89,7 +104,7 @@ export function RequirementsPage() {
   }
 
   return (
-    <Shell projectId={projectId} section="requirements" ownFlash>
+    <Shell projectId={projectId} section="requirements" ownFlash actions={actions}>
       <main className="requirements">
         <h1>Requirements</h1>
         {notice !== '' && <p className="notice" role="status">{notice}</p>}
@@ -99,13 +114,8 @@ export function RequirementsPage() {
         {data && (
           <>
             <p className="lede">Every requirement of the project, the tickets that deliver it and the acceptance criteria that prove it. A requirement is done when every ticket that delivers it is done. Tick requirements and ask the agent to draft tickets for them; you accept or discard what it proposes.</p>
-            <div className="req-transfer">
-              <a className="button-link" href={`/api/projects/${projectId}/export/requirements`} download>Export requirements</a>
-              <a className="button-link" href={`/api/projects/${projectId}/export/backlog`} download title="Requirements, epics and every work item, for another ticket-runner. Statuses are not exported.">Export backlog</a>
-              {canWrite && <button type="button" className="secondary" onClick={() => setImportOpen(true)}>{proposing ? 'Propose import' : 'Import requirements'}</button>}
-            </div>
             {canWrite && importOpen && <ImportDialog projectId={projectId} propose={proposing} onClose={() => setImportOpen(false)} />}
-            {canWrite && <AddRequirement key={data.total} projectId={projectId} data={data} open={data.total === 0} propose={proposing} />}
+            {canWrite && <AddRequirement key={data.total} projectId={projectId} data={data} open={addOpen} onOpenChange={setFormOpen} propose={proposing} />}
             {data.drafts.length > 0 && (
               <section className="drafts" aria-labelledby="drafts-title">
                 <h2 id="drafts-title">Agent drafts</h2>
@@ -114,7 +124,7 @@ export function RequirementsPage() {
               </section>
             )}
             {data.total === 0 ? (
-              <p className="lede">{canWrite ? <>No requirements yet. Add one above, or import a work items file with a <code>requirements</code> list.</> : 'No requirements yet.'}</p>
+              <p className="lede">{canWrite ? <>No requirements yet. Use {addLabel}, or import a work items file with a <code>requirements</code> list from More.</> : 'No requirements yet.'}</p>
             ) : (
               <>
                 <nav className="req-filters" aria-label="Filter requirements">
@@ -181,11 +191,19 @@ export function RequirementsPage() {
   )
 }
 
-function AddRequirement({ projectId, data, open, propose }: { projectId: number; data: Data; open: boolean; propose: boolean }) {
+function AddRequirement({ projectId, data, open, onOpenChange, propose }: {
+  projectId: number
+  data: Data
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  propose: boolean
+}) {
   const [fields, setFields] = useState({ kind: 'functional', priority: '', area: '', id: '', text: '', source: '' })
   const [why, setWhy] = useState('')
   const { run, busy } = useRun()
   const set = (name: keyof typeof fields) => (e: { target: { value: string } }) => setFields((f) => ({ ...f, [name]: e.target.value }))
+  const priorities = priorityChoices(data.priorities)
+  const moreFilled = [fields.area, fields.id, fields.source].filter((v) => v.trim() !== '').length
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -199,27 +217,32 @@ function AddRequirement({ projectId, data, open, propose }: { projectId: number;
   }
 
   return (
-    <details className="req-add" open={open}>
+    <details className="req-add" id="req-add" open={open} onToggle={(e) => onOpenChange((e.currentTarget as HTMLDetailsElement).open)}>
       <summary>{propose ? 'Propose a requirement' : 'Add a requirement'}</summary>
       <form className="req-form" onSubmit={(e) => void submit(e)}>
         <label>Type
           <select required value={fields.kind} onChange={set('kind')}><Options choices={data.kinds} /></select>
         </label>
         <label>Priority
-          <select value={fields.priority} onChange={set('priority')}><Options choices={data.priorities} blank="None" /></select>
-        </label>
-        <label>Area <span className="hint">optional, like RSK</span>
-          <input maxLength={10} placeholder="RSK" value={fields.area} onChange={set('area')} />
-        </label>
-        <label>Id <span className="hint">empty = next free, like FR-RSK-12</span>
-          <input maxLength={40} placeholder="FR-RSK-12" value={fields.id} onChange={set('id')} />
+          <select value={fields.priority} onChange={set('priority')}><Options choices={priorities} blank="None" /></select>
         </label>
         <label className="span-all">Requirement
           <textarea rows={3} maxLength={2000} required placeholder="The platform shall ..." value={fields.text} onChange={set('text')} />
         </label>
-        <label className="span-all">Source <span className="hint">optional: document, section, person</span>
-          <input maxLength={200} value={fields.source} onChange={set('source')} />
-        </label>
+        <details className="span-all editor-more">
+          <summary>{moreFilled > 0 ? 'More options (' + moreFilled + ' filled in)' : 'More options'}</summary>
+          <div className="req-form">
+            <label>Area <span className="hint">optional, like RSK</span>
+              <input maxLength={10} placeholder="RSK" value={fields.area} onChange={set('area')} />
+            </label>
+            <label>Id <span className="hint">empty = next free, like FR-RSK-12</span>
+              <input maxLength={40} placeholder="FR-RSK-12" value={fields.id} onChange={set('id')} />
+            </label>
+            <label className="span-all">Source <span className="hint">optional: document, section, person</span>
+              <input maxLength={200} value={fields.source} onChange={set('source')} />
+            </label>
+          </div>
+        </details>
         {propose && <div className="span-all"><WhyField id="req-add-why" value={why} onChange={setWhy} /></div>}
         <div className="span-all"><button type="submit" disabled={busy}>{propose ? 'Propose' : 'Add requirement'}</button></div>
       </form>
@@ -249,6 +272,7 @@ function RequirementLine({ projectId, row, data, picked, onPick, canEdit, propos
   const set = (name: keyof typeof fields) => (e: { target: { value: string } }) => setFields((f) => ({ ...f, [name]: e.target.value }))
   const board = `/projects/${projectId}/board`
   const kindChoices = fields.kind !== '' && !(fields.kind in data.kinds) ? { ...data.kinds, [fields.kind]: fields.kind } : data.kinds
+  const priorities = priorityChoices(data.priorities)
 
   return (
     <tr id={'req-' + row.id}>
@@ -256,7 +280,7 @@ function RequirementLine({ projectId, row, data, picked, onPick, canEdit, propos
       <th scope="row">
         {row.id}
         {req.kind && <><br /><span className="chip">{data.kinds[req.kind] ?? req.kind}</span></>}
-        {req.priority && <><br /><span className={'chip chip-' + req.priority}>{req.priority}</span></>}
+        {req.priority && <><br /><span className={'chip chip-' + req.priority}>{priorityLabel(req.priority)}</span></>}
         {row.in_draft && <><br /><span className="chip chip-priority">in a draft</span></>}
       </th>
       <td>
@@ -270,7 +294,7 @@ function RequirementLine({ projectId, row, data, picked, onPick, canEdit, propos
               onSubmit={(e) => { e.preventDefault(); void save() }}
             >
               <label>Type <select value={fields.kind} onChange={set('kind')}><Options choices={kindChoices} /></select></label>
-              <label>Priority <select value={fields.priority} onChange={set('priority')}><Options choices={data.priorities} blank="None" /></select></label>
+              <label>Priority <select value={fields.priority} onChange={set('priority')}><Options choices={priorities} blank="None" /></select></label>
               <label className="span-all">Requirement <textarea rows={3} maxLength={2000} required value={fields.text} onChange={set('text')} /></label>
               <label className="span-all">Source <input maxLength={200} value={fields.source} onChange={set('source')} /></label>
               {propose && <div className="span-all"><WhyField id={'req-why-' + row.id} value={why} onChange={setWhy} /></div>}
@@ -336,7 +360,7 @@ function DraftView({ projectId, draft, canEdit }: { projectId: number; draft: Dr
             <details className="draft-item spec" key={'t' + i}>
               <summary>
                 New ticket: {String(t.summary ?? '')}
-                {t.priority && <> <span className={'chip chip-' + t.priority}>{t.priority}</span></>}
+                {t.priority && <> <span className={'chip chip-' + t.priority}>{priorityLabel(t.priority)}</span></>}
                 {t.epic && <> <span className="chip">{t.epic}</span></>}
                 {t.estimate !== undefined && t.estimate !== '' && <> <span className="chip">{String(t.estimate)} d</span></>}
               </summary>

@@ -131,6 +131,38 @@ dialog.modal .modal-body > p { margin: 0; }
 }
 .card-menu-assign { display: grid; padding: 0.15rem 0 0.15rem 0.4rem; border-top: 1px solid var(--line); }
 .card-menu-assign button.current { font-weight: 700; }
+
+/* Header More menu: Import, Add epic, exports. */
+.more-menu { position: relative; flex: none; }
+.more-menu-list {
+    position: absolute;
+    z-index: 30;
+    top: 100%;
+    right: 0;
+    display: grid;
+    min-width: 12rem;
+    margin-top: 0.15rem;
+    padding: 0.25rem 0;
+    border: 1px solid var(--line);
+    border-radius: 0.25rem;
+    background: var(--paper);
+    box-shadow: 0 0.25rem 0.75rem rgba(0, 0, 0, 0.08);
+}
+.more-menu-list button.text,
+.more-menu-list a {
+    display: block;
+    width: 100%;
+    padding: 0.35rem 0.6rem;
+    text-align: left;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    border-radius: 0;
+    color: var(--ink);
+    text-decoration: none;
+    background: transparent;
+}
+.more-menu-list button.text:hover,
+.more-menu-list a:hover { background: var(--column); color: var(--ink); }
 .ticket-view { gap: 0.55rem; }
 .ticket-view .issue-summary { margin: 0; font-size: 1.05rem; font-weight: 650; }
 .ticket-view-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
@@ -523,6 +555,14 @@ a.button-link.secondary-link:hover { background: var(--column); }
 @media (max-width: 800px) {
     .settings-layout { grid-template-columns: 1fr; }
     .settings-nav { position: static; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); }
+}
+
+/* After later field font rules in this file: phones keep 16px text. */
+@media (max-width: 52rem), (pointer: coarse) {
+    input, textarea, select,
+    .card-actions .assignee select {
+        font-size: 16px;
+    }
 }
 
 /* After the desktop dialog widths above: phones get a full-screen dialog. */
