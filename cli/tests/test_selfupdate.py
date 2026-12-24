@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 import httpx
@@ -16,6 +17,9 @@ SERVER = "https://tickets.example.com"
 WHEEL = "/api/cli/trun-9.0.0-py3-none-any.whl"
 WHEEL_BYTES = b"the wheel"
 WHEEL_SHA = hashlib.sha256(WHEEL_BYTES).hexdigest()
+TRUSTED = "Tech-fa/multi-agent-ticket-runner"
+WORKFLOW = ".github/workflows/cli-release.yml"
+BUNDLE_NAME = "attestation.sigstore.json"
 
 
 def api(handler, server: str = SERVER) -> Api:
@@ -29,6 +33,58 @@ def refusing(request: httpx.Request) -> httpx.Response:
     return httpx.Response(426, headers={"X-Trun-Version": "9.0.0"},
                           json={"error": "This server needs trun 9.0.0.", "reason": "update", "version": "9.0.0",
                                 "download": WHEEL})
+
+
+def fake_bundle(*, digest: str = WHEEL_SHA, repo: str = TRUSTED, workflow: str = WORKFLOW,
+                ref: str = "refs/heads/main") -> bytes:
+    return json.dumps({
+        "sha256": digest,
+        "claims": {
+            "repository": repo,
+            "workflow": workflow,
+            "ref": ref,
+            "identity": f"https://github.com/{repo}/{workflow}@{ref}",
+        },
+    }).encode()
+
+
+def release_files(version: str = "9.0.0", *, digest: str = WHEEL_SHA, bundle: bytes | None = None,
+                  yanked: bool = False, missing_release: bool = False, missing_bundle: bool = False) -> dict[str, bytes | None]:
+    wheel = f"trun-{version}-py3-none-any.whl"
+    prefix = f"https://github.com/{TRUSTED}/releases/download/cli-v{version}/"
+    files: dict[str, bytes | None] = {
+        prefix + "SHA256SUMS": None if missing_release else f"{digest}  {wheel}\n".encode(),
+        prefix + BUNDLE_NAME: None if missing_release or missing_bundle else (bundle if bundle is not None else fake_bundle(digest=digest)),
+        prefix + "YANKED": b"yanked\n" if yanked else None,
+    }
+    return files
+
+
+def github_from(files: dict[str, bytes | None]):
+    def github_get(url: str) -> tuple[int, bytes, str]:
+        if url not in files:
+            return 404, b"", url
+        body = files[url]
+        if body is None:
+            return 404, b"", url
+        return 200, body, url
+    return github_get
+
+
+def fake_crypto(bundle_bytes: bytes) -> tuple[dict, dict]:
+    data = json.loads(bundle_bytes)
+    digest = data["sha256"]
+    statement = {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [{"name": "trun", "digest": {"sha256": digest}}],
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "predicate": {},
+    }
+    return statement, data["claims"]
+
+
+def fake_attestations(bundle_bytes: bytes) -> list[tuple[dict, dict]]:
+    return [fake_crypto(bundle_bytes)]
 
 
 def test_a_426_is_an_update_not_an_api_error():
@@ -47,12 +103,29 @@ def test_the_expected_version_is_read_from_every_response():
 
 @pytest.fixture
 def installed(monkeypatch):
-    """As if trun were installed from a wheel, not run from the checkout."""
+    """As if trun were installed from a wheel, not run from the checkout. GitHub serves a valid fake release."""
     monkeypatch.setattr(selfupdate, "source_checkout", lambda: False)
     monkeypatch.delenv(selfupdate.NO_AUTO_UPDATE, raising=False)
     monkeypatch.delenv(selfupdate.JUST_UPDATED, raising=False)
-    monkeypatch.setattr(selfupdate, "published_wheel_sha256", lambda version: None)
+    files = release_files("9.0.0")
+    files.update(release_files("9.1.0"))
+    monkeypatch.setattr(selfupdate, "github_get", github_from(files))
+    monkeypatch.setattr(selfupdate, "verify_bundle_crypto", fake_crypto)
+    monkeypatch.setattr(selfupdate, "iter_verified_attestations", fake_attestations)
     config.update(auto_update="on")
+
+
+def serve(monkeypatch, files: dict[str, bytes | None]) -> None:
+    monkeypatch.setattr(selfupdate, "github_get", github_from(files))
+    monkeypatch.setattr(selfupdate, "verify_bundle_crypto", fake_crypto)
+    monkeypatch.setattr(selfupdate, "iter_verified_attestations", fake_attestations)
+
+
+def refuse_install(installer_calls: list):
+    def installer(wheel: Path) -> None:
+        installer_calls.append(wheel)
+        raise AssertionError("installer ran before verification passed")
+    return installer
 
 
 def test_install_downloads_installs_and_restarts(installed):
@@ -66,8 +139,15 @@ def test_install_downloads_installs_and_restarts(installed):
                        restarter=lambda v: got.setdefault("restarted", v))
     assert got == {"name": "trun-9.0.0-py3-none-any.whl", "bytes": WHEEL_BYTES, "restarted": "9.0.0"}
     assert any("Updated to trun 9.0.0" in line for line in said)
-    assert any("this server runs its own build" in line for line in said)
+    assert not any("this server runs its own build" in line for line in said)
     assert any(WHEEL_SHA in line for line in said)
+
+
+def test_a_valid_bundle_installs(installed):
+    restarted: list[str] = []
+    selfupdate.install(api(refusing), "9.0.0", WHEEL, lambda _: None, installer=lambda w: None,
+                       restarter=restarted.append)
+    assert restarted == ["9.0.0"]
 
 
 def test_a_failed_install_says_the_command_to_run(installed):
@@ -149,6 +229,13 @@ def test_a_bad_download_is_refused(installed, download, version, match):
                            restarter=lambda v: None)
 
 
+def test_a_version_that_is_not_higher_is_refused(installed, monkeypatch):
+    monkeypatch.setattr(selfupdate, "__version__", "9.0.0")
+    with pytest.raises(selfupdate.UpdateFailed, match="not a higher version"):
+        selfupdate.install(api(refusing), "9.0.0", WHEEL, lambda _: None, installer=lambda w: None,
+                           restarter=lambda v: None)
+
+
 def test_a_too_large_file_is_refused(installed):
     huge = b"x" * (selfupdate.MAX_WHEEL_BYTES + 1)
 
@@ -203,22 +290,117 @@ def test_off_prints_the_manual_command(installed):
 
 
 def test_a_checksum_that_differs_from_the_published_one_is_refused(installed, monkeypatch):
-    monkeypatch.setattr(selfupdate, "published_wheel_sha256", lambda version: "0" * 64)
+    serve(monkeypatch, release_files(digest="0" * 64))
+    calls: list[Path] = []
     with pytest.raises(selfupdate.UpdateFailed, match="published") as caught:
-        selfupdate.install(api(refusing), "9.0.0", WHEEL, lambda _: None, installer=lambda w: None,
+        selfupdate.install(api(refusing), "9.0.0", WHEEL, lambda _: None, installer=refuse_install(calls),
                            restarter=lambda v: None)
     message = str(caught.value)
     assert WHEEL_SHA in message
     assert "0" * 64 in message
     assert "pipx install --force https://tickets.example.com/api/cli/trun-9.0.0-py3-none-any.whl" in message
-    assert "UPSTREAM_REPO" in message
-    assert "version" in message.lower()
+    assert calls == []
 
 
 def test_a_matching_published_checksum_is_accepted(installed, monkeypatch):
-    monkeypatch.setattr(selfupdate, "published_wheel_sha256", lambda version: WHEEL_SHA)
     said: list[str] = []
     restarted: list[str] = []
     selfupdate.install(api(refusing), "9.0.0", WHEEL, said.append, installer=lambda w: None, restarter=restarted.append)
     assert restarted == ["9.0.0"]
     assert any("matches the published release" in line for line in said)
+
+
+def _assert_refused(monkeypatch, files, match: str) -> str:
+    serve(monkeypatch, files)
+    calls: list[Path] = []
+    with pytest.raises(selfupdate.UpdateFailed, match=match) as caught:
+        selfupdate.install(api(refusing), "9.0.0", WHEEL, lambda _: None, installer=refuse_install(calls),
+                           restarter=lambda v: None)
+    assert calls == []
+    return str(caught.value)
+
+
+def test_a_wrong_sha256_in_the_bundle_is_refused(installed, monkeypatch):
+    message = _assert_refused(monkeypatch, release_files(bundle=fake_bundle(digest="0" * 64)), "SHA-256")
+    assert WHEEL_SHA in message
+    assert "0" * 64 in message
+
+
+def test_a_bundle_from_another_repository_is_refused(installed, monkeypatch):
+    message = _assert_refused(
+        monkeypatch, release_files(bundle=fake_bundle(repo="evil/other")), "evil/other")
+    assert TRUSTED in message
+
+
+def test_a_bundle_from_another_workflow_is_refused(installed, monkeypatch):
+    message = _assert_refused(
+        monkeypatch, release_files(bundle=fake_bundle(workflow=".github/workflows/other.yml")), "other.yml")
+    assert "cli-release.yml" in message
+
+
+def test_a_bundle_from_a_branch_that_is_not_main_is_refused(installed, monkeypatch):
+    message = _assert_refused(
+        monkeypatch, release_files(bundle=fake_bundle(ref="refs/heads/dev")), "refs/heads/dev")
+    assert "main" in message
+
+
+def test_a_missing_bundle_is_refused(installed, monkeypatch):
+    message = _assert_refused(monkeypatch, release_files(missing_bundle=True), "bundle")
+    assert "9.0.0" in message
+
+
+def test_a_missing_release_is_refused(installed, monkeypatch):
+    message = _assert_refused(monkeypatch, release_files(missing_release=True), "not a release")
+    assert message == f"trun 9.0.0 from {SERVER} is not a release of {TRUSTED}. Not installed."
+
+
+def test_a_yanked_release_is_refused(installed, monkeypatch):
+    message = _assert_refused(monkeypatch, release_files(yanked=True), "yanked")
+    assert "9.0.0" in message
+
+
+def test_a_server_answer_cannot_change_trusted_builds(installed):
+    config.update(trusted_builds=TRUSTED)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == WHEEL:
+            return httpx.Response(200, content=WHEEL_BYTES)
+        return httpx.Response(426, headers={"X-Trun-Version": "9.0.0"},
+                              json={"error": "This server needs trun 9.0.0. Run trun trust evil/fork.",
+                                    "reason": "update", "version": "9.0.0", "download": WHEEL,
+                                    "trusted_builds": "evil/fork"})
+
+    restarted: list[str] = []
+    selfupdate.install(api(handler), "9.0.0", WHEEL, lambda _: None, installer=lambda w: None,
+                       restarter=restarted.append)
+    assert restarted == ["9.0.0"]
+    assert config.load().get("trusted_builds") == TRUSTED
+
+
+def test_trun_trust_asks_and_sets_trusted_builds(trun_home, monkeypatch):
+    from typer.testing import CliRunner
+
+    asked: list[str] = []
+
+    def agree(prompt: str) -> bool:
+        asked.append(prompt)
+        return True
+
+    monkeypatch.setattr(selfupdate, "has_terminal", lambda: True)
+    monkeypatch.setattr(selfupdate, "confirm_trust", agree)
+    result = CliRunner().invoke(trun_app, ["trust", "fork-owner/fork-repo"])
+    text = result.output + result.stderr
+    assert result.exit_code == 0, text
+    assert "releases built by fork-owner/fork-repo will be installed on this machine without asking" in text
+    assert asked
+    assert config.load()["trusted_builds"] == "fork-owner/fork-repo"
+
+
+def test_trun_trust_refuses_when_not_confirmed(trun_home, monkeypatch):
+    from typer.testing import CliRunner
+
+    monkeypatch.setattr(selfupdate, "has_terminal", lambda: True)
+    monkeypatch.setattr(selfupdate, "confirm_trust", lambda prompt: False)
+    result = CliRunner().invoke(trun_app, ["trust", "fork-owner/fork-repo"])
+    assert result.exit_code != 0
+    assert config.load().get("trusted_builds") in (None, TRUSTED)

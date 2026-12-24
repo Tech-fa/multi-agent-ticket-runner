@@ -1281,6 +1281,16 @@ def approve_cmd(project: Optional[str] = typer.Argument(None, help="Project id, 
 
 
 @app.command()
+def trust(repository: str = typer.Argument(..., help="GitHub owner/repo whose signed CLI releases this machine installs.")) -> None:
+    """Trust signed CLI releases from a GitHub repository. Releases built by that repository will be installed on
+    this machine without asking. The server cannot set this; you type the command."""
+    try:
+        selfupdate.set_trusted_builds(repository, say)
+    except selfupdate.UpdateFailed as e:
+        fail(str(e))
+
+
+@app.command()
 def config_show() -> None:
     """Print config.toml (the token is not in it)."""
     say(str(config.config_path()))

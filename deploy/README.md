@@ -41,11 +41,14 @@ docker compose -f deploy/docker-compose.yml logs -f
 - The image serves the trun wheel at `/api/cli`. Official images copy the wheel from the GitHub release of
   that CLI version, so the bytes match `SHA256SUMS`. The image build waits until that release exists and
   fails if the staged wheel does not match the published checksum, so `latest` is not updated with a
-  different file. A self-hosted fork that builds its own image has no release under
-  `Tech-fa/multi-agent-ticket-runner` for its version, unless the version number is the same as an upstream one,
-  in which case trun refuses the download. Set `UPSTREAM_REPO` in the fork's `cli/trun_cli/selfupdate.py` (or
-  `TRUN_UPSTREAM_REPO` on machines that run trun) to the fork's GitHub repository and publish `cli-v<version>`
-  with `SHA256SUMS`, or use a CLI version number that upstream does not release. A fork whose Image workflow
+  different file. A self-hosted fork that builds its own image publishes its own signed CLI releases: keep
+  `.github/workflows/cli-release.yml` so a push to `main` builds the wheel, writes `SHA256SUMS`, creates a GitHub
+  build attestation (`actions/attest-build-provenance`, with `id-token: write` and `attestations: write`) and
+  uploads `attestation.sigstore.json` beside `SHA256SUMS` on the `cli-v<version>` release. No signing key is
+  stored. Each person who runs trun against that fork then runs `trun trust <owner>/<repo>` once; trun says that
+  releases built by that repository will be installed on this machine without asking, and asks to confirm. The
+  server cannot set `trusted_builds`. trun installs a fork's wheel only when that release exists, is not yanked
+  (`YANKED` on the release), and the attestation is for that workflow on `main`. A fork whose Image workflow
   is still named `Image` and that still has `cli-release.yml` stages its own GitHub release the same way.
 - HTTPS: put a proxy in front, e.g. Caddy with `deploy/Caddyfile.example`. Set `TRUSTED_PROXIES` to the proxy's
   address so the app trusts its `X-Forwarded-For`/`-Proto` (a proxy on the host: publish
