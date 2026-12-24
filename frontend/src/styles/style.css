@@ -1308,9 +1308,14 @@ button:disabled { opacity: 0.45; cursor: default; }
     .menu-btn,
     .epic-bar a,
     .settings-nav a,
+    .req-filters a,
     .more-menu-list button,
     .more-menu-list a {
         min-height: 44px;
+    }
+    .req-filters a {
+        display: inline-flex;
+        align-items: center;
     }
     button.icon,
     .card-menu-btn,
