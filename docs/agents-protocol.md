@@ -113,8 +113,8 @@ replace `model` with the one the agent actually used.
 - `brief` is the agent's prompt: the ticket, earlier notes and chat, review comments, the skills to read and
   the standing rules. It holds no server path and no token. `<clone>` stands for the agent's working folder;
   replace it with the real path.
-- `config` is the project's `ticket-runner.yml`, normalised: `requires`, `setup`, `services`, `cleanup` and `test`
-  are for `trun` to run around the agent.
+- `config` is the project's `ticket-runner.yml` from the base branch, normalised: `requires`, `setup`, `services`,
+  `cleanup` and `test` are for `trun` to run around the agent.
 - A review job adds `review_mode` (`approve`, or `comment` in a single-member project, where GitHub forbids
   approving your own pull request) and `merge_method`.
 - A draft job has `draft: {id, requirement_ids, note}` instead of `ticket`.
@@ -128,13 +128,16 @@ replace `model` with the one the agent actually used.
    - review: the pull request's head (`refs/pull/N/head`, what `gh pr checkout N` fetches);
    - draft: the base branch, read-only;
    - merge: no clone (see below).
-2. Check `config.requires`. If this machine lacks one, release the job (`reason`: what is missing) and skip the
-   project.
-3. Run `setup` and `services.up`, then the agent with the brief (`GH_TOKEN` only in the agent's and git's
-   environment).
+2. Read `ticket-runner.yml` from the base branch (`git show origin/<base>:ticket-runner.yml` after the fetch).
+   When the base branch has no file, use `config` from the job. Check `requires`. If this machine lacks one,
+   release the job (`reason`: what is missing) and skip the project. When the checked-out branch changes
+   `ticket-runner.yml`, a review brief says: "This pull request changes ticket-runner.yml. Its commands were
+   not run. Read the change."
+3. Run `setup` and `services.up` from that base-branch file, then the agent with the brief (`GH_TOKEN` only in
+   the agent's and git's environment).
 4. Heartbeat and stream the log while it runs.
-5. Afterwards: `cleanup`, and stop what the agent left running. `services.down` and deleting the folder happen when
-   `trun work` stops.
+5. Afterwards: `cleanup` from the base-branch file, and stop what the agent left running. `services.down` and
+   deleting the folder happen when `trun work` stops.
 
 ## Reports
 

@@ -41,6 +41,8 @@ COMMAND_TIMEOUT = 30 * 60
 CLEANUP_TIMEOUT = 120
 REPORT_GRACE_SECONDS = 120.0
 TAIL_LINES = 30
+CONFIG_CHANGE_NOTE = ("This pull request changes ticket-runner.yml. Its commands were not run. "
+                      "Read the change.")
 
 # Relayed calls: what `trun report|release|heartbeat|propose` inside a job may ask the running trun to send.
 RELAY_JOB_OPS = {"report_done", "report_need_help", "report_review", "report_draft", "release", "heartbeat"}
@@ -205,9 +207,12 @@ def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[st
             notes.append(ws.checkout_base(base, env))
     except (GitError, gh.GhError, OSError, subprocess.SubprocessError, ValueError) as e:
         raise _release(api, job, "Could not prepare the clone on this machine: " + str(e)) from None
-    cfg, note = projconf.read(ws.repo, job.get("config"))
+    cfg, note = projconf.read(ws.repo, job.get("config"), base)
     if note:
         notes.append(note)
+    config_changed = projconf.changed_from_base(ws.repo, base)
+    if config_changed:
+        notes.append(CONFIG_CHANGE_NOTE)
     missing = projconf.missing_requirements(cfg["requires"])
     if missing:
         reason = "This machine lacks: " + ", ".join(missing) + "."
@@ -215,6 +220,11 @@ def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[st
         raise _release(api, job, reason)
     downloaded = download_files(api, ws, job)
     write_brief(ws, job, downloaded)
+    if kind == "review" and config_changed:
+        brief = ws.brief.read_text(encoding="utf-8")
+        if not brief.endswith("\n"):
+            brief += "\n"
+        ws.brief.write_text(brief + "\n" + CONFIG_CHANGE_NOTE + "\n", encoding="utf-8")
     for command in cfg["setup"]:
         code, out = run_shell(command, ws.repo, env, ws.log, pgids=pgids, label="setup")
         if code != 0:

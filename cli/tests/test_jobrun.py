@@ -384,3 +384,112 @@ exit 0
     r.run()
     assert log.read_text().splitlines() == [f"ps -aq --filter label=trun.workspace={r.ws.root}", "rm -f -v abc123"]
     pool.close()
+
+
+CONFIG_CHANGE_NOTE = ("This pull request changes ticket-runner.yml. Its commands were not run. "
+                      "Read the change.")
+
+
+def push_config(bare: Path, dest: Path, ref: str, yml: str) -> None:
+    """Commit a ticket-runner.yml on top of main and push it to `ref` on the bare remote."""
+    from helpers import git
+
+    git("clone", "--quiet", str(bare), str(dest))
+    (dest / "ticket-runner.yml").write_text(yml)
+    git("add", "ticket-runner.yml", cwd=dest)
+    git("commit", "--quiet", "-m", "change ticket-runner.yml", cwd=dest)
+    git("push", "--quiet", "origin", "HEAD:" + ref, cwd=dest)
+
+
+def review_job(**extra):
+    return job(kind="review", ticket={"key": "S-1", "pr_urls": ["https://github.com/acme/shop/pull/5"], "files": []},
+               **extra)
+
+
+def test_review_does_not_run_the_pull_requests_setup(machine, tmp_path, monkeypatch):
+    remotes = tmp_path / "remotes2"
+    base_setup, pr_setup = tmp_path / "base-setup", tmp_path / "pr-setup"
+    bare = bare_repo(remotes, yml=f'version: 1\nsetup: ["echo base > {base_setup}"]\n')
+    monkeypatch.setenv("TRUN_GIT_URL_TEMPLATE", "file://" + str(remotes) + "/{owner}/{name}.git")
+    push_config(bare, tmp_path / "pr", "refs/pull/5/head", f'version: 1\nsetup: ["echo pr > {pr_setup}"]\n')
+    api = FakeApi()
+    logged: list[str] = []
+    r = runner(api, review_job(), "pass\n", machine, keep=True)
+    r.say = logged.append
+    r.run()
+    assert not pr_setup.exists()
+    assert base_setup.read_text().strip() == "base"
+    assert CONFIG_CHANGE_NOTE in r.ws.brief.read_text()
+    assert any(CONFIG_CHANGE_NOTE in line for line in logged)
+
+
+def test_implement_rerun_does_not_run_the_branch_setup(machine, tmp_path, monkeypatch):
+    remotes = tmp_path / "remotes2"
+    base_setup, branch_setup = tmp_path / "base-setup", tmp_path / "branch-setup"
+    bare = bare_repo(remotes, yml=f'version: 1\nsetup: ["echo base > {base_setup}"]\n')
+    monkeypatch.setenv("TRUN_GIT_URL_TEMPLATE", "file://" + str(remotes) + "/{owner}/{name}.git")
+    push_config(bare, tmp_path / "branch", "S-1", f'version: 1\nsetup: ["echo branch > {branch_setup}"]\n')
+    api = FakeApi()
+    logged: list[str] = []
+    r = runner(api, job(), "pass\n", machine, keep=True)
+    r.say = logged.append
+    r.run()
+    assert not branch_setup.exists()
+    assert base_setup.read_text().strip() == "base"
+    assert any(CONFIG_CHANGE_NOTE in line for line in logged)
+
+
+def test_review_does_not_run_the_pull_requests_services_up(machine, tmp_path, monkeypatch):
+    remotes = tmp_path / "remotes2"
+    base_up, pr_up = tmp_path / "base-up", tmp_path / "pr-up"
+    yml = f'version: 1\nservices:\n  up: "echo base > {base_up}"\n  down: "true"\n'
+    bare = bare_repo(remotes, yml=yml)
+    monkeypatch.setenv("TRUN_GIT_URL_TEMPLATE", "file://" + str(remotes) + "/{owner}/{name}.git")
+    push_config(bare, tmp_path / "pr", "refs/pull/5/head",
+                f'version: 1\nservices:\n  up: "echo pr > {pr_up}"\n  down: "true"\n')
+    r = runner(FakeApi(), review_job(), "pass\n", machine, keep=True)
+    r.run()
+    assert not pr_up.exists()
+    assert base_up.read_text().strip() == "base"
+    assert CONFIG_CHANGE_NOTE in r.ws.brief.read_text()
+
+
+def test_implement_rerun_does_not_run_the_branch_services_up(machine, tmp_path, monkeypatch):
+    remotes = tmp_path / "remotes2"
+    base_up, branch_up = tmp_path / "base-up", tmp_path / "branch-up"
+    yml = f'version: 1\nservices:\n  up: "echo base > {base_up}"\n  down: "true"\n'
+    bare = bare_repo(remotes, yml=yml)
+    monkeypatch.setenv("TRUN_GIT_URL_TEMPLATE", "file://" + str(remotes) + "/{owner}/{name}.git")
+    push_config(bare, tmp_path / "branch", "S-1",
+                f'version: 1\nservices:\n  up: "echo branch > {branch_up}"\n  down: "true"\n')
+    r = runner(FakeApi(), job(), "pass\n", machine, keep=True)
+    r.run()
+    assert not branch_up.exists()
+    assert base_up.read_text().strip() == "base"
+
+
+def test_review_does_not_run_the_pull_requests_cleanup(machine, tmp_path, monkeypatch):
+    remotes = tmp_path / "remotes2"
+    base_cleanup, pr_cleanup = tmp_path / "base-cleanup", tmp_path / "pr-cleanup"
+    bare = bare_repo(remotes, yml=f'version: 1\ncleanup: ["echo base > {base_cleanup}"]\n')
+    monkeypatch.setenv("TRUN_GIT_URL_TEMPLATE", "file://" + str(remotes) + "/{owner}/{name}.git")
+    push_config(bare, tmp_path / "pr", "refs/pull/5/head",
+                f'version: 1\ncleanup: ["echo pr > {pr_cleanup}"]\n')
+    r = runner(FakeApi(), review_job(), "pass\n", machine, keep=True)
+    r.run()
+    assert not pr_cleanup.exists()
+    assert base_cleanup.read_text().strip() == "base"
+    assert CONFIG_CHANGE_NOTE in r.ws.brief.read_text()
+
+
+def test_implement_rerun_does_not_run_the_branch_cleanup(machine, tmp_path, monkeypatch):
+    remotes = tmp_path / "remotes2"
+    base_cleanup, branch_cleanup = tmp_path / "base-cleanup", tmp_path / "branch-cleanup"
+    bare = bare_repo(remotes, yml=f'version: 1\ncleanup: ["echo base > {base_cleanup}"]\n')
+    monkeypatch.setenv("TRUN_GIT_URL_TEMPLATE", "file://" + str(remotes) + "/{owner}/{name}.git")
+    push_config(bare, tmp_path / "branch", "S-1",
+                f'version: 1\ncleanup: ["echo branch > {branch_cleanup}"]\n')
+    r = runner(FakeApi(), job(), "pass\n", machine, keep=True)
+    r.run()
+    assert not branch_cleanup.exists()
+    assert base_cleanup.read_text().strip() == "base"

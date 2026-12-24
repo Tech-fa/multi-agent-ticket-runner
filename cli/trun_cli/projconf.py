@@ -1,8 +1,10 @@
-"""ticket-runner.yml as trun reads it from the fresh clone, and the `requires` check.
+"""ticket-runner.yml as trun reads it from the base branch, and the `requires` check.
 
 The schema is the server's (backend services/project_config.py); this is a small local reader of the fields
-trun uses around the agent: requires, setup, services, cleanup, test. The server already refuses work for a
-project whose file is invalid, so here a problem only falls back to the job's own copy of the config.
+trun uses around the agent: requires, setup, services, cleanup, test. Commands always come from
+origin/<base>, never from the checked-out branch: a pull request must not choose what runs on the
+reviewer's machine. The server already refuses work for a project whose file is invalid, so here a
+problem only falls back to the job's own copy of the config.
 """
 
 from __future__ import annotations
@@ -85,16 +87,37 @@ def from_job(job_config: Any) -> dict:
         return normalise({})
 
 
-def read(repo: Path, job_config: Any) -> tuple[dict, str]:
-    """(config, note): the clone's ticket-runner.yml when it is there and readable, else the job's copy."""
-    path = Path(repo) / CONFIG_FILE
-    if not path.is_file():
+def _git_show(repo: Path, spec: str) -> bytes | None:
+    """The blob at `spec` (`origin/main:ticket-runner.yml`), or None when git cannot show it."""
+    try:
+        done = subprocess.run(["git", "show", spec], cwd=str(repo), capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    return done.stdout
+
+
+def read(repo: Path, job_config: Any, base: str = "main") -> tuple[dict, str]:
+    """(config, note): origin/<base>'s ticket-runner.yml when it is there and readable, else the job's copy."""
+    raw = _git_show(Path(repo), f"origin/{base}:{CONFIG_FILE}")
+    if raw is None:
         return from_job(job_config), ""
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = yaml.safe_load(raw.decode("utf-8")) or {}
         return normalise(data), ""
-    except (OSError, yaml.YAMLError, ValueError) as e:
+    except (UnicodeDecodeError, yaml.YAMLError, ValueError) as e:
         return from_job(job_config), f"{CONFIG_FILE} in the clone could not be read ({e}); using the server's copy."
+
+
+def changed_from_base(repo: Path, base: str) -> bool:
+    """True when HEAD's ticket-runner.yml is not the same blob as origin/<base>'s."""
+    try:
+        done = subprocess.run(["git", "diff", "--quiet", f"origin/{base}", "HEAD", "--", CONFIG_FILE],
+                              cwd=str(repo), capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 1
 
 
 # --- requires --------------------------------------------------------------------------------------------------

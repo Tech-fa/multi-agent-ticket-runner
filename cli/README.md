@@ -131,11 +131,14 @@ Each job:
    - review: the pull request's head (`refs/pull/N/head`, else `gh pr checkout N`);
    - draft: the base branch;
    - merge: no clone and no agent: `gh pr merge <url> --<method> --match-head-commit <sha>`, then `report merge`.
-2. **Project config**: `repo/ticket-runner.yml` (else the server's copy in the job). `requires` is checked with
-   `which` and `<tool> --version`. When something is missing, the job is released ("This machine lacks: …") and
-   the project is skipped for an hour. Then `setup` runs, then `services.up`,
-   before every job: on a kept folder they should find most of the work done. When `services.up` fails because the
-   services are still up, trun runs `services.down` and tries once more.
+2. **Project config**: `ticket-runner.yml` from the base branch (`git show origin/BASE:ticket-runner.yml` after
+   the fetch). `requires`, `setup`, `services` and `cleanup` always come from that file. When the base branch has
+   no file, the server's copy in the job is used. When the checked-out branch changes `ticket-runner.yml`, the
+   job notes it; a review brief also says: "This pull request changes ticket-runner.yml. Its commands were not
+   run. Read the change." `requires` is checked with `which` and `<tool> --version`. When something is missing,
+   the job is released ("This machine lacks: …") and the project is skipped for an hour. Then `setup` runs, then
+   `services.up`, before every job: on a kept folder they should find most of the work done. When `services.up`
+   fails because the services are still up, trun runs `services.down` and tries once more.
 3. **The agent** runs with cwd `repo/`, in its own process group, with your environment plus `TMPDIR`,
    `GH_TOKEN` (from `gh auth token`), `TRUN_RUN_ID` and `TRUN_WORKSPACE`. The prompt is the brief (a brief over
    100 KB is passed as "read brief.md").
