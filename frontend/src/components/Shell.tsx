@@ -121,6 +121,11 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
 
   return (
     <div className={'shell' + (menuOpen ? ' menu-open' : '')}>
+      <header className="app-header">
+        <Link className="app-header-brand" to="/" aria-label={APP_NAME}>
+          <AppBrand logoSize={22} />
+        </Link>
+      </header>
       <header className="mobile-bar">
         <Link className="mobile-bar-brand" to="/" aria-label={APP_NAME}>
           <img src={LOGO_SRC} alt="" width={28} height={28} />

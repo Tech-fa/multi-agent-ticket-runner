@@ -2,9 +2,9 @@
 
 .design-banner .button-link { margin-left: 0.35rem; }
 .design-state { text-transform: capitalize; }
-.design-ready { background: #e3fcef; color: #006644; }
-.design-pending { background: #fff7d6; color: #7f5f01; }
-.design-missing { background: #ffeceb; color: var(--danger); }
+.design-ready { background: var(--ok-bg); color: var(--ok); }
+.design-pending { background: var(--warn-soft); color: var(--warn-text); }
+.design-missing { background: var(--danger-bg); color: var(--danger); }
 .design-description { white-space: pre-wrap; margin: 0.5rem 0 0; }
 
 .design-form { display: grid; gap: 0.75rem; }
@@ -20,12 +20,12 @@
     gap: 0.2rem;
     padding: 0.6rem 0.75rem;
     border: 1px solid var(--line);
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--paper);
     cursor: pointer;
 }
 .design-theme input { justify-self: start; width: auto; margin: 0; }
-.design-theme.chosen { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.design-theme.chosen { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue); }
 .design-preview { height: 36rem; }
 
 /* Form controls on this card follow the same tokens as style.css (inputs, buttons, checkboxes). */
