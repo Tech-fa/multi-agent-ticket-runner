@@ -10,6 +10,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+import yaml
+
 CLI_DIR = Path(__file__).resolve().parents[1]
 GH_TOKEN = "gho_SENTINELtoken0123456789abcdefSECRET"
 YML = """version: 1
@@ -20,6 +22,13 @@ cleanup: ["echo cleanup-ran > ../cleanup.txt"]
 review:
   merge_method: squash
 """
+
+
+def approve_yml(server: str, project_id: int, yml: str = YML, name: str = "Shop") -> None:
+    """Record approval of this ticket-runner.yml's commands, as `trun approve --yes` would."""
+    from trun_cli import approve, projconf
+
+    approve.record(server, project_id, projconf.normalise(yaml.safe_load(yml) or {}), name)
 
 
 def git(*args: str, cwd: Path | None = None) -> str:

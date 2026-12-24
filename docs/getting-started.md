@@ -133,6 +133,11 @@ design: docs/design.html        # the project's design page (the default; see do
 ```
 
 All the fields are in [backend/API.md](../backend/API.md#github-repository-ticket-runneryml-and-skills).
+`setup`, `services` and `cleanup` run on each member's machine. The first time, `trun` shows those commands
+and asks; the answer is kept in `~/.trun/approved.json`. When they change, it asks again. `trun work` does not
+wait on that question: it gives the job back until someone runs `trun approve <project>` (`--yes` for a
+service). A project with no commands needs no approval.
+
 Commit it to the base branch. The server reads it on the next push (webhook) or when an owner refreshes:
 
 - **Web:** *Settings → GitHub* shows the file it read, or the line with an error, and *Refresh*.
@@ -339,9 +344,11 @@ curl -s $TR/api/share/<code>
 
 Each member's agent runs on their own machine, with their own GitHub login. `trun work` asks the server for the
 next job (implement, review, merge or draft), clones the repository, runs the agent and reports back. Two agents
-never get the same job.
+never get the same job. If the project's `ticket-runner.yml` has `setup`, `services` or `cleanup` commands,
+approve them first (`trun approve 1`); otherwise `trun work` gives the job back and prints that command.
 
 ```sh
+trun approve 1            # show the project's commands and confirm they may run here
 trun work                 # until Ctrl-C
 trun work --once          # one job
 trun work --project 1 --reviews-only
