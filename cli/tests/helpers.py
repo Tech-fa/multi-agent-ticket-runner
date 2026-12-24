@@ -69,16 +69,28 @@ def fake_gh(bin_dir: Path, log: Path, pr_url: str = "https://github.com/acme/sho
         #!{sys.executable}
         import json, os, subprocess, sys
         args = sys.argv[1:]
-        with open({str(log)!r}, "a") as fh:
-            cfg = os.environ.get("GH_CONFIG_DIR") or ""
-            hosts = ""
-            if cfg:
-                try:
-                    hosts = open(os.path.join(cfg, "hosts.yml"), encoding="utf-8").read()
-                except OSError:
-                    hosts = ""
-            fh.write(json.dumps({{"args": args, "cwd": os.getcwd(), "gh_token": os.environ.get("GH_TOKEN") == {GH_TOKEN!r},
-                                  "gh_config_dir": cfg, "hosts": hosts}}) + "\\n")
+        cfg = os.environ.get("GH_CONFIG_DIR") or ""
+        hosts = ""
+        if cfg:
+            try:
+                hosts = open(os.path.join(cfg, "hosts.yml"), encoding="utf-8").read()
+            except OSError:
+                hosts = ""
+        line = json.dumps({{"args": args, "cwd": os.getcwd(), "gh_token": os.environ.get("GH_TOKEN") == {GH_TOKEN!r},
+                            "gh_config_dir": cfg, "hosts": hosts}}) + "\\n"
+        written = False
+        for candidate in ({str(log)!r}, os.path.join(os.environ.get("TRUN_WORKSPACE") or "", "gh.log")):
+            if not candidate:
+                continue
+            try:
+                with open(candidate, "a") as fh:
+                    fh.write(line)
+                written = True
+                break
+            except OSError:
+                continue
+        if not written:
+            pass
         if args[:2] == ["auth", "token"]:
             print({GH_TOKEN!r}); sys.exit(0)
         if args[:2] in (["auth", "status"], ["auth", "setup-git"]):
