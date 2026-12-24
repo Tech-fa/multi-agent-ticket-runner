@@ -278,7 +278,8 @@ It returns:
  epic_filter: "" | "E01",              // unknown epics are ignored
  epics: [{id, name, description, hue, done, total}],
  columns: [{status, label, count, tickets: Card[]}],   // todo, in_progress, ready_for_review, in_review, human_approval, need_help, done (ready_for_review and in_review show tickets whose status is in_review)
- total, requirements: {id: text}, glossary: {term: definition}}
+ total, requirements: {id: text}, glossary: {term: definition},
+ needs_you: [{kind: "answer"|"approve", key}]}          // blocked tickets you can answer, and human-approval tickets for owners
 ```
 
 `Card`:
@@ -321,7 +322,8 @@ dod, requirements, criteria: [{id, criterion, verification, threshold, covers}],
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/projects/{id}/board?epic=` | | see above |
+| GET | `/api/projects/{id}/board?epic=&tickets=` | | see above. `tickets=0` keeps column counts and project details, and leaves each column's `tickets` empty so the page can load cards separately |
+| GET | `/api/projects/{id}/tickets?column=&epic=&q=&offset=&limit=` | | `{column, label, count, tickets: Card[], offset, limit, has_more, q, epic_filter}`. `column` is required (`todo`, `in_progress`, `ready_for_review`, `in_review`, `human_approval`, `need_help`, `done`). `q` matches key, summary or description, case-insensitive. `limit` defaults to 20, max 50. `offset` defaults to 0 |
 | GET | `/api/projects/{id}/ticket-form?epic=&bug_of=KEY` | | `{input: TicketInput, details_open, options}`. `bug_of` pre-fills "Report a bug" |
 | POST | `/api/projects/{id}/tickets` | `TicketInput` (JSON), or multipart with field `data` = TicketInput JSON plus `files` | 201 `{key, notice}`. If the files fail, you get 400 `{error, key}` and the ticket stays |
 | GET | `/api/tickets/{key}` | | `{ticket: Card, editable, role, can_edit, can_propose, input: TicketInput\|null, details_open, needed_by: [{id, title}], options\|null}`. `input` is null while the ticket is in progress. `input` is the ticket's form JSON: `trun propose edit` merges a partial change over it and sends it back with `PUT` |

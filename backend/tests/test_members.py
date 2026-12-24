@@ -55,12 +55,14 @@ def test_visibility_member_sees_only_their_project_admin_sees_all(team):
     assert sorted(p["id"] for p in admin.get("/api/projects").json()["projects"]) == sorted([alpha, beta])
     assert carol.get("/api/projects").json() == {"projects": [], "current_id": None}
 
-    for path in (f"/api/projects/{alpha}/board", f"/api/projects/{alpha}/map", f"/api/projects/{alpha}/requirements",
+    for path in (f"/api/projects/{alpha}/board", f"/api/projects/{alpha}/tickets?column=todo", f"/api/projects/{alpha}/map",
+                 f"/api/projects/{alpha}/requirements",
                  f"/api/projects/{alpha}", f"/api/projects/{alpha}/ticket-form", f"/api/tickets/{team['a_key']}",
                  f"/api/tickets/{team['a_key']}/log", f"/api/projects/{alpha}/style", f"/api/projects/{alpha}/members"):
         assert alice.get(path).status_code == 200, path
         assert admin.get(path).status_code == 200, path
-    for path in (f"/api/projects/{beta}/board", f"/api/projects/{beta}/map", f"/api/projects/{beta}/requirements",
+    for path in (f"/api/projects/{beta}/board", f"/api/projects/{beta}/tickets?column=todo", f"/api/projects/{beta}/map",
+                 f"/api/projects/{beta}/requirements",
                  f"/api/projects/{beta}", f"/api/tickets/{team['b_key']}", f"/api/tickets/{team['b_key']}/log",
                  f"/api/projects/{beta}/style-page", f"/api/projects/{beta}/members"):
         r = alice.get(path)

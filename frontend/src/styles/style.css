@@ -715,6 +715,22 @@ a.button-link:hover { background: var(--blue-hover); }
     min-width: 12rem;
 }
 
+.column-sentinel { height: 1px; }
+
+.board-search {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0 0 0.75rem;
+}
+
+.board-search label { margin: 0; }
+
+.board-search input {
+    width: min(24rem, 100%);
+}
+
 .status-dot {
     width: 0.5rem;
     height: 0.5rem;

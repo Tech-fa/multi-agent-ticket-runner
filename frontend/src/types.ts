@@ -368,6 +368,11 @@ export interface ProjectAgents {
   agents: ProjectAgent[]
 }
 
+export interface NeedsYouItem {
+  kind: 'answer' | 'approve'
+  key: string
+}
+
 export interface Board {
   project: Project
   role: Role
@@ -385,6 +390,20 @@ export interface Board {
   glossary: Record<string, string>
   /** Connected trun loops working on this project (services/presence.py). */
   agents: ProjectAgents
+  needs_you: NeedsYouItem[]
+}
+
+/** GET /api/projects/{id}/tickets: one page of cards in a board column. */
+export interface ColumnTickets {
+  column: ColumnStatus
+  label: string
+  count: number
+  tickets: Card[]
+  offset: number
+  limit: number
+  has_more: boolean
+  q: string
+  epic_filter: string
 }
 
 export interface CriterionRow {

@@ -1,8 +1,12 @@
 // Board filters: one Filter button, then pick an epic or search for a ticket.
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { Link } from 'react-router-dom'
-import type { Epic } from '../types'
+import { useQuery } from '@tanstack/react-query'
+import { Link, useSearchParams } from 'react-router-dom'
+import { api } from '../api'
+import type { ColumnTickets, Epic } from '../types'
+
+const FILTER_COLUMNS = ['todo', 'in_progress', 'ready_for_review', 'in_review', 'human_approval', 'need_help', 'done'] as const
 
 export interface FilterTicket {
   key: string
@@ -17,9 +21,17 @@ interface BoardFiltersProps {
   onOpenTicket: (key: string) => void
 }
 
-function boardPath(projectId: number, epic: string): string {
+function boardPath(projectId: number, epic: string, q: string): string {
+  const params = new URLSearchParams()
+  if (epic !== '') {
+    params.set('epic', epic)
+  }
+  if (q !== '') {
+    params.set('q', q)
+  }
+  const search = params.toString()
   const base = `/projects/${projectId}/board`
-  return epic === '' ? base : `${base}?epic=${encodeURIComponent(epic)}`
+  return search === '' ? base : `${base}?${search}`
 }
 
 function matches(query: string, ...parts: string[]): boolean {
@@ -40,14 +52,52 @@ export function BoardFilters({ projectId, epics, epicFilter, tickets, onOpenTick
   const ticketListId = useId()
   const epicListId = useId()
   const selected = epics.find((e) => e.id === epicFilter)
+  const [params] = useSearchParams()
+  const q = params.get('q') ?? ''
+  const [ticketSearch, setTicketSearch] = useState('')
+
+  useEffect(() => {
+    const handle = window.setTimeout(() => setTicketSearch(ticketQuery.trim()), 200)
+    return () => window.clearTimeout(handle)
+  }, [ticketQuery])
+
+  const remoteTickets = useQuery({
+    queryKey: ['board-filter-tickets', projectId, ticketSearch],
+    queryFn: async () => {
+      const pages = await Promise.all(FILTER_COLUMNS.map((column) => api.get<ColumnTickets>(`/api/projects/${projectId}/tickets`, {
+        column,
+        q: ticketSearch,
+        limit: 12,
+      })))
+      const seen = new Set<string>()
+      const hits: FilterTicket[] = []
+      for (const page of pages) {
+        for (const ticket of page.tickets) {
+          if (seen.has(ticket.key)) {
+            continue
+          }
+          seen.add(ticket.key)
+          hits.push({ key: ticket.key, summary: ticket.summary })
+          if (hits.length === 12) {
+            return hits
+          }
+        }
+      }
+      return hits
+    },
+    enabled: open && projectId > 0 && ticketSearch !== '',
+  })
 
   const ticketHits = useMemo(() => {
-    const q = ticketQuery.trim()
-    if (q === '') {
+    const query = ticketQuery.trim()
+    if (query === '') {
       return []
     }
-    return tickets.filter((t) => matches(q, t.key, t.summary)).slice(0, 12)
-  }, [tickets, ticketQuery])
+    if (ticketSearch === query && remoteTickets.data) {
+      return remoteTickets.data
+    }
+    return tickets.filter((t) => matches(query, t.key, t.summary)).slice(0, 12)
+  }, [tickets, ticketQuery, ticketSearch, remoteTickets.data])
 
   const epicHits = useMemo(
     () => epics.filter((e) => matches(epicQuery.trim(), e.id, e.name, e.description)),
@@ -93,8 +143,9 @@ export function BoardFilters({ projectId, epics, epicFilter, tickets, onOpenTick
       return
     }
     event.preventDefault()
-    const q = ticketQuery.trim()
-    const exact = tickets.find((t) => t.key.toLowerCase() === q.toLowerCase())
+    const query = ticketQuery.trim()
+    const exact = ticketHits.find((t) => t.key.toLowerCase() === query.toLowerCase())
+      ?? tickets.find((t) => t.key.toLowerCase() === query.toLowerCase())
     if (exact) {
       openTicket(exact.key)
       return
@@ -134,7 +185,7 @@ export function BoardFilters({ projectId, epics, epicFilter, tickets, onOpenTick
         <span className="board-filter-chip">
           <span className="epic-link" data-hue={selected.hue}>{selected.id}</span>
           <span className="board-filter-chip-name">{selected.name}</span>
-          <Link to={boardPath(projectId, '')} className="board-filter-clear" aria-label={'Clear epic filter ' + selected.id}>×</Link>
+          <Link to={boardPath(projectId, '', q)} className="board-filter-clear" aria-label={'Clear epic filter ' + selected.id}>×</Link>
         </span>
       )}
       {open && (
@@ -154,7 +205,8 @@ export function BoardFilters({ projectId, epics, epicFilter, tickets, onOpenTick
           </label>
           {ticketQuery.trim() !== '' && (
             <ul id={ticketListId} className="board-filter-list" role="listbox" aria-label="Matching tickets">
-              {ticketHits.length === 0 && <li className="hint">No tickets match.</li>}
+              {remoteTickets.isFetching && ticketHits.length === 0 && <li className="hint">Searching…</li>}
+              {!remoteTickets.isFetching && ticketHits.length === 0 && <li className="hint">No tickets match.</li>}
               {ticketHits.map((t) => (
                 <li key={t.key} role="option">
                   <button type="button" onClick={() => openTicket(t.key)}>
@@ -180,7 +232,7 @@ export function BoardFilters({ projectId, epics, epicFilter, tickets, onOpenTick
               <ul id={epicListId} className="board-filter-list board-filter-epics" aria-label="Epics">
                 <li>
                   <Link
-                    to={boardPath(projectId, '')}
+                    to={boardPath(projectId, '', q)}
                     aria-current={epicFilter === '' ? 'page' : undefined}
                     onClick={() => close()}
                   >
@@ -191,7 +243,7 @@ export function BoardFilters({ projectId, epics, epicFilter, tickets, onOpenTick
                 {epicHits.map((e) => (
                   <li key={e.id}>
                     <Link
-                      to={boardPath(projectId, e.id)}
+                      to={boardPath(projectId, e.id, q)}
                       aria-current={epicFilter === e.id ? 'page' : undefined}
                       title={e.description !== '' ? e.description : undefined}
                       onClick={() => close()}
