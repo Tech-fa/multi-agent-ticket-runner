@@ -1,0 +1,536 @@
+"""A file sandbox around everything a job starts: setup, services, the agent, cleanup.
+
+Linux uses bubblewrap (`bwrap`). macOS uses `sandbox-exec` with a profile written for the job.
+Read is allowed everywhere except a deny list (SSH keys, cloud credentials, trun's token, other
+jobs' workspaces, browser profiles, password stores, shell history). Write is allowed only in
+the job workspace, its TMPDIR, the repository mirror, the agent's state folders, and package
+caches. Network stays open.
+
+`sandbox = "auto" | "required" | "off"` in config.toml. auto (default) uses the tool when it
+is there; required refuses to work without it; off is unsandboxed.
+"""
+
+from __future__ import annotations
+
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable
+
+from . import adapters, config
+
+MODES = ("auto", "required", "off")
+
+# Built-in read deny list. `sandbox_deny` in config.toml adds to this.
+_HOME_DIRS = (
+    ".ssh", ".aws", ".azure", ".config/gcloud", ".kube", ".gnupg",
+)
+_HOME_FILES = (
+    ".netrc", ".npmrc", ".pypirc", ".docker/config.json",
+)
+_FILE_NAMES = {
+    ".netrc", ".npmrc", ".pypirc", "config.json", "credentials", "config.toml",
+    ".bash_history", ".zsh_history", ".zhistory", ".python_history", ".node_repl_history",
+    ".lesshst", ".histfile", "fish_history", "fish_read_history", "ConsoleHost_history.txt",
+}
+_HISTORY = (
+    ".bash_history", ".zsh_history", ".zhistory", ".python_history", ".node_repl_history",
+    ".lesshst", ".histfile", ".local/share/fish/fish_history", ".local/share/fish/fish_read_history",
+    ".local/share/powershell/PSReadLine/ConsoleHost_history.txt",
+)
+_BROWSER = (
+    # Chrome / Chromium
+    "Library/Application Support/Google/Chrome",
+    "Library/Application Support/Google/Chrome Beta",
+    "Library/Application Support/Chromium",
+    ".config/google-chrome",
+    ".config/google-chrome-beta",
+    ".config/chromium",
+    ".config/chromium-browser",
+    # Firefox
+    "Library/Application Support/Firefox",
+    ".mozilla/firefox",
+    ".mozilla",
+    # Safari
+    "Library/Safari",
+    "Library/Cookies",
+    "Library/Containers/com.apple.Safari",
+    # Edge
+    "Library/Application Support/Microsoft Edge",
+    ".config/microsoft-edge",
+    ".config/microsoft-edge-beta",
+    # Brave
+    "Library/Application Support/BraveSoftware",
+    ".config/BraveSoftware",
+)
+_PASSWORDS = (
+    "Library/Application Support/1Password",
+    "Library/Group Containers/2BUA8C4S2C.com.1password",
+    "Library/Application Support/Bitwarden",
+    "Library/Application Support/LastPass",
+    "Library/Application Support/KeePassXC",
+    "Library/Application Support/dashlane",
+    ".config/1Password",
+    ".config/Bitwarden",
+    ".config/KeePassXC",
+    ".config/keepassxc",
+    ".password-store",
+    ".local/share/password-store",
+    ".local/share/keyrings",
+)
+_KEYCHAINS = (
+    "Library/Keychains",
+)
+_CACHES = (
+    ".npm",
+    ".cache",
+    "Library/Caches",
+)
+_DOCKER_SOCKS = (
+    "/var/run/docker.sock",
+    "/run/docker.sock",
+    ".docker/run/docker.sock",
+    ".docker/desktop/docker.sock",
+)
+
+_PATH_IN_ERROR = re.compile(
+    r"(?:Operation not permitted|Permission denied|Read-only file system|"
+    r"No such file or directory)[:\s]+['\"]?(/[^'\"\n]+)|"
+    r"['\"](/[^'\"]+)['\"].{0,40}(?:Operation not permitted|Permission denied|Read-only file system)|"
+    r"(?:cannot (?:open|create|access|stat)|failed to open)[:\s]+['\"]?(/[^'\"\n]+)",
+    re.I,
+)
+
+
+class SandboxError(RuntimeError):
+    """The sandbox cannot be used (required and missing, or a bad config value)."""
+
+
+def mode_of(cfg: dict[str, Any] | None = None) -> str:
+    cfg = config.load() if cfg is None else cfg
+    raw = str(cfg.get("sandbox") or "auto").strip().lower()
+    if raw not in MODES:
+        raise SandboxError(f'config.toml sandbox must be "auto", "required" or "off", not {raw!r}.')
+    return raw
+
+
+def extra_paths(cfg: dict[str, Any], key: str) -> list[Path]:
+    raw = cfg.get(key)
+    if not isinstance(raw, list):
+        return []
+    out: list[Path] = []
+    for item in raw:
+        text = str(item).strip()
+        if text:
+            out.append(Path(text).expanduser())
+    return out
+
+
+def tool_name() -> str:
+    return "bwrap" if sys.platform.startswith("linux") else "sandbox-exec" if sys.platform == "darwin" else ""
+
+
+def install_hint() -> str:
+    name = tool_name()
+    if name == "bwrap":
+        return ("Install bubblewrap (Debian/Ubuntu: `sudo apt-get install bubblewrap`; "
+                "Fedora: `sudo dnf install bubblewrap`).")
+    if name == "sandbox-exec":
+        return "sandbox-exec is part of macOS; this system does not have /usr/bin/sandbox-exec."
+    return f"File sandboxing is supported on Linux (bwrap) and macOS (sandbox-exec), not on {platform.system()}."
+
+
+def _which_tool() -> str | None:
+    name = tool_name()
+    if not name:
+        return None
+    found = shutil.which(name)
+    if found:
+        return found
+    if name == "sandbox-exec" and Path("/usr/bin/sandbox-exec").is_file():
+        return "/usr/bin/sandbox-exec"
+    return None
+
+
+def tool_works() -> tuple[str | None, str]:
+    """(path of the sandbox tool, "") when a job can be sandboxed, else (None, why not)."""
+    path = _which_tool()
+    if path is None:
+        missing = tool_name() or "a sandbox tool"
+        return None, f"{missing} is not installed. {install_hint()}"
+    try:
+        if tool_name() == "bwrap":
+            done = subprocess.run(
+                [path, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+                 "--die-with-parent", "--", "/bin/true"],
+                capture_output=True, text=True, timeout=10)
+        else:
+            done = subprocess.run(
+                [path, "-p", "(version 1)(allow default)", "/usr/bin/true"],
+                capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, f"{tool_name()} is installed but could not start ({e}). {install_hint()}"
+    if done.returncode != 0:
+        err = (done.stderr or done.stdout or "").strip().splitlines()
+        detail = err[-1] if err else f"exit {done.returncode}"
+        return None, f"{tool_name()} is installed but could not start ({detail}). {install_hint()}"
+    return path, ""
+
+
+def start_line(cfg: dict[str, Any] | None = None) -> str:
+    """The one line `trun work` prints: `Sandbox: on (bwrap)` or why not."""
+    try:
+        mode = mode_of(cfg)
+    except SandboxError as e:
+        return f"Sandbox: off ({e})"
+    if mode == "off":
+        return 'Sandbox: off (sandbox = "off" in config.toml). Agents run as you, with no file sandbox.'
+    path, why = tool_works()
+    if path:
+        return f"Sandbox: on ({tool_name()})"
+    if mode == "required":
+        return f"Sandbox: required, but {why}"
+    return f"Sandbox: off ({why})"
+
+
+def ensure_ready(cfg: dict[str, Any] | None = None) -> None:
+    """Refuse to work when sandbox = required and the tool is missing. auto and off continue."""
+    cfg = config.load() if cfg is None else cfg
+    mode = mode_of(cfg)
+    if mode != "required":
+        return
+    path, why = tool_works()
+    if path is None:
+        raise SandboxError(f'sandbox = "required" but the sandbox is not available: {why}')
+
+
+def real(path: Path | str) -> str:
+    return os.path.realpath(os.path.expanduser(str(path)))
+
+
+def _home() -> Path:
+    return Path.home()
+
+
+def deny_paths(cfg: dict[str, Any] | None = None, workspace: Path | None = None) -> list[Path]:
+    """Paths a sandboxed process may not read. Missing paths are kept: they may appear later."""
+    cfg = config.load() if cfg is None else cfg
+    home = _home()
+    found: list[Path] = []
+
+    def add(path: Path) -> None:
+        if path not in found:
+            found.append(path)
+
+    for rel in (*_HOME_DIRS, *_BROWSER, *_PASSWORDS, *_KEYCHAINS):
+        add(home / rel)
+    for rel in (*_HOME_FILES, *_HISTORY):
+        add(home / rel)
+    add(home / "Library" / "Keychains")
+    add(Path("/Library/Keychains"))
+    # trun's own secrets: both ~/.trun and $TRUN_HOME
+    for root in {home / ".trun", config.home()}:
+        add(root / "credentials")
+        add(root / "config.toml")
+    # Deny other jobs' workspaces, not the work folder itself: tools walk parent
+    # directories of the clone, and denying ~/.trun/work would hide this job too.
+    work = config.work_dir()
+    current = real(workspace) if workspace is not None else ""
+    try:
+        children = list(work.iterdir()) if work.is_dir() else []
+    except OSError:
+        children = []
+    for child in children:
+        if current and real(child) == current:
+            continue
+        add(child)
+    for extra in extra_paths(cfg, "sandbox_deny"):
+        add(extra)
+    return found
+
+
+def write_paths(cfg: dict[str, Any] | None = None, workspace: Path | None = None,
+                agent: str = "", mirror: Path | None = None) -> list[Path]:
+    """Paths a sandboxed process may write."""
+    cfg = config.load() if cfg is None else cfg
+    home = _home()
+    found: list[Path] = []
+
+    def add(path: Path) -> None:
+        if path not in found:
+            found.append(path)
+
+    if workspace is not None:
+        add(workspace)
+        add(workspace / "tmp")
+    if mirror is not None:
+        add(mirror)
+    else:
+        add(config.mirrors_dir())
+    if agent:
+        try:
+            for folder in adapters.adapter(agent).state_dirs():
+                add(folder)
+        except ValueError:
+            pass
+    for rel in _CACHES:
+        add(home / rel)
+    for sock in _DOCKER_SOCKS:
+        path = Path(sock) if sock.startswith("/") else home / sock
+        if path.exists():
+            add(path)
+    docker_host = os.environ.get("DOCKER_HOST", "")
+    if docker_host.startswith("unix://"):
+        add(Path(docker_host[len("unix://"):]))
+    for extra in extra_paths(cfg, "sandbox_write"):
+        add(extra)
+    return found
+
+
+def prepare_dirs(paths: Iterable[Path]) -> None:
+    """Create writable folders the job may need, so the sandbox can bind them."""
+    for path in paths:
+        try:
+            if path.exists() and not path.is_dir():
+                continue
+            if path.name in _FILE_NAMES or path.suffix in {".sock", ".json", ".toml"}:
+                continue
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError:
+            pass
+
+
+def _sb_escape(path: str) -> str:
+    return path.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _is_dir_path(path: Path) -> bool:
+    try:
+        if path.exists():
+            return path.is_dir()
+    except OSError:
+        pass
+    if path.name in _FILE_NAMES or path.suffix in {".json", ".toml", ".txt", ".sock"}:
+        return False
+    return True
+
+
+def _is_keychain_path(path: Path) -> bool:
+    target = Path(real(path))
+    return target.name == "Keychains" and target.parent.name == "Library"
+
+
+def macos_profile(deny: list[Path], write: list[Path], workspace: Path | None) -> str:
+    """A sandbox-exec profile: allow default, deny secret reads, deny writes outside the allow list."""
+    lines = ["(version 1)", "(allow default)"]
+    deny_forms: list[str] = []
+    keychain_filters: list[str] = []
+    for path in deny:
+        target = real(path)
+        form = "subpath" if _is_dir_path(path) or Path(target).is_dir() else "literal"
+        entry = f'({form} "{_sb_escape(target)}")'
+        if _is_keychain_path(path):
+            keychain_filters.append(entry)
+        else:
+            deny_forms.append("  " + entry)
+    if deny_forms:
+        lines.append("(deny file-read* file-write*")
+        lines.extend(deny_forms)
+        lines.append(")")
+    if keychain_filters:
+        lines.append("(deny file-read* file-write*")
+        lines.extend("  " + item for item in keychain_filters)
+        lines.append(")")
+    if workspace is not None:
+        ws = _sb_escape(real(workspace))
+        lines.append(f'(allow file-read* file-write* (subpath "{ws}"))')
+    lines.append("(deny file-write*)")
+    lines.append("(allow file-write*")
+    lines.append('  (literal "/dev/null")')
+    lines.append('  (literal "/dev/tty")')
+    lines.append('  (literal "/dev/stdout")')
+    lines.append('  (literal "/dev/stderr")')
+    lines.append('  (literal "/dev/dtracehelper")')
+    lines.append('  (regex #"^/dev/")')
+    seen: set[str] = set()
+    for path in write:
+        target = real(path)
+        if target in seen:
+            continue
+        seen.add(target)
+        form = "subpath" if _is_dir_path(path) else "literal"
+        lines.append(f'  ({form} "{_sb_escape(target)}")')
+    lines.append(")")
+    # Keychain files stay unreadable, but agents sign in through /usr/bin/security.
+    if keychain_filters:
+        for op in ("file-read*", "file-write*"):
+            lines.append(f"(allow {op}")
+            for item in keychain_filters:
+                lines.append(f'  (require-all (process-path "/usr/bin/security") {item})')
+            lines.append(")")
+    return "\n".join(lines) + "\n"
+
+
+def _bwrap_hide(argv: list[str], path: Path) -> None:
+    target = Path(real(path))
+    try:
+        exists = target.exists()
+    except OSError:
+        exists = False
+    if not exists:
+        return
+    if target.is_dir():
+        argv.extend(["--tmpfs", str(target)])
+    else:
+        argv.extend(["--ro-bind", "/dev/null", str(target)])
+
+
+def bwrap_argv(tool: str, command: list[str], deny: list[Path], write: list[Path],
+               workspace: Path | None, cwd: Path | None) -> list[str]:
+    argv = [tool, "--die-with-parent", "--ro-bind", "/", "/",
+            "--dev-bind", "/dev", "/dev", "--proc", "/proc"]
+    if Path("/sys").is_dir():
+        argv.extend(["--ro-bind", "/sys", "/sys"])
+    for path in deny:
+        _bwrap_hide(argv, path)
+    for path in write:
+        target = Path(real(path))
+        if not target.exists():
+            continue
+        argv.extend(["--bind", str(target), str(target)])
+    if workspace is not None and Path(real(workspace)).exists():
+        argv.extend(["--bind", real(workspace), real(workspace)])
+    if cwd is not None:
+        argv.extend(["--chdir", str(cwd)])
+    argv.append("--")
+    argv.extend(command)
+    return argv
+
+
+@dataclass
+class Session:
+    """One job's sandbox: wrap argv, keep the profile, explain a blocked path."""
+
+    cfg: dict[str, Any]
+    workspace: Path | None
+    agent: str = ""
+    mirror: Path | None = None
+    mode: str = "auto"
+    tool: str | None = None
+    why_off: str = ""
+    deny: list[Path] = field(default_factory=list)
+    write: list[Path] = field(default_factory=list)
+    profile_path: Path | None = None
+
+    @classmethod
+    def for_job(cls, cfg: dict[str, Any], workspace: Path | None, agent: str = "",
+                mirror: Path | None = None) -> "Session":
+        session = cls(cfg=cfg, workspace=workspace, agent=agent, mirror=mirror)
+        session.mode = mode_of(cfg)
+        if session.mode == "off":
+            session.why_off = 'sandbox = "off"'
+            return session
+        path, why = tool_works()
+        if path is None:
+            if session.mode == "required":
+                raise SandboxError(f'sandbox = "required" but the sandbox is not available: {why}')
+            session.why_off = why
+            return session
+        session.tool = path
+        session.deny = deny_paths(cfg, workspace)
+        session.write = write_paths(cfg, workspace, agent, mirror)
+        prepare_dirs(session.write)
+        if workspace is not None and tool_name() == "sandbox-exec":
+            profile = macos_profile(session.deny, session.write, workspace)
+            dest = workspace / "sandbox.sb"
+            dest.write_text(profile, encoding="utf-8")
+            session.profile_path = dest
+        return session
+
+    @property
+    def active(self) -> bool:
+        return self.tool is not None
+
+    def wrap(self, argv: list[str], cwd: Path | None = None) -> list[str]:
+        if not self.active or self.tool is None:
+            return list(argv)
+        if tool_name() == "bwrap":
+            return bwrap_argv(self.tool, list(argv), self.deny, self.write, self.workspace, cwd)
+        profile = self.profile_path
+        if profile is None or not profile.is_file():
+            text = macos_profile(self.deny, self.write, self.workspace)
+            if self.workspace is not None:
+                profile = self.workspace / "sandbox.sb"
+                profile.write_text(text, encoding="utf-8")
+                self.profile_path = profile
+            else:
+                return [self.tool, "-p", text, *argv]
+        return [self.tool, "-f", str(profile), *argv]
+
+    def explain(self, output: str) -> str:
+        """A release-reason sentence when the sandbox blocked a path, else ""."""
+        if not self.active or not output:
+            return ""
+        blocked = _blocked_path(output, self.deny, self.write)
+        if not blocked:
+            if not _looks_blocked(output):
+                return ""
+            blocked = _first_mentioned_path(output)
+        if not blocked:
+            return ""
+        return allow_hint(blocked, self.deny, self.write)
+
+
+def _looks_blocked(output: str) -> bool:
+    lowered = output.lower()
+    return any(s in lowered for s in (
+        "operation not permitted", "permission denied", "read-only file system",
+        "sandbox-exec", "bwrap:"))
+
+
+def _first_mentioned_path(output: str) -> str:
+    match = _PATH_IN_ERROR.search(output)
+    if match:
+        return next(g for g in match.groups() if g).rstrip(".,;\"'")
+    # Paths can be split across lines by a pretty traceback; join those first.
+    joined = re.sub(r"'\n", "", output)
+    for raw in re.findall(r"(/[^'\"\n]+)", joined):
+        cleaned = raw.strip().rstrip(".,;\"'")
+        if cleaned.count("/") >= 2:
+            return cleaned
+    return ""
+
+
+def _blocked_path(output: str, deny: list[Path], write: list[Path]) -> str:
+    mentioned = _first_mentioned_path(output)
+    if mentioned:
+        return mentioned
+    # The command named a denied path and then failed.
+    for path in deny:
+        text = str(path)
+        real_text = real(path)
+        if text in output or real_text in output:
+            return real_text
+    return ""
+
+
+def allow_hint(path: str, deny: list[Path], write: list[Path]) -> str:
+    resolved = real(path)
+    for denied in deny:
+        d = real(denied)
+        if resolved == d or resolved.startswith(d.rstrip("/") + "/"):
+            return (f"The sandbox blocked {resolved}. That path is on the sandbox deny list. "
+                    f"If you added it with sandbox_deny, remove it from config.toml.")
+    return (f"The sandbox blocked {resolved}. To allow writes there, add it to sandbox_write "
+            f'in config.toml (sandbox_write = ["{resolved}"]).')
+
+
+def explain_failure(session: Session | None, output: str) -> str:
+    if session is None:
+        return ""
+    return session.explain(output)

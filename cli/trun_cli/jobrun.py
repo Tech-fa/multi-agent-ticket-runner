@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from . import adapters, approve, config, gh, procs, projconf
+from . import adapters, approve, config, gh, procs, projconf, sandbox
 from .client import Api, ApiError
 from .log_scrub import scrub_host_paths
 from .warm import Pool
@@ -63,6 +63,7 @@ class Settings:
     heartbeat_seconds: float = HEARTBEAT_SECONDS
     log_seconds: float = LOG_SECONDS
     can: list[str] = field(default_factory=list)  # hands-on review tests this agent can do (config `can`)
+    sandbox: dict = field(default_factory=dict)  # config.toml snapshot for the file sandbox (mode, deny, write)
 
 
 def job_key(job: dict) -> str:
@@ -99,12 +100,16 @@ def read_json(path: Path) -> Any:
 
 
 def run_shell(command: str, cwd: Path, env: dict, log: Path, timeout: float = COMMAND_TIMEOUT,
-              pgids: list[int] | None = None, label: str = "") -> tuple[int, str]:
+              pgids: list[int] | None = None, label: str = "",
+              box: sandbox.Session | None = None) -> tuple[int, str]:
     """A ticket-runner.yml command, in its own process group, output appended to agent.log."""
+    argv = ["/bin/sh", "-c", command]
+    if box is not None:
+        argv = box.wrap(argv, cwd=cwd)
     with open(log, "ab") as out:
         out.write(f"\n$ {command}{'  # ' + label if label else ''}\n".encode())
         out.flush()
-        proc = subprocess.Popen(command, shell=True, cwd=str(cwd), env=env, stdout=out, stderr=subprocess.STDOUT,
+        proc = subprocess.Popen(argv, cwd=str(cwd), env=env, stdout=out, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, start_new_session=True)
         if pgids is not None:
             pgids.append(proc.pid)
@@ -149,12 +154,14 @@ class Released(Exception):
 
 
 class Prepared:
-    def __init__(self, ws: Workspace, cfg: dict, env: dict, notes: list[str], pgids: list[int]) -> None:
+    def __init__(self, ws: Workspace, cfg: dict, env: dict, notes: list[str], pgids: list[int],
+                 box: sandbox.Session | None = None) -> None:
         self.ws = ws
         self.cfg = cfg
         self.env = env
         self.notes = notes
         self.pgids = pgids
+        self.box = box
 
 
 def job_env(ws: Workspace | None, job: dict, gh_token: str) -> dict:
@@ -188,8 +195,18 @@ def download_files(api: Api, ws: Workspace, job: dict) -> list[Path]:
     return out
 
 
+def _sandbox_for(ws: Workspace, agent: str, cfg: dict | None = None, repo: str = "") -> sandbox.Session:
+    from .workspace import safe
+
+    snap = cfg if cfg is not None else config.load()
+    mirror = None
+    if repo:
+        mirror = config.mirrors_dir() / (safe(repo.replace("/", "__")) + ".git")
+    return sandbox.Session.for_job(snap, ws.root, agent=agent, mirror=mirror)
+
+
 def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[str], None],
-            reused: bool = False) -> Prepared:
+            reused: bool = False, agent: str = "", sandbox_cfg: dict | None = None) -> Prepared:
     """Clone, check out, read the config, check `requires`, require approval of the project's commands, download
     the files, write the brief, run setup and services.up. Raises Released (after releasing the job) when this
     machine cannot do it."""
@@ -228,23 +245,36 @@ def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[st
         raise _release(api, job, str(e)) from None
     downloaded = download_files(api, ws, job)
     write_brief(ws, job, downloaded)
+    try:
+        box = _sandbox_for(ws, agent or str((sandbox_cfg or {}).get("agent") or config.load().get("agent") or ""),
+                           sandbox_cfg, repo)
+    except sandbox.SandboxError as e:
+        raise _release(api, job, str(e)) from None
     for command in cfg["setup"]:
-        code, out = run_shell(command, ws.repo, env, ws.log, pgids=pgids, label="setup")
+        code, out = run_shell(command, ws.repo, env, ws.log, pgids=pgids, label="setup", box=box)
         if code != 0:
-            _cleanup_commands(cfg, ws, env, pgids)
-            raise _release(api, job, f"The setup command `{command}` failed here (exit {code}):\n{out}")
+            _cleanup_commands(cfg, ws, env, pgids, box=box)
+            raise _release(api, job, _command_failed("setup", command, code, out, box))
     services = cfg.get("services") or {}
     up = services.get("up")
     if up:
-        code, out = run_shell(str(up), ws.repo, env, ws.log, pgids=pgids, label="services.up")
+        code, out = run_shell(str(up), ws.repo, env, ws.log, pgids=pgids, label="services.up", box=box)
         if code != 0 and reused and services.get("down"):
             # Still up from the last job, and this `up` cannot run twice: restart them.
-            run_shell(str(services["down"]), ws.repo, env, ws.log, timeout=CLEANUP_TIMEOUT, pgids=pgids, label="services.down")
-            code, out = run_shell(str(up), ws.repo, env, ws.log, pgids=pgids, label="services.up")
+            run_shell(str(services["down"]), ws.repo, env, ws.log, timeout=CLEANUP_TIMEOUT, pgids=pgids,
+                      label="services.down", box=box)
+            code, out = run_shell(str(up), ws.repo, env, ws.log, pgids=pgids, label="services.up", box=box)
         if code != 0:
-            _cleanup_commands(cfg, ws, env, pgids)
-            raise _release(api, job, f"services.up `{up}` failed here (exit {code}):\n{out}")
-    return Prepared(ws, cfg, env, notes, pgids)
+            _cleanup_commands(cfg, ws, env, pgids, box=box)
+            raise _release(api, job, _command_failed("services.up", str(up), code, out, box))
+    return Prepared(ws, cfg, env, notes, pgids, box)
+
+
+def _command_failed(kind: str, command: str, code: int, out: str, box: sandbox.Session | None) -> str:
+    hint = sandbox.explain_failure(box, out)
+    head = f"The setup command `{command}` failed here (exit {code}):\n{out}" if kind == "setup" else \
+        f"{kind} `{command}` failed here (exit {code}):\n{out}"
+    return f"{hint}\n{head}" if hint else head
 
 
 def _release(api: Api, job: dict, reason: str) -> Released:
@@ -255,22 +285,24 @@ def _release(api: Api, job: dict, reason: str) -> Released:
     return Released(reason)
 
 
-def _cleanup_commands(cfg: dict, ws: Workspace, env: dict, pgids: list[int], services_down: bool = True) -> None:
+def _cleanup_commands(cfg: dict, ws: Workspace, env: dict, pgids: list[int], services_down: bool = True,
+                      box: sandbox.Session | None = None) -> None:
     if not ws.repo.is_dir():
         return
     for command in cfg.get("cleanup") or []:
-        run_shell(str(command), ws.repo, env, ws.log, timeout=CLEANUP_TIMEOUT, pgids=pgids, label="cleanup")
+        run_shell(str(command), ws.repo, env, ws.log, timeout=CLEANUP_TIMEOUT, pgids=pgids, label="cleanup", box=box)
     down = (cfg.get("services") or {}).get("down")
     if down and services_down:
-        run_shell(str(down), ws.repo, env, ws.log, timeout=CLEANUP_TIMEOUT, pgids=pgids, label="services.down")
+        run_shell(str(down), ws.repo, env, ws.log, timeout=CLEANUP_TIMEOUT, pgids=pgids, label="services.down",
+                  box=box)
 
 
 def cleanup(ws: Workspace, cfg: dict | None, env: dict | None, pgids: list[int], keep: bool = False,
-            by_cwd: bool = True, services_down: bool = True) -> list[int]:
+            by_cwd: bool = True, services_down: bool = True, box: sandbox.Session | None = None) -> list[int]:
     """The config's cleanup and services.down, every process left under the workspace, then the folder."""
     try:
         if cfg is not None and env is not None:
-            _cleanup_commands(cfg, ws, env, pgids, services_down)
+            _cleanup_commands(cfg, ws, env, pgids, services_down, box=box)
     finally:
         stopped = procs.stop_leftovers(ws.root, pgids, by_cwd=by_cwd)
         procs.remove_containers(ws.root)
@@ -283,7 +315,12 @@ def close_kept(ws: Workspace) -> None:
     """Stop a kept workspace's services (as the last job that used it configured them) and remove it."""
     cfg, env = ws.last or ({}, {})
     ws.tmp.mkdir(mode=0o700, exist_ok=True)
-    cleanup(ws, {"services": cfg.get("services")}, env, [])
+    box = None
+    try:
+        box = sandbox.Session.for_job(config.load(), ws.root, agent=str(config.load().get("agent") or ""))
+    except sandbox.SandboxError:
+        box = None
+    cleanup(ws, {"services": cfg.get("services")}, env, [], box=box)
 
 
 # --- one job under `trun work` ---------------------------------------------------------------------------------
@@ -369,7 +406,8 @@ class JobRunner:
         healthy = False  # a workspace is kept for the next job only when this one got through its setup
         try:
             try:
-                self.prepared = prepare(self.api, self.job, self.ws, gh_token, self.log, reused)
+                self.prepared = prepare(self.api, self.job, self.ws, gh_token, self.log, reused,
+                                        agent=self.settings.agent, sandbox_cfg=self.settings.sandbox or None)
             except Released as e:
                 self.outcome = "released: " + str(e).splitlines()[0]
                 self.log(self.outcome)
@@ -395,16 +433,17 @@ class JobRunner:
                     pass
             cfg = self.prepared.cfg if self.prepared else None
             env = self.prepared.env if self.prepared else None
+            box = self.prepared.box if self.prepared else None
             pgids = (self.prepared.pgids if self.prepared else []) + ([self.proc.pid] if self.proc else [])
             if self.pool is not None and healthy:
-                stopped = cleanup(self.ws, cfg, env, pgids, keep=True, services_down=False)
+                stopped = cleanup(self.ws, cfg, env, pgids, keep=True, services_down=False, box=box)
                 self.ws.last = (cfg or {}, env or {})
                 self.pool.give_back(self.repo_name, self.ws)
             elif self.pool is not None:
                 stopped = procs.stop_leftovers(self.ws.root, pgids)
                 close_kept(self.ws)
             else:
-                stopped = cleanup(self.ws, cfg, env, pgids, keep=self.settings.keep)
+                stopped = cleanup(self.ws, cfg, env, pgids, keep=self.settings.keep, box=box)
             if stopped:
                 self.log(f"stopped {len(stopped)} leftover process(es)")
             config.drop_run(self.run_id)
@@ -449,7 +488,8 @@ class JobRunner:
                  f"time limit {int(limit // 60)} min)")
         with open(self.ws.log, "ab") as fh:
             fh.write(b"\n$ " + " ".join(a if len(a) < 80 else a[:60] + "..." for a in argv).encode() + b"\n")
-        self.proc = subprocess.Popen(argv, cwd=str(self.ws.repo), env=env, stdin=subprocess.DEVNULL,
+        wrapped = self.prepared.box.wrap(argv, cwd=self.ws.repo) if self.prepared.box else argv
+        self.proc = subprocess.Popen(wrapped, cwd=str(self.ws.repo), env=env, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         readers = [threading.Thread(target=self._read, args=(self.proc.stdout, True), daemon=True),
                    threading.Thread(target=self._read, args=(self.proc.stderr, False), daemon=True)]
@@ -569,8 +609,11 @@ class JobRunner:
         elif code == 0:
             self._give_back("The agent ended without reporting. Continue the existing branch and pull request.")
         else:
-            last = self.api.scrub(scrub_host_paths(tail(self.ws.log, 15) if self.ws else ""))
-            self._give_back(f"The agent exited with code {code} without reporting. The last lines of its log:\n{last}")
+            raw = tail(self.ws.log, 15) if self.ws else ""
+            last = self.api.scrub(scrub_host_paths(raw))
+            hint = sandbox.explain_failure(self.prepared.box if self.prepared else None, raw)
+            reason = f"The agent exited with code {code} without reporting. The last lines of its log:\n{last}"
+            self._give_back(f"{hint}\n{reason}" if hint else reason)
 
     def _reported_directly(self) -> bool:
         return self.ws is not None and (self.ws.root / "reported.json").is_file()

@@ -27,7 +27,9 @@ def trun_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("TRUN_NO_KEYRING", "1")
     for name in ("TRUN_TOKEN", "TRUN_RUN_ID", "TRUN_WORKSPACE", "TRUN_GIT_URL_TEMPLATE", "GH_TOKEN"):
         monkeypatch.delenv(name, raising=False)
-    from trun_cli import client
+    from trun_cli import client, config
 
     monkeypatch.setattr(client, "HTTP_FACTORY", None)
+    # Existing job tests write outside the workspace (fake gh logs, traces). Sandbox tests turn it back on.
+    config.update(sandbox="off")
     return home

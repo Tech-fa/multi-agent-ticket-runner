@@ -23,10 +23,10 @@ trun agent cursor --list-models          # Cursor: print model names you can pas
 ```
 
 The first `trun agent` (or `trun work`) on a machine prints a warning and asks you to confirm it: your agent runs
-**unattended, with its permission prompts off**, inside a temporary clone (a working folder, not a sandbox: it
-runs as you, on your machine), using **your own git and GitHub credentials**. trun remembers your answer in
-`~/.trun/config.toml` (`accepted_unattended = true`) and does not ask again. For a service or a script, pass
-`--yes` to accept it without the question.
+**unattended, with its permission prompts off**, inside a temporary clone, using **your own git and GitHub
+credentials**. A file sandbox is on by default where the machine supports it (`cli/README.md`, Security).
+trun remembers your answer in `~/.trun/config.toml` (`accepted_unattended = true`) and does not ask again.
+For a service or a script, pass `--yes` to accept it without the question.
 
 The API token stays in your OS keychain. Your GitHub token stays in `gh`: trun gives it to your agent, git and gh
 on your machine, and never sends it to the server.
