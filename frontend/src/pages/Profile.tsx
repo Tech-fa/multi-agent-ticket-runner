@@ -61,7 +61,7 @@ function TokenRow({ token }: { token: ApiToken }) {
       <span className="grow">
         <strong>{token.machine}</strong> <code>{token.prefix}…</code>
         <br />
-        <span className="hint">Made {token.created_at.slice(0, 10)} · {token.last_used_at === '' ? 'never used' : 'last used ' + token.last_used_at.slice(0, 16).replace('T', ' ')}</span>
+        <span className="hint">Made {token.created_at.slice(0, 10)} · {token.last_used_at === '' ? 'never used' : 'last used ' + token.last_used_at.slice(0, 16).replace('T', ' ') + (token.last_used_address ? ' from ' + token.last_used_address : '')}</span>
       </span>
       <button type="button" className="danger" onClick={() => setConfirmRevoke(true)}>Revoke</button>
       {confirmRevoke && (

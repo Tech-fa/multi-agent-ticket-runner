@@ -63,19 +63,17 @@ def test_themes(world):
 def test_owner_sets_a_theme_and_status_follows(world):
     pid = str(world["pid"])
     assert "Design: missing (docs/design.html)" in trun(world, "olga", "design", "status", "--project", pid)
-    out = trun(world, "olga", "design", "set", "--project", pid, "--theme", "warm-editorial")
-    assert "the design ticket" in out and "Design: pending" in out and "Starter theme: warm-editorial" in out
+    out = trun(world, "olga", "design", "set", "--project", pid, "--theme", "warm-editorial", code=1)
+    assert "browser" in out.lower()
     status = json.loads(trun(world, "alice", "design", "status", "--project", pid, "--json"))
-    assert status["design"]["state"] == "pending" and status["design"]["ticket_key"]
-    out = trun(world, "olga", "design", "set", "--project", pid, "--describe", "Anything calm and readable.", code=1)
-    assert "still open" in out
+    assert status["design"]["state"] == "missing"
 
 
 def test_member_description_becomes_a_proposal(world):
     pid = str(world["pid"])
     out = trun(world, "alice", "design", "set", "--project", pid, "--describe", "Bright, playful, rounded corners.",
-               "--reason", "We have a kids audience.")
-    assert "Sent to the project owners for approval." in out and "Proposal" in out
+               "--reason", "We have a kids audience.", code=1)
+    assert "browser" in out.lower()
     assert "Design: missing" in trun(world, "alice", "design", "status", "--project", pid)
 
 
@@ -84,12 +82,13 @@ def test_set_needs_exactly_one_source(world):
     assert "one of them" in trun(world, "olga", "design", "set", "--project", pid, code=1)
     assert "one of them" in trun(world, "olga", "design", "set", "--project", pid, "--theme", "clean-light",
                                  "--describe", "Some long enough text.", code=1)
-    assert "Unknown theme" in trun(world, "olga", "design", "set", "--project", pid, "--theme", "neon", code=1)
+    said = trun(world, "olga", "design", "set", "--project", pid, "--theme", "neon", code=1)
+    assert "browser" in said.lower()
 
 
 def test_skip_and_undo(world):
     pid = str(world["pid"])
-    out = trun(world, "olga", "design", "skip", "--project", pid)
-    assert "Skipped the design theme." in out and "Design: skipped" in out
-    assert "Only a project owner" in trun(world, "alice", "design", "skip", "--project", pid, "--undo", code=1)
-    assert "Design: missing" in trun(world, "olga", "design", "skip", "--project", pid, "--undo")
+    out = trun(world, "olga", "design", "skip", "--project", pid, code=1)
+    assert "browser" in out.lower()
+    assert "browser" in trun(world, "alice", "design", "skip", "--project", pid, "--undo", code=1).lower()
+    assert "Design: missing" in trun(world, "olga", "design", "status", "--project", pid)

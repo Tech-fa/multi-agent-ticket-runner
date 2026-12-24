@@ -519,7 +519,8 @@ TABLES: dict[str, str] = {
         human_interview INTEGER NOT NULL DEFAULT 0,
         testing_branch TEXT NOT NULL DEFAULT '',
         public_board INTEGER NOT NULL DEFAULT 0,
-        share_code TEXT NOT NULL DEFAULT ''
+        share_code TEXT NOT NULL DEFAULT '',
+        agents_direct INTEGER NOT NULL DEFAULT 0
     )""",
     "project_documents": f"""(
         id {ID},
@@ -591,6 +592,7 @@ TABLES: dict[str, str] = {
         prefix TEXT NOT NULL,
         created_at TEXT NOT NULL,
         last_used_at TEXT NOT NULL DEFAULT '',
+        last_used_address TEXT NOT NULL DEFAULT '',
         revoked_at TEXT NOT NULL DEFAULT ''
     )""",
     "device_codes": """(

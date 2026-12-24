@@ -26,6 +26,7 @@ from ..deps import (
     require_project_owner,
     user_of,
     via_bearer,
+    writes_as_proposal,
 )
 from ..forms import php_files, post_from_ticket_input, read_body, text
 from ..openapi import MEMBER, OWNER, PROPOSE, SIGNED_IN_ERRORS, describe
@@ -518,7 +519,7 @@ async def epic_add(project_id: int, request: Request, db: Connection = Db):
     project, role = require_project_member(db, request, project_id)
     body, _ = await read_body(request)
     fields = {k: text(body, k) for k in ("id", "name", "description")}
-    if role == "member":
+    if writes_as_proposal(db, request, project, role):
         return send_proposal(db, request, project, "epic_add", "", fields, body)
     new = add_epic(db, project_id, fields)
     _log_epic(db, request, project_id, new)
@@ -625,7 +626,7 @@ async def ticket_create(project_id: int, request: Request, db: Connection = Db):
 
     project, role = require_project_member(db, request, project_id, remember=True)
     body, uploads = await read_body(request)
-    if role == "member":
+    if writes_as_proposal(db, request, project, role):
         return send_proposal(db, request, project, "ticket_create", "", body, body, uploads)
     input = ticket_input_from_post(post_from_ticket_input(body))
     try:
@@ -649,7 +650,7 @@ async def ticket_update(key: str, request: Request, db: Connection = Db):
 
     ticket, role = _ticket_for(db, request, key, propose=True)
     body, uploads = await read_body(request)
-    if role == "member":
+    if writes_as_proposal(db, request, _project_of(db, ticket), role):
         return send_proposal(db, request, _project_of(db, ticket), "ticket_edit", key, body, body, uploads)
     input = ticket_input_from_post(post_from_ticket_input(body))
     try:
@@ -674,7 +675,7 @@ async def ticket_delete(key: str, request: Request, confirm: str = "", db: Conne
     ticket, role = _ticket_for(db, request, key, propose=True)
     if not confirmed(confirm):
         raise ValueError("Tick the box to delete the ticket.")
-    if role == "member":
+    if writes_as_proposal(db, request, _project_of(db, ticket), role):
         body, _ = await read_body(request)
         return send_proposal(db, request, _project_of(db, ticket), "ticket_delete", key, {}, body)
     affected = delete_ticket(db, key, attachments_dir())

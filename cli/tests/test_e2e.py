@@ -288,15 +288,23 @@ def test_login_next_heartbeat_report_and_propose(world, monkeypatch, tmp_path):
     assert config.runs() == {}
     monkeypatch.chdir(tmp_path)
 
-    # An owner's proposal applies directly; an edit merges over the current form.
+    # In a shared project an owner's token write is a proposal; an owner approves it in the browser.
+    # An edit still merges over the current form.
     monkeypatch.setenv("TRUN_TOKEN", world["tokens"]["olga"])
     result = CliRunner().invoke(trun_app, ["propose", "ticket", "--title", "Owner ticket", "--project", str(world["pid"])],
                                 catch_exceptions=False)
-    assert result.exit_code == 0 and "Created S-" in result.output and "applied directly" in result.output, result.output
-    new_key = result.output.split("Created ")[1].split(".")[0]
+    assert result.exit_code == 0 and "Sent to the project owners as proposal #" in result.output, result.output
+    proposal_id = int(result.output.split("proposal #")[1].split(":")[0])
+    csrf = {"X-CSRF-Token": world["client"].get("/api/session").json()["csrf"]}
+    approved = world["client"].post(f"/api/proposals/{proposal_id}/approve", json={}, headers=csrf)
+    assert approved.status_code == 200, approved.text
+    new_key = approved.json()["proposal"]["result"]["key"]
     result = CliRunner().invoke(trun_app, ["propose", "edit", new_key, "--priority", "must", "--description-file", str(body)],
                                 catch_exceptions=False)
-    assert result.exit_code == 0 and "Saved " + new_key in result.output, result.output
+    assert result.exit_code == 0 and "Sent to the project owners as proposal #" in result.output, result.output
+    edit_id = int(result.output.split("proposal #")[1].split(":")[0])
+    approved = world["client"].post(f"/api/proposals/{edit_id}/approve", json={}, headers=csrf)
+    assert approved.status_code == 200, approved.text
     t = world["client"].get(f"/api/tickets/{new_key}", headers={"Authorization": "Bearer " + world["tokens"]["olga"]}).json()
     assert t["input"]["summary"] == "Owner ticket" and t["input"]["priority"] == "must"
     assert t["input"]["description"] == "The cart total is wrong when empty."

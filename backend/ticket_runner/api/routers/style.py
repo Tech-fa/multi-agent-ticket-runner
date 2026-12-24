@@ -7,7 +7,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import PlainTextResponse, Response
 
 from ...db import Connection
-from ..deps import SIGNED_IN, Db, ok, require_project_member, require_project_owner
+from ..deps import SIGNED_IN, Db, ok, require_project_member, require_project_owner, require_web_session
 from ..forms import read_body, text
 from ..openapi import MEMBER, OWNER, SIGNED_IN_ERRORS, describe
 
@@ -34,6 +34,7 @@ async def style_save(project_id: int, request: Request, db: Connection = Db):
     """Saving it empty, or with remove: "yes"/true, deletes it."""
     from ...services.projects import save_project_style
 
+    require_web_session(request, db)
     require_project_owner(db, request, project_id)
     body, _ = await read_body(request)
     remove = body.get("remove") in ("yes", True)
@@ -45,6 +46,7 @@ async def style_save(project_id: int, request: Request, db: Connection = Db):
 def style_remove(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import save_project_style
 
+    require_web_session(request, db)
     require_project_owner(db, request, project_id)
     save_project_style(db, project_id, "")
     return ok({"notice": "Removed the style page."})

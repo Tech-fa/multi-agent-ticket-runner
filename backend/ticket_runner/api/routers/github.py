@@ -11,7 +11,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import Response
 
 from ...db import Connection
-from ..deps import SIGNED_IN, ApiError, Db, ok, require_project_member, require_project_owner
+from ..deps import SIGNED_IN, ApiError, Db, ok, require_project_member, require_project_owner, require_web_session
 from ..openapi import ANY, MEMBER, OWNER, PUBLIC, PUBLIC_OP, SIGNED_IN_ERRORS, describe
 from .. import schemas as s
 
@@ -153,6 +153,7 @@ def project_export(project_id: int, request: Request, format: str = "", db: Conn
     """The files to add to the repository: {files: [{path, content}]}, or a zip with ?format=zip."""
     from ...services.project_export import export_files, export_zip
 
+    require_web_session(request, db)
     project, _ = require_project_owner(db, request, project_id)
     files = export_files(db, project)
     if format == "zip":

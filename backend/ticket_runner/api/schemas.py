@@ -105,6 +105,7 @@ class ProjectUpdateIn(BaseModel):
     parallel: Optional[int] = PARALLEL
     review_threshold: Optional[int] = REVIEW_THRESHOLD
     auto_approve: Optional[bool] = None
+    agents_direct: Optional[bool] = Field(None, description="When true, owners' agents may change tickets and requirements directly in a project with more than one member.")
     needs_design: Optional[bool] = Field(None, description="See ProjectCreateIn. Turning it off releases tickets waiting for the design.")
     human_interview: Optional[bool] = Field(None, description="When on, pull requests target the testing branch before merging to the base branch.")
     testing_branch: Optional[str] = Field(None, description="Required when human_interview is on.")
@@ -123,6 +124,7 @@ class ProjectOut(BaseModel):
     parallel: int
     review_threshold: int
     auto_approve: bool
+    agents_direct: bool = Field(description="true: owners' agents may change tickets and requirements directly.")
     needs_design: bool = Field(description="false: no design theme is asked for and implement tickets never wait for one.")
     human_interview: bool = Field(description="When on, agents open pull requests against the testing branch.")
     testing_branch: str = Field(description="The branch human interview uses; empty when human_interview is off.")
@@ -493,6 +495,7 @@ class TokenOut(BaseModel):
     prefix: str = Field(description="The first characters of the token, to recognise it.")
     created_at: str
     last_used_at: str
+    last_used_address: str = ""
     revoked_at: str
 
 

@@ -24,6 +24,7 @@ TOKEN_RE = re.compile(r"tr_[A-Za-z0-9_-]{40}")
 PREFIX_LEN = 8
 MACHINE_MAX = 80
 LAST_USED_EVERY_SECONDS = 60
+IDLE_SECONDS = 30 * 24 * 3600
 
 DEVICE_TTL_SECONDS = 600
 DEVICE_INTERVAL_SECONDS = 5
@@ -64,6 +65,7 @@ def token_out(row: dict) -> dict:
         "prefix": str(row["prefix"]),
         "created_at": str(row["created_at"]),
         "last_used_at": str(row.get("last_used_at") or ""),
+        "last_used_address": str(row.get("last_used_address") or ""),
         "revoked_at": str(row.get("revoked_at") or ""),
     }
 
@@ -96,22 +98,39 @@ def revoke_token(db: Connection, user_id: int, token_id: int) -> None:
         raise ValueError("That token does not exist.")
 
 
-def user_for_token(db: Connection, token: str, now: float | None = None) -> dict | None:
-    """The user a bearer token belongs to, or None when it is unknown or revoked. Marks it used, at most
-    once a minute."""
+def token_idle_since(row: dict) -> float:
+    """When the token was last used, or when it was made if it has never been used."""
+    last = str(row.get("last_used_at") or "")
+    return _parse_iso(last if last != "" else str(row.get("created_at") or ""))
+
+
+def lookup_token(db: Connection, token: str, now: float | None = None, address: str = "") -> dict | None:
+    """The api_tokens row when the token still works, else None. Marks it used, at most once a minute.
+    A token unused for 30 days (IDLE_SECONDS) no longer works."""
     if TOKEN_RE.fullmatch(token or "") is None:
         return None
     row = fetch_one(db, "SELECT * FROM api_tokens WHERE token_hash = :h", {"h": token_hash(token)})
     if row is None or str(row.get("revoked_at") or "") != "":
         return None
-    user = user_by_id(db, int(row["user_id"]))
-    if user is None:
-        return None
     now = time.time() if now is None else now
+    if now - token_idle_since(row) >= IDLE_SECONDS:
+        return None
     last = str(row.get("last_used_at") or "")
     if last == "" or now - _parse_iso(last) >= LAST_USED_EVERY_SECONDS:
-        db.execute("UPDATE api_tokens SET last_used_at = :now WHERE id = :id", {"now": _iso(now), "id": int(row["id"])})
-    return user
+        db.execute(
+            "UPDATE api_tokens SET last_used_at = :now, last_used_address = :addr WHERE id = :id",
+            {"now": _iso(now), "addr": str(address or "")[:80], "id": int(row["id"])},
+        )
+        row = fetch_one(db, "SELECT * FROM api_tokens WHERE id = :id", {"id": int(row["id"])}) or row
+    return row
+
+
+def user_for_token(db: Connection, token: str, now: float | None = None, address: str = "") -> dict | None:
+    """The user a bearer token belongs to, or None when it is unknown, revoked, or idle for 30 days."""
+    row = lookup_token(db, token, now, address)
+    if row is None:
+        return None
+    return user_by_id(db, int(row["user_id"]))
 
 
 # --- device login ------------------------------------------------------------------------------------

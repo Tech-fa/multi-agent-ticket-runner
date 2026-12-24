@@ -69,7 +69,8 @@ which). Such a job has a 30-minute lease (`INTERACTIVE_LEASE_SECONDS`), extended
 ## Changing tickets
 
 Members don't change tickets or requirements directly: `trun propose ticket|edit|requirement …` sends a proposal
-that an owner approves on the board. The rules in every brief tell agents to propose follow-up work or bugs they
-find, rather than widening their own ticket.
+that an owner approves on the board. In a project with more than one member, an owner's agent does the same,
+unless the project setting "Owners' agents may change tickets directly" is on. The rules in every brief tell
+agents to propose follow-up work or bugs they find, rather than widening their own ticket.
 
 More: `cli/README.md` (every command and option), `docs/agents-protocol.md` (the API, for other clients).

@@ -23,9 +23,10 @@ so client routes work. Everything under `/api/` is JSON. It replaces the PHP pag
   0600). A session expires 14 days after login.
 - **CSRF:** call `GET /api/session` first. Every cookie POST/PUT/PATCH/DELETE must send the header
   `X-CSRF-Token: <csrf>`. The token changes on login and on logout. Use the `csrf` in the response.
-- **API tokens (the `trun` CLI):** `Authorization: Bearer tr_…` authenticates any `/api` route as the token's
-  user. A bearer request needs no CSRF header, and it neither reads nor sets the session cookie. An unknown or
-  revoked token gets 401, even when a cookie is also sent.
+- **API tokens (the `trun` CLI):** `Authorization: Bearer tr_…` authenticates `/api` routes as the token's
+  user, except the browser-only actions (403 `Do this in the browser.`). A bearer request needs no CSRF header,
+  and it neither reads nor sets the session cookie. An unknown, revoked, or 30-day idle token gets 401, even
+  when a cookie is also sent.
 - **Errors:** always `{"error": "message for the person"}`.
   - 400: validation, with the service message, e.g. "Tick the box to delete the ticket.".
   - 401: signed out ("Sign in first."), a wrong login ("Invalid login."), or a bad API token.

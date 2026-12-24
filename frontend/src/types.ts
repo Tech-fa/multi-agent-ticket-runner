@@ -99,6 +99,7 @@ export interface ApiToken {
   prefix: string
   created_at: string
   last_used_at: string
+  last_used_address: string
   revoked_at: string
 }
 
@@ -118,6 +119,8 @@ export interface Project {
   key_prefix: string
   cypress_directory: string
   auto_approve: boolean
+  /** true: owners' agents may change tickets and requirements without a proposal. */
+  agents_direct: boolean
   /** false: no UI, so no design theme is asked for and tickets never wait for one. */
   needs_design: boolean
   human_interview: boolean

@@ -6,7 +6,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 
 from ...db import Connection
-from ..deps import SIGNED_IN, ApiError, Db, ok, require_project_member, user_of
+from ..deps import SIGNED_IN, ApiError, Db, ok, require_project_member, require_web_session, user_of
 from ..forms import read_body
 from ..openapi import ANY, SIGNED_IN_ERRORS, describe
 from .. import schemas as s
@@ -34,6 +34,7 @@ async def set_my_project_budget(project_id: int, request: Request, db: Connectio
     period or timezone keeps the current one."""
     from ...services.budgets import get_budget, set_budget
 
+    require_web_session(request, db)
     require_project_member(db, request, project_id)
     body, _ = await read_body(request)
     uid = int(user_of(request)["id"])

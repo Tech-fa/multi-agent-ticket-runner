@@ -7,7 +7,7 @@ from fastapi import APIRouter, Request
 
 from ...db import Connection
 from ... import coerce
-from ..deps import SIGNED_IN, Db, ok, reconcile, require_project_member, require_project_owner, user_of, via_bearer
+from ..deps import SIGNED_IN, Db, ok, reconcile, require_project_member, require_project_owner, user_of, via_bearer, writes_as_proposal
 from ..forms import read_body, text
 from ..openapi import MEMBER, OWNER, PROPOSE, SIGNED_IN_ERRORS, describe
 from .. import schemas as s
@@ -157,7 +157,7 @@ async def requirement_add(project_id: int, request: Request, db: Connection = Db
     project, role = require_project_member(db, request, project_id)
     body, _ = await read_body(request)
     fields = {k: text(body, k) for k in ("id", "area", "kind", "priority", "text", "source")}
-    if role == "member":
+    if writes_as_proposal(db, request, project, role):
         return send_proposal(db, request, project, "requirement_add", "", fields, body)
     new = add_requirement(db, project_id, fields)
     _log(db, request, project_id, "requirement_added", {"id": new})
@@ -174,7 +174,7 @@ async def requirement_update(project_id: int, rid: str, request: Request, db: Co
     rid = coerce.upper(coerce.trim(rid))
     body, _ = await read_body(request)
     fields = {k: text(body, k) for k in ("kind", "priority", "text", "source")}
-    if role == "member":
+    if writes_as_proposal(db, request, project, role):
         return send_proposal(db, request, project, "requirement_edit", rid, fields, body)
     update_requirement(db, project_id, rid, fields)
     _log(db, request, project_id, "requirement_edited", {"id": rid})
@@ -190,7 +190,7 @@ async def requirement_delete(project_id: int, rid: str, request: Request, db: Co
 
     project, role = require_project_member(db, request, project_id)
     rid = coerce.upper(coerce.trim(rid))
-    if role == "member":
+    if writes_as_proposal(db, request, project, role):
         body, _ = await read_body(request)
         return send_proposal(db, request, project, "requirement_delete", rid, {}, body)
     delete_requirement(db, project_id, rid)
@@ -212,7 +212,7 @@ async def draft_queue(project_id: int, request: Request, db: Connection = Db):
 
     project, role = require_project_member(db, request, project_id)
     body, _ = await read_body(request)
-    if role == "member":
+    if writes_as_proposal(db, request, project, role):
         return send_proposal(db, request, project, "draft_queue", "", {"ids": body.get("ids", []), "note": text(body, "note")}, body)
     queued = queue_draft(db, project_id, body.get("ids", []), text(body, "note"))
     _log(db, request, project_id, "draft_queued", {"draft_id": queued})

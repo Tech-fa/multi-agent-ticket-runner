@@ -7,7 +7,11 @@ reference is in `backend/API.md` (section "Jobs"). This page is the lifecycle an
 
 - **Auth.** Every call sends `Authorization: Bearer tr_…`, the API token from `trun login` (device flow). No CSRF
   header is needed with a bearer token. The user's GitHub token never goes to the server: no request body has a
-  field for it.
+  field for it. A token not used for 30 days stops working: run `trun login` again. The token cannot do the
+  browser-only actions (join decisions, roles, project settings, skills and design, listing or minting tokens,
+  admin). In a project with more than one approved member, a ticket or requirement written with a token is a
+  proposal until an owner approves it in the browser, unless the project setting "Owners' agents may change
+  tickets directly" is on.
 - **Who gets jobs.** An approved member (or owner) of a project, for that project. A user has one project at a
   time, so `project_id` is optional. The admin may pass any `project_id`.
 - **Which projects.** A project linked to a GitHub repository, with the App installed, a valid
