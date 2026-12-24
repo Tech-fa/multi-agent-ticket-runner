@@ -36,6 +36,8 @@ from .workspace import GitError, Workspace, safe_filename
 
 HEARTBEAT_SECONDS = 60.0
 LOG_SECONDS = 5.0
+TOKEN_RENEW_SECONDS = 15 * 60  # ask for a new App token when the current one has less than this left
+_FALLBACK_WARNED: set[int] = set()
 LOG_BATCH_BYTES = 200 * 1024
 COMMAND_TIMEOUT = 30 * 60
 CLEANUP_TIMEOUT = 120
@@ -164,14 +166,142 @@ class Prepared:
         self.box = box
 
 
-def job_env(ws: Workspace | None, job: dict, gh_token: str) -> dict:
-    env = gh.job_env(gh_token=gh_token)
+def job_env(ws: Workspace | None, job: dict, gh_token: str = "", gh_config_dir: str = "") -> dict:
+    env = gh.job_env(gh_token=gh_token, gh_config_dir=gh_config_dir)
     env["TRUN_RUN_ID"] = str(job["run_id"])
     if ws is not None:
         env["TMPDIR"] = str(ws.tmp)
         env["TRUN_WORKSPACE"] = str(ws.root)
     env["TRUN_HOME"] = str(config.home())
     return env
+
+
+def _parse_expires(value: str) -> float:
+    from datetime import datetime, timezone
+
+    value = (value or "").strip()
+    if value == "":
+        return time.time() + 3600
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return time.time() + 3600
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+class JobToken:
+    """The GitHub token of one job: an App token in GH_CONFIG_DIR, or the person's `gh` token as GH_TOKEN."""
+
+    def __init__(self) -> None:
+        self.token = ""
+        self.expires = 0.0
+        self.app = False
+        self.gh_dir: Path | None = None
+
+    def start(self, api: Api, job: dict, ws: Workspace | None, say: Callable[[str], None]) -> None:
+        kind = str(job.get("kind") or "")
+        if kind not in ("implement", "review", "merge"):
+            self.token = gh.token()
+            api.add_secret(self.token)
+            return
+        try:
+            issued = api.github_token(str(job["run_id"]))
+        except ApiError as e:
+            reason = e.data.get("reason") if isinstance(e.data, dict) else ""
+            if e.status == 409 and reason == "app_read_only":
+                self._fallback(api, job, say)
+                return
+            raise
+        self._install(api, issued, ws)
+
+    def _fallback(self, api: Api, job: dict, say: Callable[[str], None]) -> None:
+        project = job.get("project") or {}
+        pid = int(project.get("id") or 0)
+        name = str(project.get("name") or "this project")
+        repo = str(project.get("github_repo") or "the repository")
+        if pid not in _FALLBACK_WARNED:
+            say("Jobs on " + name + " get your own GitHub token, because the server's GitHub App may only read "
+                + repo + ". Ask the project's owner to allow it to write.")
+            _FALLBACK_WARNED.add(pid)
+        self.token = gh.token()
+        api.add_secret(self.token)
+        self.app = False
+
+    def _install(self, api: Api, issued: dict, ws: Workspace | None) -> None:
+        token = str(issued.get("token") or "")
+        if token == "":
+            raise ApiError(502, "The server did not return a GitHub token.")
+        if ws is None:
+            raise ApiError(500, "A job token needs a workspace folder.")
+        self.gh_dir = ws.gh
+        gh.write_hosts(self.gh_dir, token)
+        api.add_secret(token)
+        self.token = token
+        self.expires = _parse_expires(str(issued.get("expires_at") or ""))
+        self.app = True
+
+    def env(self, ws: Workspace | None, job: dict) -> dict:
+        if self.app and self.gh_dir is not None:
+            return job_env(ws, job, gh_config_dir=str(self.gh_dir))
+        return job_env(ws, job, gh_token=self.token)
+
+    def renew_if_needed(self, api: Api, run_id: str) -> None:
+        if not self.app or self.gh_dir is None:
+            return
+        if self.expires - time.time() >= TOKEN_RENEW_SECONDS:
+            return
+        try:
+            issued = api.github_token(run_id)
+        except ApiError as e:
+            if e.status == 429:
+                return
+            raise
+        self._install(api, issued, Workspace(self.gh_dir.parent))
+
+    def brief_note(self, ws: Workspace) -> str:
+        if not self.app or self.gh_dir is None:
+            return ""
+        folder = str(self.gh_dir)
+        return ("\n\n## GitHub token\n\nThis job uses a short-lived token for this repository only, in `"
+                + folder + "/hosts.yml`. Set `GH_CONFIG_DIR` to `" + folder + "` (`export GH_CONFIG_DIR="
+                + folder + "`) and do not set `GH_TOKEN`. `gh` and `git push` read the file, and trun "
+                "rewrites it when the token is close to ending. Commits keep your name and email from git settings.\n")
+
+
+def renew_interactive(api: Api, entry: dict) -> None:
+    """Renew an interactive job's App token when it has less than 15 minutes left."""
+    ws_root = Path(str(entry.get("workspace") or ""))
+    if not ws_root.is_dir():
+        return
+    ws = Workspace(ws_root)
+    if not (ws.gh / "hosts.yml").is_file():
+        return
+    expires = float(entry.get("github_token_expires") or 0)
+    if not expires:
+        info = read_json(ws.root / "trun.json")
+        if isinstance(info, dict):
+            expires = float(info.get("github_token_expires") or 0)
+    if expires and expires - time.time() >= TOKEN_RENEW_SECONDS:
+        return
+    token = JobToken()
+    token.app = True
+    token.gh_dir = ws.gh
+    token.expires = expires or 0
+    try:
+        token.renew_if_needed(api, str(entry.get("run_id") or ""))
+    except ApiError:
+        return
+    if token.expires:
+        entry["github_token_expires"] = token.expires
+        run_id = str(entry.get("run_id") or "")
+        if run_id:
+            config.put_run(run_id, {"github_token_expires": token.expires})
+        info = read_json(ws.root / "trun.json")
+        if isinstance(info, dict):
+            info["github_token_expires"] = token.expires
+            write_json(ws.root / "trun.json", info)
 
 
 def write_brief(ws: Workspace, job: dict, downloaded: list[Path]) -> str:
@@ -206,7 +336,8 @@ def _sandbox_for(ws: Workspace, agent: str, cfg: dict | None = None, repo: str =
 
 
 def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[str], None],
-            reused: bool = False, agent: str = "", sandbox_cfg: dict | None = None) -> Prepared:
+            reused: bool = False, env: dict | None = None, agent: str = "",
+            sandbox_cfg: dict | None = None) -> Prepared:
     """Clone, check out, read the config, check `requires`, require approval of the project's commands, download
     the files, write the brief, run setup and services.up. Raises Released (after releasing the job) when this
     machine cannot do it."""
@@ -214,7 +345,7 @@ def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[st
     project = job.get("project") or {}
     repo = str(project.get("github_repo") or "")
     base = str(project.get("base_branch") or "main")
-    env = job_env(ws, job, gh_token)
+    env = env if env is not None else job_env(ws, job, gh_token)
     notes: list[str] = []
     pgids: list[int] = []
     try:
@@ -306,6 +437,7 @@ def cleanup(ws: Workspace, cfg: dict | None, env: dict | None, pgids: list[int],
     finally:
         stopped = procs.stop_leftovers(ws.root, pgids, by_cwd=by_cwd)
         procs.remove_containers(ws.root)
+        ws.drop_gh()
         if not keep:
             ws.remove()
     return stopped
@@ -349,6 +481,7 @@ class JobRunner:
         self.prepared: Prepared | None = None
         self.proc: subprocess.Popen | None = None
         self.outcome = ""
+        self.github = JobToken()
 
     def log(self, text: str) -> None:
         self.say(f"[{self.key}] {text}")
@@ -370,32 +503,35 @@ class JobRunner:
 
     def run(self) -> str:
         self.log(f"{self.kind} job ({self.run_id[:12]}…)")
-        gh_token = ""
+        reused = False
         try:
-            gh_token = gh.token()
-            self.api.add_secret(gh_token)
-        except gh.GhError as e:
+            if self.kind == "merge" or self.pool is None:
+                self.ws = Workspace.create(self.key)
+            else:
+                self.ws, reused = self.pool.take(self.repo_name)
+        except OSError as e:
+            self._give_back(f"Could not create the workspace on this machine: {e}")
+            return self.outcome
+        try:
+            self.github.start(self.api, self.job, self.ws, self.log)
+        except (gh.GhError, ApiError) as e:
+            self.ws.drop_gh()
+            if self.pool is None:
+                self.ws.remove()
             self._give_back(str(e))
             return self.outcome
         threads = [threading.Thread(target=self._heartbeats, daemon=True, name=f"beat-{self.key}")]
         if self.kind == "merge":
-            config.put_run(self.run_id, self._run_entry(None))
+            config.put_run(self.run_id, self._run_entry(self.ws))
             for t in threads:
                 t.start()
             try:
-                self._merge(gh_token)
+                self._merge()
             finally:
                 self.done.set()
+                self.ws.drop_gh()
+                self.ws.remove()
                 config.drop_run(self.run_id)
-            return self.outcome
-        reused = False
-        try:
-            if self.pool is not None:
-                self.ws, reused = self.pool.take(self.repo_name)
-            else:
-                self.ws = Workspace.create(self.key)
-        except OSError as e:
-            self._give_back(f"Could not create the workspace on this machine: {e}")
             return self.outcome
         write_json(self.ws.root / "trun.json", {"run_id": self.run_id, "pid": os.getpid(), "mode": "work",
                                                 "server": self.api.server, "key": self.key, "kind": self.kind})
@@ -406,13 +542,17 @@ class JobRunner:
         healthy = False  # a workspace is kept for the next job only when this one got through its setup
         try:
             try:
-                self.prepared = prepare(self.api, self.job, self.ws, gh_token, self.log, reused,
+                self.prepared = prepare(self.api, self.job, self.ws, self.github.token, self.log, reused,
+                                        env=self.github.env(self.ws, self.job),
                                         agent=self.settings.agent, sandbox_cfg=self.settings.sandbox or None)
             except Released as e:
                 self.outcome = "released: " + str(e).splitlines()[0]
                 self.log(self.outcome)
                 return self.outcome
             healthy = True
+            note = self.github.brief_note(self.ws)
+            if note:
+                self.ws.brief.write_text(self.ws.brief.read_text(encoding="utf-8") + note, encoding="utf-8")
             for note in self.prepared.notes:
                 self.log(note)
             if self.stop.is_set():
@@ -625,6 +765,7 @@ class JobRunner:
             if self.reported.is_set():
                 return
             try:
+                self.github.renew_if_needed(self.api, self.run_id)
                 self.api.heartbeat(self.run_id, self.usage())
             except ApiError as e:
                 if e.status in (404, 409):
@@ -681,8 +822,8 @@ class JobRunner:
 
     # --- merge jobs: no agent -------------------------------------------------------------------------------
 
-    def _merge(self, gh_token: str) -> None:
-        env = job_env(None, self.job, gh_token)
+    def _merge(self) -> None:
+        env = self.github.env(self.ws, self.job)
         method = str(self.job.get("merge_method") or "merge")
         pulls = self.job.get("pull_requests") or [{"pr_url": self.job.get("pr_url"), "head_sha": self.job.get("head_sha")}]
         for pull in pulls:

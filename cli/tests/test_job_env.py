@@ -8,7 +8,7 @@ import threading
 
 from typer.testing import CliRunner
 
-from helpers import approve_yml, bare_repo, fake_agent, fake_gh, trun_shim
+from helpers import APP_TOKEN, approve_yml, bare_repo, fake_agent, fake_gh, trun_shim
 from trun_cli import adapters, config, gh, jobrun
 from trun_cli.client import Api
 from trun_cli.main import app as trun_app
@@ -46,6 +46,12 @@ class FakeApi(Api):
 
     def file_bytes(self, url):
         return b""
+
+    def github_token(self, run_id):
+        from datetime import datetime, timedelta, timezone
+
+        exp = datetime.now(timezone.utc) + timedelta(hours=1)
+        return {"token": APP_TOKEN, "expires_at": exp.strftime("%Y-%m-%dT%H:%M:%SZ")}
 
 
 def _machine(tmp_path, monkeypatch, yml):
@@ -147,7 +153,8 @@ def test_a_job_hides_secrets_from_setup_and_the_agent_except_its_own_sign_in(tmp
         assert env.get("TRUN_RUN_ID") == "run_S-1"
         assert env.get("TRUN_WORKSPACE")
         assert env.get("TRUN_HOME")
-        assert env.get("GH_TOKEN")
+        assert env.get("GH_CONFIG_DIR", "").endswith("/gh")
+        assert "GH_TOKEN" not in env
         assert env.get("TMPDIR", "").endswith("/tmp")
     assert agent_env.get("ANTHROPIC_API_KEY") == "sk-ant-job"
     assert "CURSOR_API_KEY" not in agent_env

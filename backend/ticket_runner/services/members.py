@@ -148,8 +148,11 @@ def pending_requests(db: Connection, project_id: int | None = None) -> list[dict
         {} if project_id is None else {"p": project_id},
     )
     # Whether each person can push to the project's repository, so the admin knows whom to add on GitHub.
+    from .repo_access import app_may_write
+
     return [{**membership_out(r), "user": _user_summary(r), "github_repo": str(r.get("github_repo") or ""),
-             "github_access": project_access(r, str(r["login"]))} for r in rows]
+             "github_access": project_access(r, str(r["login"])),
+             "app_may_write": app_may_write(r)} for r in rows]
 
 
 def decide_request(db: Connection, request_id: int, approve: bool, decided_by: int, note: str = "",
@@ -185,8 +188,12 @@ def list_members(db: Connection, project_id: int) -> list[dict]:
            ORDER BY CASE m.role WHEN 'owner' THEN 0 ELSE 1 END, u.login""",
         {"p": project_id},
     )
+    from .repo_access import app_may_write
+
+    may_write = app_may_write(project)
     return [{"user": _user_summary(r), "role": str(r["role"]), "since": str(r.get("decided_at") or ""),
-             "github_access": project_access(project, str(r["login"]))} for r in rows]
+             "github_access": project_access(project, str(r["login"])),
+             "app_may_write": may_write} for r in rows]
 
 
 def set_member_role(db: Connection, project_id: int, user_id: int, role: str) -> None:

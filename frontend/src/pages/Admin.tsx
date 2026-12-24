@@ -62,7 +62,7 @@ function RequestRow({ request }: { request: JoinRequest }) {
         <strong>{request.user.login}</strong> wants to join <strong>{request.project_name}</strong>
         <span className="hint"> · {request.requested_at.slice(0, 10)}</span>
         {' '}<GitHubAccess level={request.github_access} />
-        {(request.github_access === 'read' || request.github_access === 'none') && (
+        {!request.app_may_write && (request.github_access === 'read' || request.github_access === 'none') && (
           <><br /><span className="hint">Their agent pushes with their own GitHub login: add {request.user.login} to {request.github_repo} with write access on GitHub, or they get no work.</span></>
         )}
         {request.note !== '' && <><br /><span className="pre-line">{request.note}</span></>}

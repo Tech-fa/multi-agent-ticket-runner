@@ -1,9 +1,10 @@
 # The ticket-runner GitHub App
 
-The server reads GitHub through its own GitHub App. It reads the repository files (`ticket-runner.yml` and the
-skills), pull requests, reviews, checks and commit statuses. It never writes to GitHub: it opens, reviews
-and merges nothing. People's agents do that with their own tokens. No one's personal token is used by the
-server.
+The server reads GitHub through its own GitHub App: repository files (`ticket-runner.yml` and the skills),
+pull requests, reviews, checks and commit statuses. When the installation may write, the server also mints a
+short-lived installation token for each job, limited to that job's repository. The App's private key never
+leaves the server. The server itself still opens, reviews, comments on and merges nothing: people's agents
+do that. No one's personal token is used by the server.
 
 ## 1. Create the App
 
@@ -15,17 +16,20 @@ Organization settings → Developer settings instead.
 - **Webhook:** active.
   - **URL:** `<PUBLIC_URL>/api/github/webhook`
   - **Secret:** a long random string, e.g. `openssl rand -hex 32`. It goes in `GITHUB_WEBHOOK_SECRET`.
-- **Repository permissions** (all **read-only**):
+- **Repository permissions:**
 
   | Permission | Access |
   |---|---|
   | Metadata | Read |
-  | Contents | Read |
-  | Pull requests | Read |
+  | Contents | Read and write |
+  | Pull requests | Read and write |
   | Checks | Read |
   | Commit statuses | Read |
 
-  Leave everything else at "No access".
+  Contents and Pull requests are **Read and write** so a job can clone, push, open a pull request, comment
+  a review and merge, with a token that lasts under an hour and works on that one repository. Leave
+  everything else at "No access", including Workflows: a push that changes a file in `.github/workflows/`
+  is refused, and a ticket that must change CI is done by a person.
 - **Subscribe to events:** Installation (always on), Installation repositories, Push, Pull request, Pull
   request review, Pull request review comment, Issue comment, Check suite, Check run, Status.
 - **Where can this App be installed:** "Only on this account" is enough when every project repository is
@@ -33,6 +37,10 @@ Organization settings → Developer settings instead.
   in may create a project for a repository they can push to): each of them installs the App on that repository.
 
 After you create it, note the **App ID** and generate a **private key** (a `.pem` file).
+
+An installation that was created when Contents and Pull requests were read-only must accept the new
+permissions on GitHub (the installation's settings, or the banner GitHub shows). Until it does, jobs fall
+back to each person's own GitHub token.
 
 ## 2. Configure the server
 
@@ -70,6 +78,10 @@ Webhooks keep that copy up to date:
 
 The worker also polls every few minutes, in case a webhook is missed.
 
+Pushes, pull requests, reviews and merges made with a job's App token show the App's bot account
+(`<slug>[bot]`) on GitHub, not the person. Commits keep the person's name and email from their git settings.
+The ticket's author on the board is the person whose run it is.
+
 ## Existing projects
 
 Projects created before this step have a local `directory`. To fill their `github_repo` from that checkout's
@@ -83,16 +95,22 @@ It reads only the local git config, makes no network call, and skips projects wh
 Then open each project's settings and save it once with the App installed, or press **Refresh** on its GitHub
 panel.
 
+If the App was installed with read-only Contents and Pull requests, accept the new permissions on GitHub.
+
 ## Who can push
 
-Agents clone and push with their person's own GitHub login, so everyone who works on a project needs write access
-to its repository on GitHub. The server asks GitHub (`GET /repos/{owner}/{repo}/collaborators/{login}/permission`,
-covered by the Metadata read permission every App has) and:
+When the App may write to the repository, jobs use a short-lived App token and the person's own GitHub
+access is not used. When the App may only read, agents clone and push with their person's own GitHub login,
+so everyone who works on the project needs write access.
+
+The server asks GitHub (`GET /repos/{owner}/{repo}/collaborators/{login}/permission`, covered by the
+Metadata read permission every App has) and:
 
 - lets anyone signed in create a project, or change its repository, only for a repository they can push to (the
   instance admin is not checked);
-- shows each person's access on join requests and member lists, so the admin knows whom to add on GitHub;
-- gives no job in a project whose repository the person cannot push to (`trun` says whom to ask).
+- shows each person's access on join requests and member lists, so the admin knows whom to add on GitHub
+  when the App may only read;
+- gives no job in a project whose repository the person cannot push to, unless the App may write (`trun`
+  says whom to ask).
 
 The server never adds anyone on GitHub: add people as collaborators (or to a team) on GitHub yourself.
-

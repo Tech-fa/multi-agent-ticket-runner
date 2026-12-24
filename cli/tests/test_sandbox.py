@@ -49,6 +49,14 @@ class FakeApi(Api):
     def file_bytes(self, url):
         return b"PNG"
 
+    def github_token(self, run_id):
+        from datetime import datetime, timedelta, timezone
+
+        from helpers import APP_TOKEN
+
+        exp = datetime.now(timezone.utc) + timedelta(hours=1)
+        return {"token": APP_TOKEN, "expires_at": exp.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
 
 @pytest.fixture
 def machine(tmp_path, monkeypatch):
