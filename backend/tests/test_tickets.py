@@ -566,3 +566,17 @@ def test_review_feedback_still_sits_ahead_of_a_requeued_ticket():
     requeue_ticket(db, "T-1", "Use orders")
     keys = _todo_keys(db)
     assert keys[0] == "T-2", "review feedback lost the front of the queue: " + ",".join(keys)
+
+
+def test_requeue_puts_a_design_ticket_back_at_the_front_of_to_do():
+    db = memory_db()
+    create_todo_ticket(db, "Must ship", "")
+    create_todo_ticket(db, "Should land", "")
+    create_todo_ticket(db, "Design theme", "")
+    db.execute("UPDATE tickets SET priority = 'must' WHERE ticket_key = 'T-1'")
+    db.execute("UPDATE tickets SET priority = 'should' WHERE ticket_key = 'T-2'")
+    db.execute("UPDATE tickets SET kind = 'design', queue_order = -1 WHERE ticket_key = 'T-3'")
+    db.execute("UPDATE tickets SET status = 'need_help', help_note = 'Need a colour.' WHERE ticket_key = 'T-3'")
+    requeue_ticket(db, "T-3", "Blue.")
+    keys = _todo_keys(db)
+    assert keys[0] == "T-3", "a returning design ticket sat at " + ",".join(keys)

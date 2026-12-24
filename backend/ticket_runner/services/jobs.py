@@ -1305,6 +1305,8 @@ def report_need_help(db: Connection, user: dict, run_id: str, note: str, usage: 
                                updated_at = :now WHERE id = :id""",
                            {"back": back, "note": _note_with(ticket.get("help_note"), line), "n": attempt,
                             "now": _stamp(now), "id": int(ticket["id"])})
+                if back == "todo":
+                    _place_returned_todo(db, key)
                 outcome = "stuck"
             else:
                 tried = f"{limit} agents in a row could not" if limit > 1 else "The agent could not"

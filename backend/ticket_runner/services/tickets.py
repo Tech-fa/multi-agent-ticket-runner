@@ -614,6 +614,10 @@ def todo_place_index(ticket: dict, others: list[dict], project_tickets: list[dic
     if earliest > latest:
         earliest = latest
 
+    # An open design ticket stays at the front of to-do, after review feedback.
+    if to_str(get(ticket, "kind", "")) == "design":
+        return earliest
+
     rank = priority_rank(ticket)
     for i in range(earliest, latest):
         if priority_rank(others[i]) > rank:
