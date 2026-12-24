@@ -1,0 +1,49 @@
+name: CLI release
+
+# Publishes the trun wheel and its SHA-256 when main gets a new CLI version. trun compares a self-update against
+# that checksum when the version exists as a GitHub Release.
+on:
+  push:
+    branches: [main]
+    paths:
+      - cli/**
+      - scripts/release_version.py
+      - .github/workflows/cli-release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Set the CLI version
+        id: version
+        run: python3 scripts/release_version.py --check --write | tee -a "$GITHUB_OUTPUT"
+      - name: Build the wheel and its checksum
+        run: |
+          python3 -m pip install -q wheel
+          python3 -m pip wheel --no-deps --no-cache-dir --wheel-dir dist ./cli
+          (cd dist && sha256sum trun-*-py3-none-any.whl > SHA256SUMS)
+          test -f "dist/trun-${{ steps.version.outputs.cli }}-py3-none-any.whl"
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.cli }}
+        run: |
+          tag="cli-v${VERSION}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/trun-*-py3-none-any.whl dist/SHA256SUMS --clobber
+          else
+            gh release create "$tag" dist/trun-*-py3-none-any.whl dist/SHA256SUMS \
+              --title "trun ${VERSION}" \
+              --notes "SHA-256 of the wheel is in SHA256SUMS."
+          fi

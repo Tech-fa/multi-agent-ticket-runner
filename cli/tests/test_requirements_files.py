@@ -24,7 +24,7 @@ from trun_cli import client as trun_client  # noqa: E402
 from trun_cli import config  # noqa: E402
 from trun_cli.main import app as trun_app  # noqa: E402
 
-SERVER = "http://trun.test"
+SERVER = "https://trun.test"
 
 
 @pytest.fixture

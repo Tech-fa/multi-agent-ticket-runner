@@ -19,7 +19,7 @@ import typer
 
 from . import adapters, approve, config, gh, jobrun, projconf, sandbox
 from . import selfupdate, warm
-from .client import Api, ApiError, BudgetReached, UpdateRequired
+from .client import Api, ApiError, BudgetReached, UpdateRequired, server_url_problem
 from .relay import RelayApi, parent_alive
 from .workspace import GitError, Workspace, git
 
@@ -73,6 +73,9 @@ def api_from_config(cfg: dict | None = None, server: str = "") -> Api:
     server = server or str(cfg.get("server") or "")
     if not server:
         fail("No server yet. Run `trun login https://your-ticket-runner` first.")
+    problem = server_url_problem(server, from_config=True)
+    if problem:
+        fail(problem)
     token = config.read_token(server)
     if not token:
         fail(f"Not signed in to {server}. Run `trun login {server}`.")
@@ -184,6 +187,9 @@ def login(server: str = typer.Argument(..., help="The ticket-runner server, e.g.
           no_browser: bool = typer.Option(False, "--no-browser", help="Only print the address to open.")) -> None:
     """Sign in with the device flow: approve the code in the browser, and trun keeps an API token for this machine."""
     server = normalise_server(server)
+    problem = server_url_problem(server)
+    if problem:
+        fail(problem)
     api = Api(server)
     try:
         start = api.device_start(machine or machine_name())
@@ -208,7 +214,11 @@ def login(server: str = typer.Argument(..., help="The ticket-runner server, e.g.
         status = result.get("status")
         if status == "ok":
             where = config.store_token(server, str(result["token"]))
-            config.update(server=server, token_id=int(result.get("token_id") or 0) or None)
+            previous = str(config.load().get("server") or "")
+            values: dict[str, Any] = {"server": server, "token_id": int(result.get("token_id") or 0) or None}
+            if previous and previous != server:
+                values["auto_update"] = "ask"
+            config.update(**values)
             user = result.get("user") or {}
             say(f"Signed in to {server} as {user.get('login') or '?'}. The API token is in "
                 + ("your OS keychain." if where == "keychain" else f"{where} (mode 0600; no keychain was available)."))

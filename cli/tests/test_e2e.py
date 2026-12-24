@@ -37,7 +37,7 @@ from trun_cli import client as trun_client  # noqa: E402
 from trun_cli import config  # noqa: E402
 from trun_cli.main import app as trun_app  # noqa: E402
 
-SERVER = "http://trun.test"
+SERVER = "https://trun.test"
 CHECKOUT = BACKEND.parent
 
 AGENT = """\
@@ -245,7 +245,7 @@ def test_login_next_heartbeat_report_and_propose(world, monkeypatch, tmp_path):
     monkeypatch.setattr(main.webbrowser, "open", lambda url: True)
     monkeypatch.delenv("TRUN_TOKEN", raising=False)
     result = CliRunner().invoke(trun_app, ["login", SERVER, "--machine", "alice-mbp"], catch_exceptions=False)
-    assert result.exit_code == 0 and "Signed in to http://trun.test as alice" in result.output, result.output
+    assert result.exit_code == 0 and "Signed in to https://trun.test as alice" in result.output, result.output
     assert config.file_mode(config.credentials_path()) == 0o600  # no keychain in tests: the 0600 file
     token = config.read_token(SERVER)
     assert token.startswith("tr_") and config.load()["token_id"]
