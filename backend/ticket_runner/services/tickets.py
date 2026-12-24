@@ -317,6 +317,7 @@ def stop_running_ticket(db: Connection, key: str, reason: str = "Stopped from th
     )
     if cur.rowcount != 1:
         raise ValueError("Only a ticket that is running can be stopped.")
+    place_todo_ticket(db, key)
 
 
 def blocked_for(db: Connection, key: str) -> dict | None:
@@ -346,11 +347,12 @@ def requeue_ticket(db: Connection, key: str, answer: str, login: str = "") -> No
     )
     if cur.rowcount != 1:
         raise ValueError("Only a need_help ticket can go back to todo.")
+    place_todo_ticket(db, key)
 
 
 def return_quiet_ticket(db: Connection, key: str, note: str) -> None:
     """Put an in-progress ticket back in to-do after the checker stopped a silent agent.
-    Counts the return and keeps its place in the queue."""
+    Counts the return and places the ticket by priority and dependencies."""
     cur = db.execute(
         """UPDATE tickets SET status = 'todo', help_note = :note,
             quiet_returns = COALESCE(quiet_returns, 0) + 1, updated_at = :now
@@ -359,6 +361,7 @@ def return_quiet_ticket(db: Connection, key: str, note: str) -> None:
     )
     if cur.rowcount != 1:
         raise ValueError("Only an in-progress ticket can go back to todo.")
+    place_todo_ticket(db, key)
 
 
 def ticket_columns() -> dict[str, str]:
@@ -534,6 +537,111 @@ def order_column(cards: list[dict], status: str) -> list[dict]:
         return _cmp(to_int(get(right, "id", 0)), to_int(get(left, "id", 0)))
 
     return sorted(cards, key=functools.cmp_to_key(compare))
+
+
+_PRIORITY_RANK = {"must": 0, "should": 1, "could": 2}
+
+
+def priority_rank(ticket: dict) -> int:
+    """must, then should, then could, then empty or any other stored value."""
+    return _PRIORITY_RANK.get(lower(trim(to_str(get(ticket, "priority", "")))), 3)
+
+
+def _walk_keys(start: str, edges: dict[str, list[str]]) -> set[str]:
+    seen: set[str] = set()
+    stack = list(edges.get(start, []))
+    while stack:
+        key = stack.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        stack.extend(edges.get(key, []))
+    return seen
+
+
+def _dependency_edges(tickets: list[dict]) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    depends: dict[str, list[str]] = {}
+    dependents: dict[str, list[str]] = {}
+    for ticket in tickets:
+        key = to_str(ticket["ticket_key"])
+        depends[key] = ticket_dependencies(ticket)
+        dependents.setdefault(key, [])
+    for key, deps in depends.items():
+        for dep in deps:
+            dependents.setdefault(dep, []).append(key)
+    return depends, dependents
+
+
+def todo_place_index(ticket: dict, others: list[dict], project_tickets: list[dict]) -> int:
+    """Where a ticket returning to to-do sits among the other to-do tickets of its project.
+
+    Review feedback and an open design ticket stay ahead of the rest. Inside that window the ticket
+    sits after the to-do tickets it depends on and before the to-do tickets that depend on it, then
+    by priority (must, should, could, empty).
+    """
+    key = to_str(ticket["ticket_key"])
+    depends, dependents = _dependency_edges(project_tickets)
+    ancestors = _walk_keys(key, depends)
+    descendants = _walk_keys(key, dependents)
+
+    earliest = 0
+    latest = len(others)
+    boosted = to_int(get(ticket, "claim_boost", 0)) > 0
+    boost_end = 0
+    while boost_end < len(others) and to_int(get(others[boost_end], "claim_boost", 0)) > 0:
+        boost_end += 1
+    if boosted:
+        latest = min(latest, boost_end)
+    else:
+        earliest = max(earliest, boost_end)
+
+    if to_str(get(ticket, "kind", "")) != "design":
+        for i, other in enumerate(others):
+            if to_str(get(other, "kind", "")) == "design":
+                earliest = max(earliest, i + 1)
+                break
+
+    window_start, window_end = earliest, latest
+    for i, other in enumerate(others):
+        other_key = to_str(other["ticket_key"])
+        if other_key in ancestors:
+            earliest = max(earliest, i + 1)
+        if other_key in descendants:
+            latest = min(latest, i)
+
+    earliest = min(max(earliest, window_start), window_end)
+    latest = max(min(latest, window_end), window_start)
+    if earliest > latest:
+        earliest = latest
+
+    # An open design ticket stays at the front of to-do, after review feedback.
+    if to_str(get(ticket, "kind", "")) == "design":
+        return earliest
+
+    rank = priority_rank(ticket)
+    for i in range(earliest, latest):
+        if priority_rank(others[i]) > rank:
+            return i
+    return latest
+
+
+def place_todo_ticket(db: Connection, key: str) -> None:
+    """Insert a to-do ticket at the place its priority and dependencies give it, and store that order."""
+    row = load_ticket(db, key)
+    if to_str(row["status"]) != "todo":
+        return
+    project_id = to_int(get(row, "project_id", 0))
+    with transaction(db):
+        lock_project(db, project_id)
+        project_tickets = list_tickets(db, project_id)
+        todos = [t for t in project_tickets if to_str(t["status"]) == "todo"]
+        ordered = order_column(todos, "todo")
+        current = next((t for t in ordered if to_str(t["ticket_key"]) == key), row)
+        others = [t for t in ordered if to_str(t["ticket_key"]) != key]
+        others.insert(todo_place_index(current, others, project_tickets), current)
+        for n, ticket in enumerate(others):
+            db.execute("UPDATE tickets SET queue_order = :n WHERE ticket_key = :key",
+                       {"n": n, "key": ticket["ticket_key"]})
 
 
 def move_ticket(db: Connection, key: str, direction: str, position: int | None = None) -> None:

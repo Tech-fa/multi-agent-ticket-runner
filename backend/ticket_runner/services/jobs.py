@@ -886,6 +886,12 @@ CI_FAILED_AFTER_REVIEW_NOTE = ("CI failed on the pull request during a review th
                                "on the same branch and pull request (see its checks), then report done again.")
 
 
+def _place_returned_todo(db: Connection, key: str) -> None:
+    from .tickets import place_todo_ticket
+
+    place_todo_ticket(db, key)
+
+
 def _ci_failed_at(db: Connection, ticket: dict, head_sha: str) -> bool:
     """CI is known to have failed on this commit (stored by the CI gate while a reviewer held the ticket)."""
     current = fetch_one(db, "SELECT ci_state, head_sha FROM tickets WHERE id = :id", {"id": int(ticket["id"])}) or {}
@@ -905,6 +911,7 @@ def _free_review(db: Connection, run: dict, now: datetime) -> str:
                        {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, updated_at = :now WHERE id = :id""",
                    {"note": _note_with(ticket.get("help_note"), CI_FAILED_AFTER_REVIEW_NOTE), "boost": boost,
                     "now": _stamp(now), "id": int(ticket["id"])})
+        _place_returned_todo(db, str(ticket["ticket_key"]))
         log_event(db, int(ticket["project_id"]), str(ticket["ticket_key"]), None, "ci_failed", {"after": "review"})
         return "to-do (CI failed)"
     db.execute(f"UPDATE tickets SET {CLEAR_REVIEWER} WHERE id = :id", {"id": int(ticket["id"])})
@@ -922,6 +929,7 @@ def _put_back(db: Connection, run: dict, now: datetime, note: str, user: dict | 
         db.execute(f"""UPDATE tickets SET status = 'todo', help_note = :note, {CLEAR_CLAIM}, updated_at = :now
                        WHERE id = :id AND status = 'in_progress'""",
                    {"note": _note_with(ticket.get("help_note"), note), "now": _stamp(now), "id": int(ticket["id"])})
+        _place_returned_todo(db, str(ticket["ticket_key"]))
         return "todo"
     if kind == "review":
         return _free_review(db, run, now)
@@ -988,6 +996,7 @@ def expire_leases(db: Connection, now: datetime | None = None) -> str:
                                        quiet_returns = COALESCE(quiet_returns, 0) + 1, updated_at = :now
                                        WHERE id = :id AND status = 'in_progress'""",
                                    {"note": _note_with(ticket.get("help_note"), note), "now": stamp, "id": int(ticket["id"])})
+                        _place_returned_todo(db, str(ticket["ticket_key"]))
                         notes.append(str(ticket["ticket_key"]) + " to-do (lease)")
             elif kind == "review":
                 notes.append(str(run["ticket_key"]) + " " + _free_review(db, run, now) + " (lease)")
@@ -1296,6 +1305,8 @@ def report_need_help(db: Connection, user: dict, run_id: str, note: str, usage: 
                                updated_at = :now WHERE id = :id""",
                            {"back": back, "note": _note_with(ticket.get("help_note"), line), "n": attempt,
                             "now": _stamp(now), "id": int(ticket["id"])})
+                if back == "todo":
+                    _place_returned_todo(db, key)
                 outcome = "stuck"
             else:
                 tried = f"{limit} agents in a row could not" if limit > 1 else "The agent could not"
@@ -1472,6 +1483,7 @@ def report_review(db: Connection, user: dict, run_id: str, outcome: str, merged:
                            review_rounds = COALESCE(review_rounds, 0) + 1, ci_state = '', {CLEAR_REVIEWER},
                            updated_at = :now WHERE id = :id""",
                        {"c": review_comments_json(comments), "boost": boost, "now": stamp, "id": int(ticket["id"])})
+            _place_returned_todo(db, key)
             result, status = "changes_requested", "todo"
         _close_run(db, run_id, result, now, note)
         log_event(db, int(project["id"]), key, user, "review_" + result, {"run_id": run_id, "note": note})
@@ -1797,6 +1809,7 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
             db.execute(f"""UPDATE tickets SET status = 'todo', pr_comments = :c, claim_boost = :boost, queue_order = NULL,
                            ci_state = '', {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, updated_at = :now WHERE id = :id""",
                        {"c": review_comments_json(comments), "boost": boost, "now": stamp, "id": int(ticket["id"])})
+            _place_returned_todo(db, key)
             _close_review_run(db, ticket, "changes_requested_by_others", now)
             log_event(db, pid, key, None, "changes_requested", {"by": sorted({str(c.get("author")) for c in feedback})})
             return "todo"
@@ -1822,6 +1835,7 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
             db.execute(f"""UPDATE tickets SET status = 'todo', help_note = :note, claim_boost = :boost, queue_order = NULL,
                            ci_state = '', {CLEAR_APPROVAL}, updated_at = :now WHERE id = :id""",
                        {"note": _note_with(ticket.get("help_note"), note), "boost": boost, "now": stamp, "id": int(ticket["id"])})
+            _place_returned_todo(db, key)
             _close_review_run(db, ticket, "not_mergeable", now)
             log_event(db, pid, key, None, "not_mergeable", {})
             return "todo"
@@ -1849,6 +1863,7 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
                            queue_order = NULL, head_sha = :sha, {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, updated_at = :now
                            WHERE id = :id""",
                        {"note": note, "boost": boost, "sha": sha, "now": stamp, "id": int(ticket["id"])})
+            _place_returned_todo(db, key)
             _close_review_run(db, ticket, "ci_failed", now)
             log_event(db, pid, key, None, "ci_failed", {"checks": [p for p in parts]})
             return "todo"

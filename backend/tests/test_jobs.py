@@ -14,6 +14,7 @@ from _jobs_fixtures import (
 )
 from ticket_runner.db import fetch_all, fetch_one, open_database
 from ticket_runner.services import github_sync, jobs
+from ticket_runner.services.tickets import list_tickets, move_ticket, order_column
 
 PR = f"https://github.com/{REPO}/pull/5"
 
@@ -494,6 +495,22 @@ def test_a_stuck_agent_hands_over_twice_then_the_ticket_is_blocked(team):
     assert "attempt 1 of 3 (alice)" in t["help_note"] and "attempt 2 of 3 (bob)" in t["help_note"]
     assert "3 agents in a row could not get past this" in t["help_note"] and "or alice," in t["help_note"]
     assert nxt(db, team["bob"], now=at(9)) is None
+
+
+def test_a_stuck_implement_ticket_returns_to_to_do_before_tickets_that_depend_on_it(team):
+    db = team["db"]
+    ticket(db, team["pid"], "S-1")
+    ticket(db, team["pid"], "S-2", depends_on="S-1")
+    ticket(db, team["pid"], "S-3", depends_on="S-1")
+    job = nxt(db, team["alice"])
+    assert job is not None and job["ticket"]["key"] == "S-1"
+    move_ticket(db, "S-3", "place", 1)
+    jobs.report_need_help(db, team["alice"], job["run_id"], "Which table?", now=at(3))
+    todos = [t for t in list_tickets(db, team["pid"]) if t["status"] == "todo"]
+    keys = [str(t["ticket_key"]) for t in order_column(todos, "todo")]
+    assert keys[0] == "S-1", "a stuck ticket every other to-do ticket depends on sat at " + ",".join(keys)
+    assert keys.index("S-1") < keys.index("S-2") and keys.index("S-1") < keys.index("S-3"), \
+        "dependents sat ahead of their dependency: " + ",".join(keys)
 
 
 def test_one_help_attempt_blocks_at_once(team, monkeypatch):
