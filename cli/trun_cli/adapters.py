@@ -106,6 +106,10 @@ class Adapter:
     def env(self) -> dict[str, str]:
         return {}
 
+    def state_dirs(self) -> list[Path]:
+        """Folders this agent writes for sign-in and session state. The sandbox allows writes here."""
+        return [Path.home() / f".{self.name}"]
+
     # --- MCP servers (browser check at start; list commands only, never a prompt) -----------------------------
 
     def mcp_list_argv(self, binary: str) -> list[str]:

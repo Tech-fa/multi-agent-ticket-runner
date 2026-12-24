@@ -87,8 +87,8 @@ confirm, default no:
 
 - the agent runs unattended with its permission prompts off (`--permission-mode bypassPermissions`, `--force`,
   `--dangerously-bypass-approvals-and-sandbox`, or the `flags` you set);
-- each job runs in a temporary clone with a private `TMPDIR`, which is a working directory, not a sandbox: the
-  agent runs as you, on the host;
+- each job runs in a temporary clone with a private `TMPDIR`. A file sandbox is on by default where the
+  machine supports it (see Security); `sandbox = "off"` runs the agent as you, on the host, as before;
 - it uses your own git and `gh` credentials, so it pushes, opens, approves and merges pull requests as your
   GitHub account.
 
@@ -102,6 +102,8 @@ It asks `POST /api/jobs/next` with this machine's name, the agent, and `can` (fo
 set). It prints `Browser tests: yes (found chrome-devtools).` or that no browser was found. Nothing to do (204): it waits 30 s, then
 longer each time, up to 5 minutes. It runs up to `--at-a-time` jobs at once (default 1), each in its own thread.
 Ctrl-C stops taking jobs, stops the running agents, gives their jobs back ("Stopped by the user") and cleans up.
+
+It prints `Sandbox: on (bwrap)` or `Sandbox: on (sandbox-exec)`, or why the sandbox is off.
 
 **Token budget.** Before it asks for each job on a project, `trun work` reads `GET /api/projects/{id}/budget` (you set
 the budget on that project's settings page: a number of tokens per day, week or month, in your timezone). When it is
@@ -185,6 +187,9 @@ quiet_seconds = 300
 max_minutes = 60
 accepted_unattended = true  # you confirmed the unattended-permissions warning (or ran with --yes)
 # can = ["browser"]         # missing: find a browser at start. Set by `trun can`; `--none` writes []; `--auto` removes it.
+sandbox = "auto"            # auto | required | off. auto (default): use the sandbox when the tool is there
+# sandbox_deny = ["/path"]  # extra paths the sandbox may not read
+# sandbox_write = ["/path"] # extra paths the sandbox may write
 
 [agents.claude]
 bin = "/opt/homebrew/bin/claude"   # default: found on PATH
@@ -225,13 +230,34 @@ answer. Tool results stay in the local `agent.log`.
   agent, git and gh. The HTTP client builds every request body from fixed fields, with no field for it, and
   scrubs it from every request (paths, queries, bodies, the agent's chat lines). A test runs full fake jobs
   against the real server and asserts it never appears in any request.
-- Agents run unattended with their permission prompts off, on your machine, as you. Isolation is the temporary clone,
-  the private `TMPDIR` and the cleanup after each job; there is no container. Only join projects you trust.
-- A project's `setup`, `services` and `cleanup` commands run on your machine as you. Before they run the first
-  time, trun shows them and asks. The answer is kept in `~/.trun/approved.json` as a hash of `requires`, `setup`,
-  `services.up`, `services.down` and `cleanup`, per server and project. Whitespace-only or key-order changes of
-  `ticket-runner.yml` do not change the hash. When the commands change, trun asks again and shows what changed.
-  A project with no commands needs no approval.
+- Agents run unattended with their permission prompts off, on your machine, as you. Each job still uses a
+  temporary clone, a private `TMPDIR` and cleanup after the job. On top of that, a **file sandbox** wraps
+  everything the job starts: `setup`, `services`, the agent and `cleanup`. Linux uses `bwrap` (bubblewrap).
+  macOS uses `sandbox-exec` with a profile trun writes for the job. Network stays open: agents and package
+  installs need it.
+- **What the sandbox protects.** The job may read most of the disk, but not `~/.ssh`, `~/.aws`, `~/.azure`,
+  `~/.config/gcloud`, `~/.kube`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.pypirc`, `~/.docker/config.json`,
+  `~/.trun/credentials`, `~/.trun/config.toml`, other jobs' workspaces, keychain files (`~/Library/Keychains`),
+  browser profiles (Chrome, Firefox, Safari, Edge, Brave), password-manager folders, or shell history files.
+  `sandbox_deny = ["…"]` in `config.toml` adds paths. Writes are allowed only in the job's workspace, its
+  `TMPDIR`, the repository's mirror, the agent's own state folders (`~/.claude`, `~/.cursor`, `~/.codex`) and
+  package caches (`~/.npm`, `~/.cache`, `~/Library/Caches`). `sandbox_write = ["…"]` adds paths.
+  On macOS, Cursor keeps its login in the Keychain. Keychain files are on the deny list, so inside the
+  sandbox `cursor-agent` signs in with `CURSOR_API_KEY` (or `CURSOR_API_KEY_FILE` on a path in `sandbox_write`).
+- **What it does not protect.** The GitHub token is in the job's environment, because the agent pushes and
+  opens pull requests as you. The agent can still read any file that is not on the deny list, including source
+  in the clone. Docker started by a job talks to the Docker daemon, which runs **outside** the sandbox: a
+  container is not confined by this profile. Only join projects you trust.
+- `sandbox = "auto"` (default) uses the sandbox when the tool is there, and otherwise prints a warning at
+  start that says how to install it. `"required"` refuses to work without it. `"off"` is unsandboxed, with
+  that warning. `trun work` prints one line at start: `Sandbox: on (bwrap)`, `Sandbox: on (sandbox-exec)`,
+  or why it is off. When a job fails because the sandbox blocked a path, the release reason names the path
+  and how to allow it (`sandbox_write` or `sandbox_deny`).
+- A project's `setup`, `services` and `cleanup` commands run on your machine as you, inside the sandbox.
+  Before they run the first time, trun shows them and asks. The answer is kept in `~/.trun/approved.json` as a
+  hash of `requires`, `setup`, `services.up`, `services.down` and `cleanup`, per server and project.
+  Whitespace-only or key-order changes of `ticket-runner.yml` do not change the hash. When the commands
+  change, trun asks again and shows what changed. A project with no commands needs no approval.
 - `trun work` does not wait on that question: if the commands are not approved it gives the job back ("the
   project's commands changed and are not approved on this machine"), skips the project and prints
   `trun approve <project>`. The first `trun work` for a project, with a terminal attached, asks right there

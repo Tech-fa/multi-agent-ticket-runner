@@ -17,7 +17,7 @@ from typing import Any, List, Optional
 import click
 import typer
 
-from . import adapters, approve, config, gh, jobrun, projconf
+from . import adapters, approve, config, gh, jobrun, projconf, sandbox
 from . import selfupdate, warm
 from .client import Api, ApiError, BudgetReached, UpdateRequired
 from .relay import RelayApi, parent_alive
@@ -135,8 +135,11 @@ Before trun runs an agent on this machine, read this once:
   * The agent ({agent}) runs UNATTENDED, with its permission prompts OFF ({flags}).
     It can run any command and edit any file it can reach, without asking you.
   * Jobs run inside a temporary clone under {work}, with a private TMPDIR. The clone is
-    reset between jobs, keeps its installed packages, and is removed when trun stops. That is a working directory, not a sandbox:
-    the agent runs as you, on the host, with access to everything your user account can access.
+    reset between jobs, keeps its installed packages, and is removed when trun stops.
+    A file sandbox (bwrap on Linux, sandbox-exec on macOS) is on by default where the
+    machine supports it: the agent can read most files, cannot read SSH keys, cloud
+    credentials, browser profiles, password stores or trun's token, and can write only
+    the workspace, package caches and its own state folders. sandbox = "off" turns it off.
   * It uses YOUR git and GitHub (gh) credentials: it pushes branches, opens pull requests and, for
     reviews and merges, approves and merges them as your GitHub account.
   * The briefs come from the ticket-runner server and from the projects' repositories. Only work for
@@ -375,6 +378,7 @@ def _settings(cfg: dict, keep: bool) -> jobrun.Settings:
         heartbeat_seconds=float(cfg.get("heartbeat_seconds") or jobrun.HEARTBEAT_SECONDS),
         log_seconds=float(cfg.get("log_seconds") or jobrun.LOG_SECONDS),
         can=config.abilities(cfg) if config.can_is_set(cfg) else [],
+        sandbox=cfg,
     )
 
 
@@ -442,6 +446,10 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
         fail("The GitHub CLI `gh` is not installed. See `trun github`.")
     confirm_unattended(cfg, settings.agent, yes)
     try:
+        sandbox.ensure_ready(cfg)
+    except sandbox.SandboxError as e:
+        fail(str(e))
+    try:
         projects = api.projects()
     except ApiError as e:
         _api_error(e)
@@ -474,6 +482,7 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
     say(f"trun work: {settings.agent}{model_bit} on {settings.machine}, project {work_project.get('name')} ({slug}), "
         f"{parallel} at a time, server {api.server}. Ctrl-C stops.")
     say(browser_start_line(settings.can, browser_found if can_source == "found" else ""))
+    say(sandbox.start_line(cfg))
     try:
         while not stop.is_set():
             running = [t for t in running if t.is_alive()]
@@ -582,6 +591,10 @@ def next_job(project: Optional[str] = typer.Option(None, "--project", help="Only
     api = api_from_config(cfg)
     settings = _settings(cfg, keep=True)
     settings.can, _, _ = _resolve_can(cfg)
+    try:
+        sandbox.ensure_ready(cfg)
+    except sandbox.SandboxError as e:
+        fail(str(e))
     project_id = _work_project_id(api, project)
     if project_id is not None:
         budget = read_budget(api, project_id)
@@ -613,7 +626,7 @@ def next_job(project: Optional[str] = typer.Option(None, "--project", help="Only
         return
     ws = Workspace.create(key)
     try:
-        prepared = jobrun.prepare(api, job, ws, token, say)
+        prepared = jobrun.prepare(api, job, ws, token, say, agent=settings.agent, sandbox_cfg=cfg)
     except jobrun.Released as e:
         ws.remove()
         fail("Released the job: " + str(e))
@@ -636,9 +649,35 @@ def next_job(project: Optional[str] = typer.Option(None, "--project", help="Only
 
 # --- finding the current run ----------------------------------------------------------------------------------
 
+def _workspace_run(key: str = "") -> tuple[str, dict] | None:
+    """The job of this workspace, from trun.json. Used inside a sandbox, where ~/.trun/runs.json is closed."""
+    candidates: list[Path] = []
+    env_ws = os.environ.get("TRUN_WORKSPACE", "")
+    if env_ws:
+        candidates.append(Path(env_ws))
+    contained = Workspace.containing(Path.cwd())
+    if contained is not None:
+        candidates.append(contained.root)
+    env_run = os.environ.get("TRUN_RUN_ID", "")
+    for root in candidates:
+        info = jobrun.read_json(root / "trun.json")
+        if not isinstance(info, dict) or not info.get("run_id"):
+            continue
+        run_id = str(info["run_id"])
+        if key and key not in (run_id, str(info.get("key") or "")):
+            continue
+        if env_run and env_run != run_id and not key:
+            continue
+        return run_id, {**info, "workspace": str(root)}
+    return None
+
+
 def find_run(key: str = "") -> tuple[str, dict]:
     """(run_id, entry) of the run this command is about: --key (ticket key or run id), $TRUN_RUN_ID, the
     workspace the current folder is in, or the only open run."""
+    found = _workspace_run(key)
+    if found is not None:
+        return found
     runs = config.runs()
     if key:
         for run_id, entry in runs.items():
@@ -718,7 +757,12 @@ def finish_interactive(run_id: str, entry: dict) -> None:
             inside = here == ws_root.resolve() or ws_root.resolve() in here.parents
         except OSError:
             inside = True
-        jobrun.cleanup(ws, cfg, env, [], keep=inside, by_cwd=False)
+        box = None
+        try:
+            box = jobrun._sandbox_for(ws, str(entry.get("agent") or ""), config.load())
+        except Exception:  # noqa: BLE001 - cleanup still runs unsandboxed if the sandbox cannot start
+            box = None
+        jobrun.cleanup(ws, cfg, env, [], keep=inside, by_cwd=False, box=box)
         if inside:
             say(f"The workspace {ws_root} stays because you are in it; remove it with `rm -rf {ws_root}`.")
     config.drop_run(run_id)

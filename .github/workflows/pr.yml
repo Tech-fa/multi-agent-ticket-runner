@@ -73,6 +73,8 @@ jobs:
             cli/pyproject.toml
       - name: Install backend and cli
         run: pip install -e "./backend[dev]" -e "./cli[dev]"
+      - name: Install bubblewrap
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - name: CLI tests
         working-directory: cli
         run: pytest -q
