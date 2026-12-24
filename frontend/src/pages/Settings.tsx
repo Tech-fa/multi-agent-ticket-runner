@@ -308,6 +308,7 @@ function ProjectForm({ project, checkouts = [], readOnly = false, isAdmin = fals
     checkout_skill: project?.checkout_skill ?? '',
     cypress_directory: project?.cypress_directory ?? '',
     needs_design: project?.needs_design ?? true,
+    agents_direct: project?.agents_direct ?? false,
     human_interview: project?.human_interview ?? false,
     testing_branch: project?.testing_branch ?? '',
     github_repo: project?.github_repo ?? '',
@@ -328,6 +329,7 @@ function ProjectForm({ project, checkouts = [], readOnly = false, isAdmin = fals
       base_branch: fields.base_branch,
       review_threshold: Number(fields.review_threshold),
       needs_design: fields.needs_design,
+      agents_direct: fields.agents_direct,
       human_interview: fields.human_interview,
       testing_branch: fields.testing_branch,
     }
@@ -381,6 +383,15 @@ function ProjectForm({ project, checkouts = [], readOnly = false, isAdmin = fals
             </label>
             <FieldHint>With a design theme, the first ticket is the design, and other tickets wait until it is merged. Untick it for projects with no UI, such as an API or a library.</FieldHint>
           </div>
+          {!creating && (
+            <div className="span-2">
+              <label className="check" htmlFor="agents-direct">
+                <input id="agents-direct" type="checkbox" checked={fields.agents_direct} onChange={(e) => setFields((f) => ({ ...f, agents_direct: e.target.checked }))} />
+                Owners&apos; agents may change tickets directly
+              </label>
+              <FieldHint>Off by default. In a project with more than one member, a ticket or requirement written with a trun token is a proposal until an owner approves it in the browser. Turn this on to let owners&apos; agents apply those changes at once.</FieldHint>
+            </div>
+          )}
           <div className="span-2">
             <label className="check" htmlFor="human-interview">
               <input id="human-interview" type="checkbox" checked={fields.human_interview}

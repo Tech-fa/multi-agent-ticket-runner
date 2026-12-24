@@ -32,11 +32,11 @@ def _api() -> Any:
     return _main().api_from_config()
 
 
-def _call(fn, *args: Any, **kwargs: Any) -> Any:
+def _call(fn, *args: Any, browser: str = "", **kwargs: Any) -> Any:
     try:
         return fn(*args, **kwargs)
     except ApiError as e:
-        _main()._api_error(e)
+        _main()._api_error(e, browser)
 
 
 def _say(text: str) -> None:
@@ -119,8 +119,9 @@ def project_create(name: str = typer.Option(..., "--name", help="The project's n
                    auto_approve: Optional[bool] = typer.Option(None, "--auto-approve/--no-auto-approve", help="Legacy projects only: merge tickets in review without a person."),
                    design: bool = typer.Option(True, "--design/--no-design", help="The project has a UI and starts with a design theme (default). --no-design for an API or library: tickets never wait for a design."),
                    as_json: bool = typer.Option(False, "--json", help="Print the server's answer as JSON.")) -> None:
-    """Create a project (the admin only). You become its first owner."""
-    result = _call(_api().create_project, name, repo, base, prefix, parallel, review_threshold, auto_approve, design)
+    """Create a project in the browser. A token cannot create one."""
+    result = _call(_api().create_project, name, repo, base, prefix, parallel, review_threshold, auto_approve, design,
+                   browser="Create the project in the browser: open the board and use Create project.")
     if as_json:
         _print_json(result)
         return
@@ -181,7 +182,7 @@ def requirement_add(project: int = typer.Option(..., "--project", help="The proj
                     source: str = typer.Option("", "--source", help="Where it came from."),
                     reason: str = typer.Option("", "--reason", help="Why (the owners read it when you are a member)."),
                     as_json: bool = typer.Option(False, "--json", help="Print the server's answer as JSON.")) -> None:
-    """Add a requirement. An owner's is added; a member's is sent to the owners as a proposal."""
+    """Add a requirement. In a shared project this is a proposal until an owner approves it in the browser."""
     kind = kind.strip().lower().replace("_", "-")
     fields = {"id": rid, "area": area, "kind": kind, "priority": priority, "text": text, "source": source}
     result = _call(_api().add_requirement, project, fields, reason)
@@ -189,7 +190,7 @@ def requirement_add(project: int = typer.Option(..., "--project", help="The proj
         _print_json(result)
         return
     if result.get("proposal"):
-        _say(f"Proposed (proposal #{result['proposal'].get('id')}): you are a member, so a project owner approves it.")
+        _say(f"Proposed (proposal #{result['proposal'].get('id')}): a project owner approves it in the browser.")
     else:
         _say(f"Added {result.get('id')}.")
 

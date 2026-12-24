@@ -24,8 +24,10 @@ from ..deps import (
     reconcile,
     require_project_member,
     require_project_owner,
+    require_web_session,
     user_of,
     via_bearer,
+    writes_as_proposal,
 )
 from ..forms import php_files, post_from_ticket_input, read_body, text
 from ..openapi import MEMBER, OWNER, PROPOSE, SIGNED_IN_ERRORS, describe
@@ -518,7 +520,7 @@ async def epic_add(project_id: int, request: Request, db: Connection = Db):
     project, role = require_project_member(db, request, project_id)
     body, _ = await read_body(request)
     fields = {k: text(body, k) for k in ("id", "name", "description")}
-    if role == "member":
+    if writes_as_proposal(db, request, project, role):
         return send_proposal(db, request, project, "epic_add", "", fields, body)
     new = add_epic(db, project_id, fields)
     _log_epic(db, request, project_id, new)
@@ -625,7 +627,7 @@ async def ticket_create(project_id: int, request: Request, db: Connection = Db):
 
     project, role = require_project_member(db, request, project_id, remember=True)
     body, uploads = await read_body(request)
-    if role == "member":
+    if writes_as_proposal(db, request, project, role):
         return send_proposal(db, request, project, "ticket_create", "", body, body, uploads)
     input = ticket_input_from_post(post_from_ticket_input(body))
     try:
@@ -649,7 +651,7 @@ async def ticket_update(key: str, request: Request, db: Connection = Db):
 
     ticket, role = _ticket_for(db, request, key, propose=True)
     body, uploads = await read_body(request)
-    if role == "member":
+    if writes_as_proposal(db, request, _project_of(db, ticket), role):
         return send_proposal(db, request, _project_of(db, ticket), "ticket_edit", key, body, body, uploads)
     input = ticket_input_from_post(post_from_ticket_input(body))
     try:
@@ -674,7 +676,7 @@ async def ticket_delete(key: str, request: Request, confirm: str = "", db: Conne
     ticket, role = _ticket_for(db, request, key, propose=True)
     if not confirmed(confirm):
         raise ValueError("Tick the box to delete the ticket.")
-    if role == "member":
+    if writes_as_proposal(db, request, _project_of(db, ticket), role):
         body, _ = await read_body(request)
         return send_proposal(db, request, _project_of(db, ticket), "ticket_delete", key, {}, body)
     affected = delete_ticket(db, key, attachments_dir())
@@ -716,6 +718,13 @@ async def ticket_requeue(key: str, request: Request, db: Connection = Db):
         if who is None or who["id"] != int(user_of(request)["id"]):
             raise ApiError(403, "Only a project owner" + (" or " + who["login"] + ", whose agent ran it," if who else "")
                            + " can answer it.")
+    project = _project_of(db, ticket)
+    # A member still answers a blocked ticket at once. An owner's token in a shared project writes a proposal:
+    # the details go into the next agent's brief.
+    if role != "member" and writes_as_proposal(db, request, project, role):
+        if str(ticket["status"]) != "need_help":
+            raise ValueError("Only a need_help ticket can go back to todo.")
+        return send_proposal(db, request, project, "ticket_requeue", key, {"answer": text(body, "answer")}, body)
     requeue_ticket(db, key, text(body, "answer"), str(user_of(request).get("login") or ""))
     _log(db, request, coerce.to_int(ticket.get("project_id") or 0), key, "ticket_requeued", {"answer": text(body, "answer").strip()})
     return ok({"key": key})
@@ -729,6 +738,7 @@ def ticket_human_approve(key: str, request: Request, db: Connection = Db):
     from ...services.github_sync import pr_state_row
     from ...services.tickets import approve_human_ticket, load_ticket
 
+    require_web_session(request, db)
     ticket, role = _ticket_for(db, request, key, write=True)
     project = _project_of(db, ticket)
     approve_human_ticket(db, key)

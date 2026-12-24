@@ -16,7 +16,7 @@ pytest.importorskip("ticket_runner", reason="the backend package is needed for t
 from fastapi.testclient import TestClient  # noqa: E402
 from typer.testing import CliRunner  # noqa: E402
 
-from _api_fixtures import ADMIN_LOGIN, client, env  # noqa: E402,F401
+from _api_fixtures import ADMIN_LOGIN, client, env, sign_in  # noqa: E402,F401
 from _jobs_fixtures import member, user  # noqa: E402
 from trun_cli import client as trun_client  # noqa: E402
 from trun_cli import config  # noqa: E402
@@ -41,7 +41,15 @@ def world(client, monkeypatch):  # noqa: F811
         db.close()
     monkeypatch.setattr(trun_client, "HTTP_FACTORY", lambda server: TestClient(client.app, base_url=server))
     config.update(server=SERVER)
-    return {"tokens": tokens, "users": users, "monkeypatch": monkeypatch}
+    return {"tokens": tokens, "users": users, "client": client, "monkeypatch": monkeypatch}
+
+
+def make_project_in_browser(world, **fields) -> int:
+    h = sign_in(world["client"])
+    body = {"name": "Shop", "key_prefix": "SH", **fields}
+    r = world["client"].post("/api/projects", json=body, headers=h)
+    assert r.status_code == 201, r.text
+    return int(r.json()["project"]["id"])
 
 
 def trun(world, login: str, *args: str, code: int = 0) -> str:
@@ -64,9 +72,9 @@ def add_members(world, pid: int) -> None:
 
 def test_admin_creates_a_project_and_reads_it_back(world):
     said = trun(world, ADMIN_LOGIN, "project", "create", "--name", "Shop", "--prefix", "SH", "--base", "develop",
-                "--parallel", "2")
-    assert said.startswith("Created project ") and "Shop (no repository yet), base develop, keys SH-N." in said
-    pid = int(said.split()[2].rstrip(":"))
+                "--parallel", "2", code=1)
+    assert "browser" in said.lower()
+    pid = make_project_in_browser(world, name="Shop", key_prefix="SH", base_branch="develop", parallel=2)
 
     listed = trun(world, ADMIN_LOGIN, "project", "list")
     assert f"{pid}  Shop  no repository  [admin]" in listed
@@ -79,41 +87,36 @@ def test_admin_creates_a_project_and_reads_it_back(world):
 
 def test_a_repository_needs_the_github_app(world):
     said = trun(world, ADMIN_LOGIN, "project", "create", "--name", "Shop", "--repo", "acme/shop", code=1)
-    assert "Error: The GitHub App is not configured on this server" in said
+    assert "browser" in said.lower()
 
 
 def test_a_project_without_a_repository_is_the_admins(world):
     """Anyone may create a project, but only for a GitHub repository they can push to."""
     said = trun(world, "olga", "project", "create", "--name", "Mine", code=1)
-    assert "You need write access" in said
+    assert "browser" in said.lower()
 
 
 def test_owner_adds_directly_and_member_proposes(world):
-    pid = json.loads(trun(world, ADMIN_LOGIN, "project", "create", "--name", "Shop", "--json"))["project"]["id"]
+    pid = make_project_in_browser(world, name="Shop", key_prefix="SH")
     add_members(world, pid)
 
     said = trun(world, "olga", "requirement", "add", "--project", str(pid), "--kind", "functional",
                 "--text", "A shopper pays by card.", "--priority", "must", "--area", "PAY")
-    assert said.strip() == "Added FR-PAY-01."
+    assert said.startswith("Proposed (proposal #")
     said = trun(world, "olga", "requirement", "add", "--project", str(pid), "--kind", "non_functional",
                 "--text", "Checkout answers in 300 ms.", "--id", "NFR-PERF-01")
-    assert said.strip() == "Added NFR-PERF-01."
+    assert said.startswith("Proposed (proposal #")
 
     said = trun(world, "alice", "requirement", "add", "--project", str(pid), "--kind", "business",
                 "--text", "Card fees stay under 2%.", "--reason", "From the finance call.")
     assert said.startswith("Proposed (proposal #") and "a project owner approves it" in said
 
     listed = trun(world, "alice", "requirement", "list", "--project", str(pid))
-    lines = listed.strip().splitlines()
-    assert len(lines) == 2  # the proposal is not in the catalogue until an owner approves it
-    assert lines[0].startswith("FR-PAY-01") and "No ticket" in lines[0] and "must functional" in lines[0]
-    assert lines[1].startswith("NFR-PERF-01")
-    rows = json.loads(trun(world, "olga", "requirement", "list", "--project", str(pid), "--kind", "non-functional", "--json"))
-    assert [r["id"] for r in rows] == ["NFR-PERF-01"]
+    assert "No requirements" in listed  # owners' token writes are proposals too, until approved in the browser
 
 
 def test_a_bad_requirement_shows_the_server_message(world):
-    pid = json.loads(trun(world, ADMIN_LOGIN, "project", "create", "--name", "Shop", "--json"))["project"]["id"]
+    pid = make_project_in_browser(world, name="Shop", key_prefix="SH")
     said = trun(world, ADMIN_LOGIN, "requirement", "add", "--project", str(pid), "--kind", "wish", "--text", "x", code=1)
     assert "Error: Choose a requirement type." in said
     said = trun(world, ADMIN_LOGIN, "requirement", "list", "--project", "999", code=1)

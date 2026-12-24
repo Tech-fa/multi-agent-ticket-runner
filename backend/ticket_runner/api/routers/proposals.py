@@ -12,7 +12,7 @@ from fastapi import APIRouter, Request
 from starlette.datastructures import UploadFile
 
 from ...db import Connection
-from ..deps import SIGNED_IN, ApiError, Db, Json, confirmed, ok, require_project_member, user_of, via_bearer
+from ..deps import SIGNED_IN, ApiError, Db, Json, confirmed, ok, require_project_member, require_web_session, user_of, via_bearer
 from ..forms import php_files, read_body, text
 from ..openapi import ANY, MEMBER, OWNER, SIGNED_IN_ERRORS, describe
 from .. import schemas as s
@@ -133,6 +133,7 @@ async def proposal_approve(id: int, request: Request, db: Connection = Db):
     """{payload?, note?, force?}. payload: the owner's edited version (same shape as the proposal's)."""
     from ...services.proposals import approve, proposal_out
 
+    require_web_session(request, db)
     _decider(db, request, id)
     body, _ = await read_body(request)
     payload = body.get("payload")
@@ -176,6 +177,7 @@ def _applied(out: dict) -> str:
 async def proposal_reject(id: int, request: Request, db: Connection = Db):
     from ...services.proposals import proposal_out, reject
 
+    require_web_session(request, db)
     _decider(db, request, id)
     body, _ = await read_body(request)
     return _errors(lambda: ok({"proposal": proposal_out(db, reject(db, user_of(request), id, text(body, "note"))),

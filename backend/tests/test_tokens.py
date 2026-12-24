@@ -57,7 +57,9 @@ def test_create_use_and_revoke_a_token(client, monkeypatch):
     assert r.json()["user"]["login"] == "alice" and "set-cookie" not in r.headers
     assert cli.get("/api/projects", headers=auth).status_code == 200
     r = cli.post("/api/tokens", json={"machine": "second"}, headers=auth)
-    assert r.status_code == 201 and "set-cookie" not in r.headers
+    assert r.status_code == 403 and r.json()["error"] == "Do this in the browser."
+    r = client.post("/api/tokens", json={"machine": "second"}, headers=h)
+    assert r.status_code == 201
     assert token_rows()[0]["last_used_at"] != ""
 
     # Revoked: 401 from then on. Another user cannot revoke it.

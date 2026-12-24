@@ -104,6 +104,18 @@ def project_auto_approve(project: dict) -> bool:
     return to_int(get(project, "auto_approve", 0)) == 1
 
 
+def project_agents_direct(project: dict) -> bool:
+    """True when owners' agents may change tickets and requirements without a proposal."""
+    return to_int(get(project, "agents_direct", 0)) == 1
+
+
+def set_project_agents_direct(db: Connection, project_id: int, on: bool) -> None:
+    if project_by_id(db, project_id) is None:
+        raise ValueError("That project does not exist.")
+    db.execute("UPDATE projects SET agents_direct = :on, updated_at = :now WHERE id = :id",
+               {"on": 1 if on else 0, "now": now_iso(), "id": project_id})
+
+
 def set_project_auto_approve(db: Connection, project_id: int, on: bool) -> None:
     if project_by_id(db, project_id) is None:
         raise ValueError("That project does not exist.")
