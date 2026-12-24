@@ -15,7 +15,8 @@ RUN npm run build
 # The trun CLI from the same commit: the server serves it at /api/cli and expects this version (cliversion.py).
 FROM python:3.12-slim AS cli
 COPY cli/ /src/cli/
-RUN pip wheel --no-deps --no-cache-dir --wheel-dir /dist /src/cli
+RUN rm -rf /src/cli/build /src/cli/dist \
+  && pip wheel --no-deps --no-cache-dir --wheel-dir /dist /src/cli
 
 FROM python:3.12-slim
 

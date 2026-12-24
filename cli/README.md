@@ -31,7 +31,20 @@ same command again: `trun work` finishes the jobs it is running first, then upda
 running can always report, beat and release on the old version, so nothing in flight is lost.
 
 trun does not update itself when it runs from a source checkout (pull and `pip install -e ./cli` instead), or with
-`TRUN_NO_AUTO_UPDATE=1`, where it prints the command to run.
+`TRUN_NO_AUTO_UPDATE=1` or `auto_update = "off"` in `config.toml`, where it prints the command to run.
+
+The `download` in the 426 answer must be exactly `/api/cli/trun-<version>-py3-none-any.whl`, with that version equal
+to the answer's version and higher than the running one. Anything else is refused. Redirects are not followed, and
+the file is refused above 20 MB.
+
+Updating from a server is a choice per server, kept as `auto_update = "ask" | "on" | "off"` (default `ask`). The
+first time a server asks for an update, trun says "This server can replace trun on this machine. Only allow it for a
+server you trust.", shows the version and the file's SHA-256, and asks. Answering yes sets `on` for that server.
+With no terminal attached and `ask`, trun stops and prints the command to run by hand.
+
+When that version exists as a release of the upstream repository, trun compares the file's SHA-256 with the checksum
+published there and prints "matches the published release" or, when there is no such release, "this server runs its
+own build". A mismatch for a published version is refused.
 
 ## Getting started
 
@@ -47,7 +60,7 @@ trun can                                 # optional: show what it found, or set 
 
 | Command | What it does |
 |---|---|
-| `trun login <server> [--machine NAME] [--no-browser]` | Device flow: `POST /api/device/start`, prints the code and the URL, opens the browser, polls `/api/device/token`, stores the API token. |
+| `trun login <server> [--machine NAME] [--no-browser]` | Device flow: `POST /api/device/start`, prints the code and the URL, opens the browser, polls `/api/device/token`, stores the API token. The server must be `https://`, except `http://localhost`, `http://127.0.0.1` and `http://[::1]`. |
 | `trun logout` | Revokes this machine's token on the server when it can, and forgets it locally. |
 | `trun github [--yes]` | Checks that `gh` is installed and `gh auth status` is OK, shows the GitHub login, and offers `gh auth setup-git` so plain git over https uses gh's login. |
 | `trun can [browser] [desktop] [mobile] \| --none \| --auto` | What the agent on this machine can do for a hands-on review test. A ticket can need a browser, a desktop app or a mobile simulator to be tested; its review is offered only to a machine that can. With no `can` in config.toml, `trun work` and `trun next` ask the agent which MCP servers it has (about 15 s, no prompt) and add `browser` when a connected server can open a page and click, or is a known browser server such as `chrome-devtools` or `playwright` when the actions cannot be listed. A person's `can` always wins. `--none`: none of them. `--auto`: remove `can` and find a browser again. No arguments: show the current answer and whether it was found by itself or set here. Desktop and mobile stay manual: set the whole list. |
@@ -209,6 +222,7 @@ accepted_unattended = true  # you confirmed the unattended-permissions warning (
 sandbox = "auto"            # auto | required | off. auto (default): use the sandbox when the tool is there
 # sandbox_deny = ["/path"]  # extra paths the sandbox may not read
 # sandbox_write = ["/path"] # extra paths the sandbox may write
+auto_update = "ask"         # ask | on | off. Whether this server may replace trun on this machine
 
 [agents.claude]
 bin = "/opt/homebrew/bin/claude"   # default: found on PATH
@@ -246,6 +260,11 @@ answer. Tool results stay in the local `agent.log`.
 
 - The only credential the server sees is trun's API token. A token not used for 30 days stops working; run
   `trun login` again. The Profile page shows when each token was last used and from which address.
+- `trun login` and every request refuse an `http://` server unless the host is `localhost`, `127.0.0.1` or `::1`.
+  An `http://` server already in `config.toml` is refused with a message to log in again with `https://`.
+- A self-update only installs `/api/cli/trun-<version>-py3-none-any.whl` from that same server, at most 20 MB, and
+  only after the path, version, size and (when the version is a published release) SHA-256 check. The first update
+  from a server asks; `auto_update` in `config.toml` remembers the answer.
 - A token cannot approve join requests, change roles, change project settings (repository, base branch, budgets,
   sharing, the public board), edit skills, knowledge documents or the design, list or mint tokens, or use admin
   routes. Those answer 403 "Do this in the browser." `trun project create`, `trun design` and `trun export` say
