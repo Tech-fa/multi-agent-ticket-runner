@@ -72,7 +72,7 @@ trun can                                 # optional: show what it found, or set 
 | `trun export --project ID` | Owner: clones the repo, writes the files from `GET /api/projects/ID/export` on branch `trun-export`, commits, pushes and opens a pull request with gh. |
 | `trun export-requirements --project ID [--backlog] [-o FILE]` | Members: downloads the project's requirements (`--backlog`: epics, requirements and every work item) as a work items JSON file another ticket-runner imports. Statuses are not included. Without `-o` it prints the file. Not the same as `trun export`, which writes repository files. |
 | `trun import-requirements --project ID FILE [--check] [--reason …]` | Imports a requirements file or a backlog file. `--check` shows what would change. An owner's import applies; a member's becomes a proposal. |
-| `trun config-show` | Prints config.toml. |
+| `trun config-show` | Prints config.toml, including `env_keep`. |
 
 The report commands find the job from the folder you are in (any folder inside its workspace), from
 `$TRUN_RUN_ID` (set for agents started by `trun work`), or from `--key KEY`.
@@ -99,7 +99,8 @@ same answer: use it in a service unit or a script, after you have read the warni
 ## `trun work`
 
 It asks `POST /api/jobs/next` with this machine's name, the agent, and `can` (found at start, or the `can` you
-set). It prints `Browser tests: yes (found chrome-devtools).` or that no browser was found. Nothing to do (204): it waits 30 s, then
+set). It prints `Browser tests: yes (found chrome-devtools).` or that no browser was found, then one line with
+how many environment variables jobs will not inherit and how to keep one (`env_keep` in `config.toml`). Nothing to do (204): it waits 30 s, then
 longer each time, up to 5 minutes. It runs up to `--at-a-time` jobs at once (default 1), each in its own thread.
 Ctrl-C stops taking jobs, stops the running agents, gives their jobs back ("Stopped by the user") and cleans up.
 
@@ -138,8 +139,9 @@ Each job:
    `services.down` and `cleanup`) must be approved on this machine (`trun approve`, below). Then `setup` runs,
    then `services.up`, before every job: on a kept folder they should find most of the work done. When
    `services.up` fails because the services are still up, trun runs `services.down` and tries once more.
-3. **The agent** runs with cwd `repo/`, in its own process group, with your environment plus `TMPDIR`,
-   `GH_TOKEN` (from `gh auth token`), `TRUN_RUN_ID` and `TRUN_WORKSPACE`. The prompt is the brief (a brief over
+3. **The agent** runs with cwd `repo/`, in its own process group, with a short environment (see Security):
+   the allowlist, `TMPDIR` of the workspace, `GH_TOKEN` (from `gh auth token`), `TRUN_RUN_ID`, `TRUN_WORKSPACE`
+   and `TRUN_HOME`, plus that agent's own sign-in variables. The prompt is the brief (a brief over
    100 KB is passed as "read brief.md").
 4. **While it runs**: a heartbeat every 60 s with the usage so far; the chat lines are uploaded every 5 s; the
    watchdog stops an agent with no output for `quiet_seconds` (default 300) and releases the job ("went quiet;
@@ -185,6 +187,7 @@ quiet_seconds = 300
 max_minutes = 60
 accepted_unattended = true  # you confirmed the unattended-permissions warning (or ran with --yes)
 # can = ["browser"]         # missing: find a browser at start. Set by `trun can`; `--none` writes []; `--auto` removes it.
+# env_keep = ["NAME", "PREFIX_*"]  # extra variables jobs may inherit; `trun config-show` lists this
 
 [agents.claude]
 bin = "/opt/homebrew/bin/claude"   # default: found on PATH
@@ -227,6 +230,16 @@ answer. Tool results stay in the local `agent.log`.
   against the real server and asserts it never appears in any request.
 - Agents run unattended with their permission prompts off, on your machine, as you. Isolation is the temporary clone,
   the private `TMPDIR` and the cleanup after each job; there is no container. Only join projects you trust.
+- A job does not inherit your whole environment. Setup commands, services, git, gh and the agent get a short
+  allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TERM`, `TZ`, the workspace `TMPDIR`,
+  proxy settings (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, both cases), `SSL_CERT_FILE`, `SSL_CERT_DIR`,
+  `NODE_EXTRA_CA_CERTS`, `XDG_*`, `DOCKER_HOST`, plus what trun sets itself (`GH_TOKEN`, `TRUN_RUN_ID`,
+  `TRUN_WORKSPACE`, `TRUN_HOME`, `GH_PROMPT_DISABLED`, `GIT_TERMINAL_PROMPT`). Cloud keys, database URLs and
+  other tokens stay out. `TRUN_TOKEN` is never passed into a job.
+- The chosen agent's sign-in variables go only to that agent, not to setup: Claude `ANTHROPIC_API_KEY` and
+  `CLAUDE_*`, Cursor `CURSOR_API_KEY`, Codex `OPENAI_API_KEY` and `CODEX_*`.
+- `env_keep = ["NAME", "PREFIX_*"]` in `config.toml` adds more names or prefixes. `trun config-show` lists it.
+  At start, `trun work` prints how many variables were held back and how to keep one.
 - A project's `setup`, `services` and `cleanup` commands run on your machine as you. Before they run the first
   time, trun shows them and asks. The answer is kept in `~/.trun/approved.json` as a hash of `requires`, `setup`,
   `services.up`, `services.down` and `cleanup`, per server and project. Whitespace-only or key-order changes of
