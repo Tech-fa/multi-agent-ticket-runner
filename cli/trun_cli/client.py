@@ -105,6 +105,16 @@ class Api:
 
         return scrub_secrets(text)
 
+    def _scrub_json(self, value: Any) -> Any:
+        """Scrub strings inside a request body before it is serialized, so a pattern cannot eat JSON syntax."""
+        if isinstance(value, str):
+            return self.scrub(value)
+        if isinstance(value, list):
+            return [self._scrub_json(item) for item in value]
+        if isinstance(value, dict):
+            return {key: self._scrub_json(item) for key, item in value.items()}
+        return value
+
     @property
     def http(self) -> httpx.Client:
         if self._http is None:
@@ -135,7 +145,7 @@ class Api:
             data = {k: self.scrub(str(v)) for k, v in fields.items()}
         elif body is not None:
             headers["Content-Type"] = "application/json"
-            content = self.scrub(json.dumps(body)).encode("utf-8")
+            content = json.dumps(self._scrub_json(body)).encode("utf-8")
         if params:
             params = {k: self.scrub(str(v)) for k, v in params.items()}
         try:
@@ -235,7 +245,13 @@ class Api:
         return self._request("POST", f"/api/jobs/{run_id}/heartbeat", _with_usage({}, usage))
 
     def log(self, run_id: str, lines: list[str]) -> dict:
-        return self._request("POST", f"/api/jobs/{run_id}/log", {"lines": [str(x) for x in lines]})
+        raw = [str(x) for x in lines]
+        if len(raw) <= 1:
+            scrubbed = [self.scrub(line) for line in raw]
+        else:
+            # A private-key block spans lines; scrub the batch as one text, then split it back.
+            scrubbed = self.scrub("\n".join(raw)).split("\n")
+        return self._request("POST", f"/api/jobs/{run_id}/log", {"lines": scrubbed})
 
     def release(self, run_id: str, reason: str, usage: dict | None = None) -> dict:
         return self._request("POST", f"/api/jobs/{run_id}/release", _with_usage({"reason": str(reason)[:1000]}, usage))

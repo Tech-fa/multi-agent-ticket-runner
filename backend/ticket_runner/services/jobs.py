@@ -33,6 +33,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
@@ -348,13 +349,27 @@ def _log_path_key(run: dict) -> str:
     return key if key != "" else "draft-" + str(to_int(run.get("draft_id") or 0))
 
 
+_LOG_LOCKS: dict[str, threading.Lock] = {}
+_LOG_LOCKS_GUARD = threading.Lock()
+
+
+def _log_file_lock(path: str) -> threading.Lock:
+    with _LOG_LOCKS_GUARD:
+        lock = _LOG_LOCKS.get(path)
+        if lock is None:
+            lock = threading.Lock()
+            _LOG_LOCKS[path] = lock
+        return lock
+
+
 def _append_file(key: str, text: str) -> None:
     from .runner import ticket_agent_file
 
     path = ticket_agent_file(key, "log")
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as fh:
-        fh.write(text)
+    with _log_file_lock(path):
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(text)
 
 
 # --- next job ------------------------------------------------------------------------------------------------------
@@ -895,16 +910,19 @@ def append_log(db: Connection, user: dict, run_id: str, lines: Any, now: datetim
     if text != "":
         key = _log_path_key(run)
         path = ticket_agent_file(key, "log")
-        existing = ""
-        try:
-            with open(path, encoding="utf-8") as fh:
-                existing = fh.read()
-        except OSError:
+        with _log_file_lock(path):
             existing = ""
-        combined = scrub_log_chunk(existing + text)
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(combined)
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    existing = fh.read()
+            except FileNotFoundError:
+                existing = ""
+            combined = scrub_log_chunk(existing + text)
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(combined)
+            os.replace(tmp, path)
     return {"run_id": run_id, "bytes": size}
 
 

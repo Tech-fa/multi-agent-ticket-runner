@@ -121,6 +121,38 @@ def test_client_scrubs_registered_and_shaped_secrets():
     assert GITHUB not in api.scrub("printed " + GITHUB)
 
 
+def test_client_requests_stay_json_when_secrets_are_scrubbed():
+    import json
+
+    import httpx
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"run_id": "r", "notice": "ok"})
+
+    api = Api("https://t.example", "tr_live_token_value_123456",
+              http=httpx.Client(transport=httpx.MockTransport(handler)))
+    quoted = 'p@ss"word\\value'
+    api.add_secret(quoted)
+    api.log("run_x", ["Authorization: Bearer super-secret-bearer-token", "printed " + quoted,
+                      "-----BEGIN RSA PRIVATE KEY-----",
+                      "MIIEowIBAAKCAQEAtestkeymaterial0123456789abcdef",
+                      "-----END RSA PRIVATE KEY-----"])
+    api.report_need_help("run_x", "failed: Authorization: Bearer super-secret-bearer-token")
+    api.report_done("run_x", ["https://github.com/a/b/pull/1"], "npm test",
+                    "Authorization: Basic dXNlcjpwYXNzd29yZA==")
+    bodies = [json.loads(r.content) for r in seen]
+    log_text = "\n".join(bodies[0]["lines"])
+    assert "super-secret-bearer-token" not in log_text
+    assert quoted not in log_text
+    assert "MIIEowIBAAKCAQEAtestkeymaterial0123456789abcdef" not in log_text
+    assert "[redacted]" in log_text
+    assert "super-secret-bearer-token" not in bodies[1]["note"]
+    assert "dXNlcjpwYXNzd29yZA==" not in bodies[2]["test_output"]
+
+
 def test_secret_split_across_two_batches_of_one_line():
     from trun_cli.log_scrub import scrub_uploaded_log
 
