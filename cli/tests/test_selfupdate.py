@@ -204,9 +204,15 @@ def test_off_prints_the_manual_command(installed):
 
 def test_a_checksum_that_differs_from_the_published_one_is_refused(installed, monkeypatch):
     monkeypatch.setattr(selfupdate, "published_wheel_sha256", lambda version: "0" * 64)
-    with pytest.raises(selfupdate.UpdateFailed, match="published"):
+    with pytest.raises(selfupdate.UpdateFailed, match="published") as caught:
         selfupdate.install(api(refusing), "9.0.0", WHEEL, lambda _: None, installer=lambda w: None,
                            restarter=lambda v: None)
+    message = str(caught.value)
+    assert WHEEL_SHA in message
+    assert "0" * 64 in message
+    assert "pipx install --force https://tickets.example.com/api/cli/trun-9.0.0-py3-none-any.whl" in message
+    assert "UPSTREAM_REPO" in message
+    assert "version" in message.lower()
 
 
 def test_a_matching_published_checksum_is_accepted(installed, monkeypatch):

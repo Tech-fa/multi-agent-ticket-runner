@@ -25,7 +25,8 @@ def trun_home(tmp_path_factory, monkeypatch):
     home = tmp_path_factory.mktemp("trun-home")
     monkeypatch.setenv("TRUN_HOME", str(home))
     monkeypatch.setenv("TRUN_NO_KEYRING", "1")
-    for name in ("TRUN_TOKEN", "TRUN_RUN_ID", "TRUN_WORKSPACE", "TRUN_GIT_URL_TEMPLATE", "GH_TOKEN"):
+    for name in ("TRUN_TOKEN", "TRUN_RUN_ID", "TRUN_WORKSPACE", "TRUN_GIT_URL_TEMPLATE", "GH_TOKEN",
+                 "TRUN_UPSTREAM_REPO", "UPSTREAM_REPO", "SOURCE_DATE_EPOCH"):
         monkeypatch.delenv(name, raising=False)
     from trun_cli import client, config
 

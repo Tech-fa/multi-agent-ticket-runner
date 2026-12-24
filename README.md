@@ -133,4 +133,8 @@ For a new minor or major version, change the `version` line in a pull request: t
 version. Only ever set it higher than the last release; the build refuses a lower or reused one. Each release is
 tagged, `v0.1.10` for the app and `cli-v0.1.7` for the CLI. A CLI release also publishes the wheel and a
 `SHA256SUMS` file on the GitHub Release for that tag (`.github/workflows/cli-release.yml`), which `trun` uses to
-check a self-update. `python3 scripts/release_version.py` prints the versions of the current commit.
+check a self-update. The image build waits for that release, copies the same wheel into the image, and refuses
+to finish when the SHA-256 does not match `SHA256SUMS`, so the server serves the bytes the release published.
+A local or self-hosted image with no staged release wheel still builds one, stamped with the commit time
+(`SOURCE_DATE_EPOCH`) and the setuptools and wheel versions pinned in `cli/pyproject.toml`.
+`python3 scripts/release_version.py` prints the versions of the current commit.

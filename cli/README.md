@@ -44,7 +44,14 @@ With no terminal attached and `ask`, trun stops and prints the command to run by
 
 When that version exists as a release of the upstream repository, trun compares the file's SHA-256 with the checksum
 published there and prints "matches the published release" or, when there is no such release, "this server runs its
-own build". A mismatch for a published version is refused.
+own build". A mismatch for a published version is refused. The refusal names both SHA-256 values and the
+`pipx install --force` command.
+
+The upstream repository is `UPSTREAM_REPO` in `trun_cli/selfupdate.py` (`Tech-fa/multi-agent-ticket-runner`). A
+self-hosted fork that builds its own image has no release under that repository for its version, unless the version
+number is the same as an upstream one, in which case the checksums differ and the update is refused. Such a server
+sets its own `UPSTREAM_REPO` (in that file, or as the environment variable `TRUN_UPSTREAM_REPO` on each machine that
+runs trun) and publishes `cli-v<version>` with `SHA256SUMS`, or uses a version number that upstream does not release.
 
 ## Getting started
 
