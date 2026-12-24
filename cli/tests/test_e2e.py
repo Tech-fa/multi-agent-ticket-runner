@@ -8,8 +8,8 @@
 - alice implements S-1, bob reviews and approves it (CI green but not merged), then olga's trun gets the merge
   job and merges it with `gh pr merge`.
 
-The GitHub token from `gh auth token` must never appear in any request to the server, although the fake agent
-prints it into its chat.
+The job's GitHub token must never appear in any request to the server, although the fake agent prints it
+into its chat.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from typer.testing import CliRunner  # noqa: E402
 
 from _api_fixtures import client, env, login_as, new_client, sign_in  # noqa: E402,F401
-from _github_fixtures import app_env, repo_routes  # noqa: E402,F401
+from _github_fixtures import JOB_TOKEN, app_env, repo_routes  # noqa: E402,F401
 from _jobs_fixtures import REPO, SHA, changed, check, member, pr_obj, pr_routes, review, user  # noqa: E402
 from helpers import GH_TOKEN, YML, approve_yml, bare_repo, fake_agent, fake_gh, trun_shim  # noqa: E402
 from trun_cli import client as trun_client  # noqa: E402
@@ -46,7 +46,13 @@ with open(os.environ["FAKE_TRACE"], "a") as fh:
     fh.write(json.dumps({"mode": mode, "cwd": os.getcwd(), "tmpdir": os.environ["TMPDIR"]}) + "\\n")
 emit({"type": "system", "subtype": "init", "model": "claude-test"})
 emit(usage(1000, 50, mode + "-1"))
-emit("token check " + os.environ["GH_TOKEN"])
+token = os.environ.get("GH_TOKEN") or ""
+cfg = os.environ.get("GH_CONFIG_DIR") or ""
+if cfg:
+    for line in open(os.path.join(cfg, "hosts.yml"), encoding="utf-8"):
+        if "oauth_token:" in line:
+            token = line.split(":", 1)[1].strip()
+emit("token check " + token)
 time.sleep(1.5)  # long enough for a heartbeat or two
 if mode == "implement":
     with open("cart.txt", "a") as fh:
@@ -59,9 +65,14 @@ if mode == "implement":
     sh("trun", "report", "done", "--pr", url, "--test-cmd", "npm test")
 else:
     assert "empty cart message" in open("cart.txt").read(), "the review clone is not at the pull request's head"
-    sh("gh", "pr", "review", "5", "--approve", "--body", "Checked the empty cart.")
-    emit(usage(800, 40, mode + "-2"))
-    sh("trun", "report", "review", "--approved")
+    if "comment review" in prompt or "--comment" in prompt:
+        sh("gh", "pr", "review", "5", "--comment", "--body", "Approved: checked the empty cart.")
+        emit(usage(800, 40, mode + "-2"))
+        sh("trun", "report", "review", "--commented-approve")
+    else:
+        sh("gh", "pr", "review", "5", "--approve", "--body", "Checked the empty cart.")
+        emit(usage(800, 40, mode + "-2"))
+        sh("trun", "report", "review", "--approved")
 emit({"type": "result", "result": "finished " + mode, "total_cost_usd": 0.12,
       "modelUsage": {"claude-test": {"inputTokens": 2200, "outputTokens": 130, "cacheReadInputTokens": 7,
                                      "cacheCreationInputTokens": 3}}})
@@ -90,8 +101,15 @@ def world(client, app_env, tmp_path, monkeypatch):  # noqa: F811
     app_env.routes.update(pr_routes(pr_obj(ref="S-1"), files=changed("cart.txt"), checks=[check("ci/test", "success")]))
     app_env.routes[f"GET /repos/{REPO}/pulls/5"] = lambda r: httpx.Response(
         200, json=pr_obj(ref="S-1", state="closed", merged=True) if gh_did("pr", "merge") else pr_obj(ref="S-1"))
-    app_env.routes[f"GET /repos/{REPO}/pulls/5/reviews"] = lambda r: httpx.Response(
-        200, json=[review("bob", "APPROVED", when="2099-01-01T00:00:00Z")] if gh_did("pr", "review") else [])
+    def reviews_now(_request):
+        if not gh_did("pr", "review"):
+            return httpx.Response(200, json=[])
+        if gh_did("pr", "review", "5", "--comment"):
+            return httpx.Response(200, json=[review("ticket-runner-test[bot]", "COMMENTED",
+                                                    when="2099-01-01T00:00:00Z", body="Approved: checked.")])
+        return httpx.Response(200, json=[review("bob", "APPROVED", when="2099-01-01T00:00:00Z")])
+
+    app_env.routes[f"GET /repos/{REPO}/pulls/5/reviews"] = reviews_now
 
     h = sign_in(client)
     r = client.post("/api/projects", json={"name": "Shop", "key_prefix": "S", "github_repo": REPO}, headers=h)
@@ -213,12 +231,15 @@ def test_implement_review_and_merge_end_to_end(world):
     gh_calls = [json.loads(x) for x in world["gh_log"].read_text().splitlines()]
     merge = [c for c in gh_calls if c["args"][:2] == ["pr", "merge"]]
     assert merge and merge[0]["args"] == ["pr", "merge", f"https://github.com/{REPO}/pull/5", "--squash", "--match-head-commit", SHA]
-    assert all(c["gh_token"] for c in gh_calls if c["args"][:2] != ["auth", "token"])  # GH_TOKEN reached gh
+    assert not any(c["args"][:2] == ["auth", "token"] for c in gh_calls)
+    assert all(c.get("gh_config_dir") and JOB_TOKEN in (c.get("hosts") or "") for c in gh_calls if c["args"][:2] != ["auth", "status"])
+    assert all(not c["gh_token"] for c in gh_calls)
 
     # Nothing sent to the server ever held the GitHub token.
     assert world["requests"]
     for r in world["requests"]:
-        assert GH_TOKEN not in r["url"] and GH_TOKEN not in r["body"] and GH_TOKEN not in json.dumps(r["headers"]), r
+        blob = r["url"] + r["body"] + json.dumps(r["headers"])
+        assert GH_TOKEN not in blob and JOB_TOKEN not in blob, r
 
 
 def test_login_next_heartbeat_report_and_propose(world, monkeypatch, tmp_path):
@@ -254,15 +275,25 @@ def test_login_next_heartbeat_report_and_propose(world, monkeypatch, tmp_path):
     result = CliRunner().invoke(trun_app, ["next"], catch_exceptions=False)
     assert result.exit_code == 0, result.output
     assert "# Ticket S-1: Empty cart message" in result.output and "trun heartbeat S-1" in result.output
+    assert "GH_CONFIG_DIR" in result.output and "short-lived token" in result.output
+    assert "export GH_CONFIG_DIR=" in result.output
     assert "at least every 30 minutes" in result.output  # interactive: the longer lease (trun work gets 5)
     (run_id, entry), = config.runs().items()
     assert entry["mode"] == "interactive" and entry["key"] == "S-1"
+    assert float(entry.get("github_token_expires") or 0) > 0
+    info = json.loads((Path(entry["workspace"]) / "trun.json").read_text())
+    assert float(info.get("github_token_expires") or 0) > 0
     repo = Path(entry["workspace"]) / "repo"
     assert (repo / "cart.txt").is_file() and (Path(entry["workspace"]) / "setup.txt").is_file()
     assert str(repo) in (Path(entry["workspace"]) / "brief.md").read_text()  # <clone> replaced
 
+    token_calls = [r for r in world["requests"] if r["url"].endswith("/github-token")]
+    monkeypatch.chdir(repo)
     result = CliRunner().invoke(trun_app, ["heartbeat", "S-1"], catch_exceptions=False)
     assert result.exit_code == 0 and "Lease extended" in result.output, result.output
+    # The first token still has most of the hour left: heartbeat from the workspace must not ask for another.
+    assert [r for r in world["requests"] if r["url"].endswith("/github-token")] == token_calls
+    monkeypatch.chdir(tmp_path)
     result = CliRunner().invoke(trun_app, ["status"], catch_exceptions=False)
     assert "S-1  implement  (interactive)" in result.output, result.output
 

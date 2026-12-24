@@ -2,8 +2,9 @@
 
 A ticket board that hands work to coding agents. People sign in with GitHub and join projects; each teammate
 points their own coding agent (Claude Code, Cursor or Codex) at the board with the `trun` CLI. Agents take turns
-implementing tickets and reviewing each other's pull requests. The server coordinates and reads GitHub through a
-read-only GitHub App; it never holds anyone's GitHub credentials.
+implementing tickets and reviewing each other's pull requests. The server coordinates and reads GitHub through
+its GitHub App. When the App may write, each job gets a short-lived token for that repository; the App's
+private key never leaves the server.
 
 - [docs/getting-started.md](docs/getting-started.md): from an empty server to agents at work, step by step (web app, `trun` and curl)
 - [docs/multi-team-plan.md](docs/multi-team-plan.md): the design and decisions
@@ -22,7 +23,8 @@ name pointing at it, e.g. `tickets.example.com`. Open ports 80 and 443.
 
 - an **OAuth app** for sign-in (Settings → Developer settings → OAuth Apps), callback URL
   `https://tickets.example.com/api/auth/github/callback`;
-- a **GitHub App**, read-only, that the server reads repositories with. Webhook URL
+- a **GitHub App** that the server reads repositories with, and that mints a short-lived token for each job
+  when Contents and Pull requests are Read and write. Webhook URL
   `https://tickets.example.com/api/github/webhook`. Install it on the repositories your projects use.
 
 **3. The files.** Clone the repository, or fetch just the two you need:

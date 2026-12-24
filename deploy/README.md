@@ -15,7 +15,7 @@ The other runtime data (attachments, logs, `secret.key`, the worker's beat file)
 the image, a named volume in compose.
 
 Every variable the app reads is listed in the repo root's `.env.example`. GitHub setup (the OAuth app for
-sign-in, the read-only GitHub App) is in `docs/github-app.md`.
+sign-in, the GitHub App) is in `docs/github-app.md`.
 
 **The image has no server-run agent.** In the multi-team setup each teammate runs their own agent with `trun`, so
 the server needs none. A project that is *not* linked to a GitHub repo still relies on the legacy server-run

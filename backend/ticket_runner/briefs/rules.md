@@ -15,6 +15,8 @@
 ### Branch and pull request
 
 - Commit on `${key}` and push with `git push -u origin ${key}`. Never force-push. Never commit on `${base}`. Do not merge your own pull request.
+- Commits keep your name and email from this machine's git settings (`user.name`, `user.email`).
+- The job's GitHub token cannot change files under `.github/workflows/`. A ticket that must change CI is done by a person: report need-help.
 - Look for an open pull request first: `gh pr list --head ${key} --base ${base} --state open`. On a re-run there usually is one: push to it and update its body with `gh pr edit <url> --body-file <file>`.
 - Otherwise open one: `gh pr create --base ${base} --head ${key} --title "${key}: <summary>" --body-file <file>`. Keep the body file out of the commit.
 - The body needs these sections, each with content:

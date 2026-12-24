@@ -278,6 +278,9 @@ class Api:
                 return None
             raise
 
+    def github_token(self, run_id: str) -> dict:
+        return self._request("POST", f"/api/jobs/{run_id}/github-token", {})
+
     def heartbeat(self, run_id: str, usage: dict | None = None) -> dict:
         return self._request("POST", f"/api/jobs/{run_id}/heartbeat", _with_usage({}, usage))
 

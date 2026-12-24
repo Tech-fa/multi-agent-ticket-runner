@@ -1,12 +1,14 @@
 """Whether a person can push to a project's GitHub repository, asked through the GitHub App.
 
-Agents clone and push with their person's own GitHub login, so a member without write access gets jobs that fail.
-The server checks it (GET /repos/{owner}/{repo}/collaborators/{login}/permission, which only needs the Metadata
-read permission every App has) and:
+When the App may write to the repository, jobs use a short-lived App token and the person's own GitHub access
+is not needed. When the App may only read, agents clone and push with their person's own GitHub login, so a
+member without write access gets jobs that fail. The server checks it (GET
+/repos/{owner}/{repo}/collaborators/{login}/permission, which only needs the Metadata read permission every
+App has) and:
 
 - creating a project, or changing its repository, needs write access (the instance admin is not checked);
 - join requests and member lists show each person's access, so the admin knows whom to add on GitHub;
-- a job is not handed out in a project whose repository the person cannot push to.
+- a job is not handed out in a project whose repository the person cannot push to, unless the App may write.
 
 Answers are kept for a while (a "yes" longer than a "no", so someone just added on GitHub is let in soon). When
 GitHub cannot be asked, or the App is not configured, the answer is "unknown": creating fails closed, the rest
@@ -20,7 +22,7 @@ import time
 from typing import Any
 
 from ..coerce import to_int, to_str
-from .github_app import GitHubApp, GitHubAppError, app_client, split_repo
+from .github_app import GitHubApp, GitHubAppError, app_client, permissions_may_write, split_repo
 
 WRITE = "write"
 READ = "read"
@@ -31,12 +33,14 @@ KEEP_YES_SECONDS = 600
 KEEP_NO_SECONDS = 60
 
 _cache: dict[tuple[int, str, str], tuple[str, float]] = {}
+_write_cache: dict[str, tuple[bool, float]] = {}
 _lock = threading.Lock()
 
 
 def clear_cache() -> None:
     with _lock:
         _cache.clear()
+        _write_cache.clear()
 
 
 def _level(permission: str) -> str:
@@ -82,6 +86,40 @@ def project_access(project: dict | None, login: str, client: GitHubApp | None = 
     if not isinstance(project, dict) or to_str(project.get("github_repo") or "") == "":
         return ""
     return access(to_int(project.get("installation_id") or 0), to_str(project["github_repo"]), login, client)
+
+
+def app_may_write(project: dict | None, client: GitHubApp | None = None, now: float | None = None) -> bool:
+    """True when the GitHub App installation may write contents and pull requests on the project's repository.
+    False when it may only read, the App is not installed, or GitHub cannot be asked."""
+    if not isinstance(project, dict):
+        return False
+    repo = to_str(project.get("github_repo") or "")
+    inst = to_int(project.get("installation_id") or 0)
+    if repo == "" or inst <= 0:
+        return False
+    now = time.monotonic() if now is None else now
+    key = repo.lower()
+    with _lock:
+        cached = _write_cache.get(key)
+    if cached is not None and cached[1] > now:
+        return cached[0]
+    own = client is None
+    client = client if client is not None else app_client()
+    if client is None:
+        return False
+    allowed = False
+    try:
+        owner, name = split_repo(repo)
+        found = client.find_installation(owner, name)
+        allowed = bool(found) and permissions_may_write(found.get("permissions"))
+    except (GitHubAppError, ValueError):
+        allowed = False
+    finally:
+        if own:
+            client.close()
+    with _lock:
+        _write_cache[key] = (allowed, now + (KEEP_YES_SECONDS if allowed else KEEP_NO_SECONDS))
+    return allowed
 
 
 def no_access_message(github_repo: str, login: str, level: str) -> str:

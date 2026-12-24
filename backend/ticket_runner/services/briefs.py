@@ -175,8 +175,9 @@ def review_brief(db: Connection, project: dict, ticket: dict, config: dict, solo
     # sending the ticket back to the author is what made tickets bounce between agents.
     if solo:
         review_commands = (
-            "   - Your own account opened this pull request (a one-member project, or no other member's agent is connected), so you\n     review it yourself. GitHub does not let you approve it:\n"
-            f"     post a comment review instead: `gh pr review {number} --comment --body \"Approved: <what you checked>\"`."
+            "   - GitHub does not let this account approve this pull request (you are reviewing your own work, or the pull\n"
+            "     request and the review would both be the server's GitHub App), so post a comment review instead:\n"
+            f"     `gh pr review {number} --comment --body \"Approved: <what you checked>\"`."
         )
         report_commands = (
             "   - approved and merged: `trun report review --commented-approve --merged`\n"
