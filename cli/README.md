@@ -260,6 +260,16 @@ answer. Tool results stay in the local `agent.log`.
 
 - The only credential the server sees is trun's API token. A token not used for 30 days stops working; run
   `trun login` again. The Profile page shows when each token was last used and from which address.
+- Logs, notes, test output and report bodies are scrubbed before they are uploaded, and the server scrubs
+  the same shapes again when it stores them (so an older trun is covered too). Replaced with `[redacted]`:
+  the trun API token; the job's GitHub token; the value of every job environment variable whose name looks
+  secret (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*PASSWD*`, `*KEY*`, `*CREDENTIAL*`, `*_DSN`, `DATABASE_URL`)
+  when the value is 8 characters or longer; GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `github_pat_`);
+  `sk-…` and `sk-ant-…` keys; `AKIA…` AWS key ids; Slack tokens (`xox?-`); `-----BEGIN … PRIVATE KEY-----`
+  blocks; `Authorization: Bearer …` and `Basic …` headers; passwords in URLs (`scheme://user:password@host`).
+  The local `agent.log` in the workspace is not changed. This is a safety net, not a promise: a secret that
+  does not match these shapes, or that is shorter than 8 characters, can still be uploaded. Do not print
+  secrets.
 - `trun login` and every request refuse an `http://` server unless the host is `localhost`, `127.0.0.1` or `::1`.
   An `http://` server already in `config.toml` is refused with a message to log in again with `https://`.
 - A self-update only installs `/api/cli/trun-<version>-py3-none-any.whl` from that same server, at most 20 MB, and

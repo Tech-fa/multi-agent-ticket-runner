@@ -2,8 +2,8 @@
 
 Every request body is built here from fixed fields: there is no "send this dict" method, and no body has a
 field for a GitHub token. As a second guard, every request (path, query and body) is scrubbed of the secrets
-registered with the client (the GitHub token, when a job runs) before it leaves, so even an agent that prints
-its token into the chat log cannot send it.
+registered with the client (the trun token, the GitHub token, secret-looking job environment values) and of
+known secret shapes before it leaves, so even an agent that prints a secret into the chat log cannot send it.
 
 Tests replace HTTP_FACTORY to serve the real backend app in-process.
 """
@@ -108,6 +108,7 @@ class Api:
         self._http = http
         self._secrets: set[str] = set()
         self._lock = threading.Lock()
+        self.add_secret(token)
         # The trun version the server expects (its X-Trun-Version header), "" until a response said it.
         self.expected_version = ""
 
@@ -125,7 +126,19 @@ class Api:
         for s in secrets:
             if s in text:
                 text = text.replace(s, REDACTED)
-        return text
+        from .log_scrub import scrub_secrets
+
+        return scrub_secrets(text)
+
+    def _scrub_json(self, value: Any) -> Any:
+        """Scrub strings inside a request body before it is serialized, so a pattern cannot eat JSON syntax."""
+        if isinstance(value, str):
+            return self.scrub(value)
+        if isinstance(value, list):
+            return [self._scrub_json(item) for item in value]
+        if isinstance(value, dict):
+            return {key: self._scrub_json(item) for key, item in value.items()}
+        return value
 
     @property
     def http(self) -> httpx.Client:
@@ -157,7 +170,7 @@ class Api:
             data = {k: self.scrub(str(v)) for k, v in fields.items()}
         elif body is not None:
             headers["Content-Type"] = "application/json"
-            content = self.scrub(json.dumps(body)).encode("utf-8")
+            content = json.dumps(self._scrub_json(body)).encode("utf-8")
         if params:
             params = {k: self.scrub(str(v)) for k, v in params.items()}
         try:
@@ -285,7 +298,13 @@ class Api:
         return self._request("POST", f"/api/jobs/{run_id}/heartbeat", _with_usage({}, usage))
 
     def log(self, run_id: str, lines: list[str]) -> dict:
-        return self._request("POST", f"/api/jobs/{run_id}/log", {"lines": [str(x) for x in lines]})
+        raw = [str(x) for x in lines]
+        if len(raw) <= 1:
+            scrubbed = [self.scrub(line) for line in raw]
+        else:
+            # A private-key block spans lines; scrub the batch as one text, then split it back.
+            scrubbed = self.scrub("\n".join(raw)).split("\n")
+        return self._request("POST", f"/api/jobs/{run_id}/log", {"lines": scrubbed})
 
     def release(self, run_id: str, reason: str, usage: dict | None = None) -> dict:
         return self._request("POST", f"/api/jobs/{run_id}/release", _with_usage({"reason": str(reason)[:1000]}, usage))

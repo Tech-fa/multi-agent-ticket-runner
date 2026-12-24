@@ -9,7 +9,7 @@
   job and merges it with `gh pr merge`.
 
 The job's GitHub token must never appear in any request to the server, although the fake agent prints it
-into its chat.
+into its chat. The trun token and a secret job environment value must not appear in request bodies either.
 """
 
 from __future__ import annotations
@@ -53,6 +53,14 @@ if cfg:
         if "oauth_token:" in line:
             token = line.split(":", 1)[1].strip()
 emit("token check " + token)
+trun_home = os.environ.get("TRUN_HOME") or ""
+trun_token = ""
+cred = os.path.join(trun_home, "credentials")
+if os.path.isfile(cred):
+    data = json.loads(open(cred, encoding="utf-8").read())
+    trun_token = next(iter(data.values()), "") if isinstance(data, dict) else ""
+emit("trun token " + trun_token)
+emit("env secret " + (os.environ.get("SHOP_API_TOKEN") or ""))
 time.sleep(1.5)  # long enough for a heartbeat or two
 if mode == "implement":
     with open("cart.txt", "a") as fh:
@@ -139,6 +147,7 @@ def world(client, app_env, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("TRUN_GIT_URL_TEMPLATE", "file://" + str(remotes) + "/{owner}/{name}.git")
     monkeypatch.setenv("FAKE_TRACE", str(tmp_path / "trace.jsonl"))
+    monkeypatch.setenv("SHOP_API_TOKEN", "shop-env-secret-value-99")
     for k, v in (("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@e.com"), ("GIT_COMMITTER_NAME", "t"),
                  ("GIT_COMMITTER_EMAIL", "t@e.com")):
         monkeypatch.setenv(k, v)
@@ -157,7 +166,7 @@ def world(client, app_env, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(trun_client, "HTTP_FACTORY", factory)
     config.update(server=SERVER, agent="claude", heartbeat_seconds=0.5, log_seconds=0.3, accepted_unattended=True,
                   env_keep=["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
-                            "FAKE_TRACE"])
+                            "FAKE_TRACE", "SHOP_API_TOKEN"])
     approve_yml(SERVER, pid, YML)
 
     def run_rows():
@@ -180,6 +189,7 @@ def world(client, app_env, tmp_path, monkeypatch):  # noqa: F811
 
 def trun_as(world, login: str, *args: str):
     world["monkeypatch"].setenv("TRUN_TOKEN", world["tokens"][login])
+    config.store_token(SERVER, world["tokens"][login])
     result = CliRunner().invoke(trun_app, list(args), catch_exceptions=False)
     assert result.exit_code == 0, result.output
     return result.output
@@ -207,6 +217,8 @@ def test_implement_review_and_merge_end_to_end(world):
     texts = [e["text"] for e in chat["entries"]]
     assert "step implement-1" in texts and "finished implement" in texts
     assert any("token check [redacted]" in x for x in texts)
+    assert any("trun token [redacted]" in x for x in texts)
+    assert any("env secret [redacted]" in x for x in texts)
 
     paths = [r["method"] + " " + httpx.URL(r["url"]).path for r in world["requests"]]
     assert "POST /api/jobs/next" in paths and any(p.endswith("/heartbeat") for p in paths)
@@ -235,11 +247,17 @@ def test_implement_review_and_merge_end_to_end(world):
     assert all(c.get("gh_config_dir") and JOB_TOKEN in (c.get("hosts") or "") for c in gh_calls if c["args"][:2] != ["auth", "status"])
     assert all(not c["gh_token"] for c in gh_calls)
 
-    # Nothing sent to the server ever held the GitHub token.
+    # Nothing sent to the server ever held the GitHub token. The trun token and a secret
+    # environment value must not appear in URLs or bodies (the trun token is the Authorization header).
     assert world["requests"]
+    env_secret = "shop-env-secret-value-99"
+    trun_tokens = list(world["tokens"].values())
     for r in world["requests"]:
         blob = r["url"] + r["body"] + json.dumps(r["headers"])
         assert GH_TOKEN not in blob and JOB_TOKEN not in blob, r
+        body_blob = r["url"] + r["body"]
+        assert env_secret not in body_blob, r
+        assert not any(token and token in body_blob for token in trun_tokens), r
 
 
 def test_login_next_heartbeat_report_and_propose(world, monkeypatch, tmp_path):
