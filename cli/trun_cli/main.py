@@ -483,6 +483,7 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
         f"{parallel} at a time, server {api.server}. Ctrl-C stops.")
     say(browser_start_line(settings.can, browser_found if can_source == "found" else ""))
     say(sandbox.start_line(cfg))
+    say(gh.held_back_line())
     try:
         while not stop.is_set():
             running = [t for t in running if t.is_alive()]

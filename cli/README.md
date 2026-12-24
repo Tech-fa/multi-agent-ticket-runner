@@ -72,7 +72,7 @@ trun can                                 # optional: show what it found, or set 
 | `trun export --project ID` | Owner: clones the repo, writes the files from `GET /api/projects/ID/export` on branch `trun-export`, commits, pushes and opens a pull request with gh. |
 | `trun export-requirements --project ID [--backlog] [-o FILE]` | Members: downloads the project's requirements (`--backlog`: epics, requirements and every work item) as a work items JSON file another ticket-runner imports. Statuses are not included. Without `-o` it prints the file. Not the same as `trun export`, which writes repository files. |
 | `trun import-requirements --project ID FILE [--check] [--reason …]` | Imports a requirements file or a backlog file. `--check` shows what would change. An owner's import applies; a member's becomes a proposal. |
-| `trun config-show` | Prints config.toml. |
+| `trun config-show` | Prints config.toml, including `env_keep`. |
 
 The report commands find the job from the folder you are in (any folder inside its workspace), from
 `$TRUN_RUN_ID` (set for agents started by `trun work`), or from `--key KEY`.
@@ -99,7 +99,8 @@ same answer: use it in a service unit or a script, after you have read the warni
 ## `trun work`
 
 It asks `POST /api/jobs/next` with this machine's name, the agent, and `can` (found at start, or the `can` you
-set). It prints `Browser tests: yes (found chrome-devtools).` or that no browser was found. Nothing to do (204): it waits 30 s, then
+set). It prints `Browser tests: yes (found chrome-devtools).` or that no browser was found, then one line with
+how many environment variables jobs will not inherit and how to keep one (`env_keep` in `config.toml`). Nothing to do (204): it waits 30 s, then
 longer each time, up to 5 minutes. It runs up to `--at-a-time` jobs at once (default 1), each in its own thread.
 Ctrl-C stops taking jobs, stops the running agents, gives their jobs back ("Stopped by the user") and cleans up.
 
@@ -140,8 +141,9 @@ Each job:
    `services.down` and `cleanup`) must be approved on this machine (`trun approve`, below). Then `setup` runs,
    then `services.up`, before every job: on a kept folder they should find most of the work done. When
    `services.up` fails because the services are still up, trun runs `services.down` and tries once more.
-3. **The agent** runs with cwd `repo/`, in its own process group, with your environment plus `TMPDIR`,
-   `GH_TOKEN` (from `gh auth token`), `TRUN_RUN_ID` and `TRUN_WORKSPACE`. The prompt is the brief (a brief over
+3. **The agent** runs with cwd `repo/`, in its own process group, with a short environment (see Security):
+   the allowlist, `TMPDIR` of the workspace, `GH_TOKEN` (from `gh auth token`), `TRUN_RUN_ID`, `TRUN_WORKSPACE`
+   and `TRUN_HOME`, plus that agent's own sign-in variables. The prompt is the brief (a brief over
    100 KB is passed as "read brief.md").
 4. **While it runs**: a heartbeat every 60 s with the usage so far; the chat lines are uploaded every 5 s; the
    watchdog stops an agent with no output for `quiet_seconds` (default 300) and releases the job ("went quiet;
@@ -187,6 +189,7 @@ quiet_seconds = 300
 max_minutes = 60
 accepted_unattended = true  # you confirmed the unattended-permissions warning (or ran with --yes)
 # can = ["browser"]         # missing: find a browser at start. Set by `trun can`; `--none` writes []; `--auto` removes it.
+# env_keep = ["NAME", "PREFIX_*"]  # extra variables jobs may inherit; `trun config-show` lists this
 sandbox = "auto"            # auto | required | off. auto (default): use the sandbox when the tool is there
 # sandbox_deny = ["/path"]  # extra paths the sandbox may not read
 # sandbox_write = ["/path"] # extra paths the sandbox may write
@@ -242,12 +245,22 @@ answer. Tool results stay in the local `agent.log`.
   `sandbox_deny = ["…"]` in `config.toml` adds paths. Writes are allowed only in the job's workspace, its
   `TMPDIR`, the repository's mirror, the agent's own state folders (`~/.claude`, `~/.cursor`, `~/.codex`) and
   package caches (`~/.npm`, `~/.cache`, `~/Library/Caches`). `sandbox_write = ["…"]` adds paths.
-  On macOS, Cursor keeps its login in the Keychain. Keychain files are on the deny list, so inside the
-  sandbox `cursor-agent` signs in with `CURSOR_API_KEY` (or `CURSOR_API_KEY_FILE` on a path in `sandbox_write`).
+  On macOS the Keychain files stay unreadable to the job. `/usr/bin/security` may still use the Keychain, so
+  Claude Code and Cursor can sign in with the login already stored there.
 - **What it does not protect.** The GitHub token is in the job's environment, because the agent pushes and
   opens pull requests as you. The agent can still read any file that is not on the deny list, including source
   in the clone. Docker started by a job talks to the Docker daemon, which runs **outside** the sandbox: a
   container is not confined by this profile. Only join projects you trust.
+- A job does not inherit your whole environment. Setup commands, services, git, gh and the agent get a short
+  allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TERM`, `TZ`, the workspace `TMPDIR`,
+  proxy settings (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, both cases), `SSL_CERT_FILE`, `SSL_CERT_DIR`,
+  `NODE_EXTRA_CA_CERTS`, `XDG_*`, `DOCKER_HOST`, plus what trun sets itself (`GH_TOKEN`, `TRUN_RUN_ID`,
+  `TRUN_WORKSPACE`, `TRUN_HOME`, `GH_PROMPT_DISABLED`, `GIT_TERMINAL_PROMPT`). Cloud keys, database URLs and
+  other tokens stay out. `TRUN_TOKEN` is never passed into a job.
+- The chosen agent's sign-in variables go only to that agent, not to setup: Claude `ANTHROPIC_API_KEY` and
+  `CLAUDE_*`, Cursor `CURSOR_API_KEY`, Codex `OPENAI_API_KEY` and `CODEX_*`.
+- `env_keep = ["NAME", "PREFIX_*"]` in `config.toml` adds more names or prefixes. `trun config-show` lists it.
+  At start, `trun work` prints how many variables were held back and how to keep one.
 - `sandbox = "auto"` (default) uses the sandbox when the tool is there, and otherwise prints a warning at
   start that says how to install it. `"required"` refuses to work without it. `"off"` is unsandboxed, with
   that warning. `trun work` prints one line at start: `Sandbox: on (bwrap)`, `Sandbox: on (sandbox-exec)`,

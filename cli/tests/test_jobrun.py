@@ -72,6 +72,8 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setenv("TRUN_GIT_URL_TEMPLATE", "file://" + str(remotes) + "/{owner}/{name}.git")
     for k, v in (("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@e.com"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@e.com")):
         monkeypatch.setenv(k, v)
+    config.update(env_keep=["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
+                            "FAKE_GH_MERGE_EXIT"])
     approve_yml("https://t.example", 3, YML)
     return {"bin": bin_dir, "tmp": tmp_path}
 
