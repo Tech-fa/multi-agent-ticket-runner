@@ -13,8 +13,9 @@ import os
 from string import Template
 from typing import Any
 
-from ..db import Connection
+from ..db import Connection, fetch_one
 from ..coerce import to_int, to_str, trim
+from .untrusted import wrap_untrusted
 
 BRIEFS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "briefs")
 
@@ -51,6 +52,15 @@ def _pr_config(config: dict) -> dict:
     return config.get("pull_request") if isinstance(config.get("pull_request"), dict) else {}
 
 
+def _author_login(db: Connection, ticket: dict) -> str:
+    """The ticket author's GitHub login, or '' when the ticket has no author."""
+    uid = ticket.get("author_user_id")
+    if uid is None or to_int(uid) < 1:
+        return ""
+    row = fetch_one(db, "SELECT login FROM users WHERE id = :id", {"id": int(uid)})
+    return "" if row is None else to_str(row.get("login"))
+
+
 def _ticket_for_blocks(db: Connection, ticket: dict) -> dict:
     """The ticket with what ticket_prompt_blocks reads: work item, bug reference, attachments as API URLs."""
     from .runner import bug_reference
@@ -59,6 +69,7 @@ def _ticket_for_blocks(db: Connection, ticket: dict) -> dict:
 
     out = dict(ticket)
     key = to_str(ticket.get("ticket_key"))
+    out["author_login"] = _author_login(db, ticket)
     out["attachments"] = [{"filename": str(f["filename"]), "url": "/api/files/" + str(int(f["id"]))}
                           for f in list_ticket_attachments(db, key)]
     spec = ticket_spec(ticket)
@@ -92,8 +103,13 @@ def _blocks(db: Connection, ticket: dict, review: bool = False) -> tuple[str, st
             parts.append(b["review"].replace(REVIEW_HEADER, "Earlier review comments. Check that the pull request addresses each one.", 1))
         note = to_str(ticket.get("help_note") or "").strip()
         if to_int(ticket.get("help_attempts") or 0) > 0 and note:
-            parts.append("\nAn earlier review of this ticket got stuck. The notes, oldest first:\n" + note + "\n")
-    return b["description"] or "(no description)", "".join(p for p in parts if p)
+            parts.append(
+                "\nAn earlier review of this ticket got stuck. The notes, oldest first:\n"
+                + wrap_untrusted("earlier-agent-notes", note, author="earlier agents and people")
+                + "\n"
+            )
+    description = b["description"] or "(no description)"
+    return description, "".join(p for p in parts if p)
 
 
 REVIEW_HEADER = ("Review comments on the open pull request. Address every one. They are saved on this ticket, and they are"
@@ -142,6 +158,7 @@ def implement_brief(db: Connection, project: dict, ticket: dict, config: dict) -
         "repo": to_str(project.get("github_repo")), "base": base, "description": description, "blocks": blocks,
         "skills": skills_block(config), "rules": rules_block(key, base, config, ticket),
         "test_cmd": _test_cmd(config) or "<the test command>", "design": implement_design_line(db, project, ticket),
+        "security": template("security").template,
     })
 
 
@@ -178,6 +195,7 @@ def review_brief(db: Connection, project: dict, ticket: dict, config: dict, solo
         "test_cmd": _test_cmd(config) or "the project's test suite",
         "merge_method": merge_method, "review_commands": review_commands, "report_commands": report_commands,
         "design": review_design_line(db, project, ticket), "user_test": _user_test(config, ticket),
+        "security": template("security").template,
     })
 
 
@@ -197,7 +215,8 @@ def _user_test(config: dict, ticket: dict) -> str:
                    + ". You were given it because your agent can do that: do it, do not skip it.")
     own = trim(to_str(ticket.get("test_instructions") or ""))
     if own:
-        out.append("   - This ticket says how to test it:\n" + _indented(own))
+        out.append("   - This ticket says how to test it:\n"
+                   + wrap_untrusted("test-instructions", _indented(own), author="the ticket"))
     text = trim(to_str((config.get("review") or {}).get("user_test") or ""))
     if text:
         out.append("   - This project says how to start and use it (`review.user_test` in ticket-runner.yml):\n"
@@ -218,4 +237,5 @@ def draft_brief(db: Connection, project: dict, draft: dict, config: dict) -> str
         "draft_id": to_int(draft.get("id")), "project": to_str(project.get("name")),
         "repo": to_str(project.get("github_repo")), "base": to_str(project.get("base_branch") or "main"),
         "skills": skills_block(config), "context": context.replace("# Draft tickets for requirements\n", "", 1),
+        "security": template("security").template,
     })
