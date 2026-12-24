@@ -297,7 +297,8 @@ def _add_review(by_user: dict, review: dict) -> None:
     if state == "COMMENTED" and prev is not None and prev.get("state") in ("APPROVED", "CHANGES_REQUESTED"):
         return
     by_user[login] = {"state": state, "submitted_at": str(review.get("submitted_at") or ""),
-                      "commit_id": str(review.get("commit_id") or "")}
+                      "commit_id": str(review.get("commit_id") or ""),
+                      "author_association": str(review.get("author_association") or review.get("authorAssociation") or "")}
 
 
 def summarize_checks(runs: dict[str, str], urls: dict[str, str] | None = None) -> dict:
@@ -311,7 +312,7 @@ def summarize_checks(runs: dict[str, str], urls: dict[str, str] | None = None) -
 
 def comment_from_github(row: dict, kind: str) -> dict | None:
     """One pull request comment or review in the shape review.py stores on a ticket
-    ({id, author, body, created_at, url, kind, state, bot}). None for something that is not one."""
+    ({id, author, body, created_at, url, kind, state, bot, author_association}). None for something that is not one."""
     from .review import review_author_is_bot
 
     raw_id = row.get("id")
@@ -328,7 +329,15 @@ def comment_from_github(row: dict, kind: str) -> dict | None:
         "kind": kind,
         "state": str(row.get("state") or "").upper() if kind == "review" else "",
         "bot": review_author_is_bot({"login": user.get("login"), "type": user.get("type")}),
+        "author_association": str(row.get("author_association") or row.get("authorAssociation") or ""),
     }
+
+
+def _note_ignored_comments(db: Connection, repo: str, number: int, comments: list[dict]) -> None:
+    """Record comments that may not instruct an agent, once per ticket and comment id."""
+    from .jobs import note_ignored_pr_comments
+
+    note_ignored_pr_comments(db, repo, number, comments)
 
 
 def merge_comments(old: list[dict], new: list[dict]) -> list[dict]:
@@ -417,6 +426,7 @@ def _on_pull_request(db: Connection, event: str, payload: dict) -> str:
             comment = comment_from_github(review, "review")
             if comment is not None and str(payload.get("action") or "") != "dismissed":
                 row = _save_comments(db, repo, int(row["number"]), merge_comments(row.get("comments") or [], [comment]))
+                _note_ignored_comments(db, repo, int(row["number"]), [comment])
     on_pr_state_changed(db, row)
     return f"{event} #{row.get('number')}"
 
@@ -449,6 +459,7 @@ def _on_comment(db: Connection, event: str, payload: dict) -> str:
         if row is None:
             return "ignored"
         row = _save_comments(db, repo, number, merge_comments(row.get("comments") or [], [comment]))
+    _note_ignored_comments(db, repo, number, [comment])
     on_pr_state_changed(db, row)
     return f"{event} #{number}"
 
@@ -552,6 +563,7 @@ def refresh_pr(db: Connection, client: GitHubApp, repo: str, number: int, instal
     except GitHubAppError:
         pass  # the comments stay as the webhooks left them
     row = _save_comments(db, repo, number, merge_comments(row.get("comments") or [], comments))
+    _note_ignored_comments(db, repo, number, comments)
     if row.get("head_sha"):
         row = refresh_checks(db, client, repo, number, str(row["head_sha"]), installation_id)
     on_pr_state_changed(db, row)
