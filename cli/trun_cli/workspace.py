@@ -29,6 +29,12 @@ from . import config
 
 
 KEPT_FOLDERS = ("node_modules", ".venv", "venv")  # kept between jobs even when .gitignore forgets them
+# Copies of the clone's git files, kept in the workspace root (outside repo/) so refresh can put them back.
+CLONE_GIT_CONFIG = "git-config"
+CLONE_GIT_EXCLUDE = "git-info-exclude"
+CLONE_GIT_ATTRIBUTES = "git-info-attributes"
+SNAPSHOT_FILES = (CLONE_GIT_CONFIG, CLONE_GIT_EXCLUDE, CLONE_GIT_ATTRIBUTES)
+HOOKS_OFF = ["-c", "core.hooksPath=/dev/null"]
 
 
 class GitError(RuntimeError):
@@ -47,8 +53,8 @@ def safe(text: str) -> str:
 
 def git(args: list[str], cwd: Path | str | None = None, env: dict | None = None, timeout: float = 900,
         check: bool = True) -> subprocess.CompletedProcess:
-    done = subprocess.run(["git", *args], cwd=str(cwd) if cwd else None, env=env, capture_output=True, text=True,
-                          timeout=timeout)
+    done = subprocess.run(["git", *HOOKS_OFF, *args], cwd=str(cwd) if cwd else None, env=env, capture_output=True,
+                          text=True, timeout=timeout)
     if check and done.returncode != 0:
         named = args
         while len(named) >= 2 and named[0] == "-c":
@@ -120,7 +126,7 @@ class Workspace:
     def clear_job(self) -> None:
         """Remove everything the last job left beside the clone (its report marker, brief, log, files)."""
         for path in self.root.iterdir():
-            if path == self.repo:
+            if path == self.repo or path.name in SNAPSHOT_FILES:
                 continue
             if path.is_dir() and not path.is_symlink():
                 shutil.rmtree(path, ignore_errors=True)
@@ -131,7 +137,8 @@ class Workspace:
 
     def refresh(self, repo: str, env: dict | None = None) -> None:
         """Bring a kept clone to the state of a fresh one: no changes, no local branches, no stash, origin
-        fetched. Files git ignores and the usual package folders stay, so they are not installed again."""
+        fetched. Git's own files (hooks, config, info, worktrees, modules) go back to what the clone had.
+        Files git ignores and the usual package folders stay, so they are not installed again."""
         def run(*args: str) -> str:
             return git(list(args), cwd=self.repo, env=env).stdout
 
@@ -140,6 +147,7 @@ class Workspace:
             (dot / name).unlink(missing_ok=True)
         for name in ("rebase-merge", "rebase-apply"):
             shutil.rmtree(dot / name, ignore_errors=True)
+        self._restore_clone_git()
         run("remote", "set-url", "origin", clone_url(repo))
         run("fetch", "--prune", "--quiet", "origin")
         run("reset", "--hard", "--quiet")
@@ -161,6 +169,67 @@ class Workspace:
         # After a fetch git may write a commit-graph in the mirror; a --dissociate clone then
         # fails with "unable to parse commit". This -c applies to the clone only, not the new repo.
         git(["-c", "core.commitGraph=false", "clone", "--quiet", "--reference-if-able", str(mirror), "--dissociate", clone_url(repo), str(self.repo)], env=env)
+        self._save_clone_git()
+
+    def _save_clone_git(self) -> None:
+        """Keep the git files a fresh clone wrote, outside the clone, so the next refresh can restore them."""
+        dot = self.repo / ".git"
+        _copy_file(dot / "config", self.root / CLONE_GIT_CONFIG)
+        info = dot / "info"
+        _copy_or_clear(info / "exclude", self.root / CLONE_GIT_EXCLUDE)
+        _copy_or_clear(info / "attributes", self.root / CLONE_GIT_ATTRIBUTES)
+
+    def _restore_clone_git(self) -> None:
+        """Put hooks, config, info, worktrees and modules back to the state of the fresh clone."""
+        saved = self.root / CLONE_GIT_CONFIG
+        if not saved.is_file():
+            raise GitError("kept clone has no saved git config")
+        dot = self.repo / ".git"
+        _replace_from(saved, dot / "config")
+        self._reset_hooks()
+        info = dot / "info"
+        info.mkdir(exist_ok=True)
+        exclude_saved = self.root / CLONE_GIT_EXCLUDE
+        attributes_saved = self.root / CLONE_GIT_ATTRIBUTES
+        if exclude_saved.is_file():
+            _replace_from(exclude_saved, info / "exclude")
+        else:
+            _remove_path(info / "exclude")
+        if attributes_saved.is_file():
+            _replace_from(attributes_saved, info / "attributes")
+        else:
+            _remove_path(info / "attributes")
+        self._remove_worktrees()
+        _remove_path(dot / "modules")
+        _remove_path(dot / "config.worktree")
+
+    def _reset_hooks(self) -> None:
+        hooks = self.repo / ".git" / "hooks"
+        _remove_path(hooks)
+        hooks.mkdir(mode=0o755, exist_ok=True)
+
+    def _remove_worktrees(self) -> None:
+        folder = self.repo / ".git" / "worktrees"
+        if folder.is_dir() and not folder.is_symlink():
+            root = self.root.resolve()
+            repo = self.repo.resolve()
+            for child in list(folder.iterdir()):
+                gitdir = child / "gitdir"
+                if not gitdir.is_file():
+                    continue
+                try:
+                    target = Path(gitdir.read_text(encoding="utf-8").strip())
+                except OSError:
+                    continue
+                worktree = target.parent if target.name == ".git" else target
+                try:
+                    resolved = worktree.resolve()
+                    resolved.relative_to(root)
+                except (OSError, ValueError):
+                    continue
+                if resolved != repo and resolved.is_dir():
+                    shutil.rmtree(resolved, ignore_errors=True)
+        _remove_path(folder)
 
     def checkout_implement(self, key: str, base: str, env: dict | None = None) -> str:
         """Branch KEY: the existing origin/KEY on a re-run, else a new branch from origin/BASE."""
@@ -191,6 +260,30 @@ class Workspace:
 
     def remove(self) -> None:
         shutil.rmtree(self.root, ignore_errors=True)
+
+
+def _copy_file(src: Path, dest: Path) -> None:
+    dest.write_bytes(src.read_bytes())
+
+
+def _copy_or_clear(src: Path, dest: Path) -> None:
+    if src.is_file():
+        _copy_file(src, dest)
+    else:
+        dest.unlink(missing_ok=True)
+
+
+def _replace_from(src: Path, dest: Path) -> None:
+    _remove_path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    _copy_file(src, dest)
+
+
+def _remove_path(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink(missing_ok=True)
+    elif path.is_dir():
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def safe_filename(name: str) -> str:

@@ -435,10 +435,13 @@ class JobRunner:
             env = self.prepared.env if self.prepared else None
             box = self.prepared.box if self.prepared else None
             pgids = (self.prepared.pgids if self.prepared else []) + ([self.proc.pid] if self.proc else [])
-            if self.pool is not None and healthy:
+            if self.pool is not None and healthy and self._keep_in_pool():
                 stopped = cleanup(self.ws, cfg, env, pgids, keep=True, services_down=False, box=box)
                 self.ws.last = (cfg or {}, env or {})
                 self.pool.give_back(self.repo_name, self.ws)
+            elif self.pool is not None and healthy and self.kind == "review":
+                self.log("Not keeping this workspace: it ran someone else's pull request.")
+                stopped = cleanup(self.ws, cfg, env, pgids, keep=False, box=box)
             elif self.pool is not None:
                 stopped = procs.stop_leftovers(self.ws.root, pgids)
                 close_kept(self.ws)
@@ -449,6 +452,12 @@ class JobRunner:
             config.drop_run(self.run_id)
             if self.settings.keep:
                 self.log(f"workspace kept: {self.ws.root}")
+
+    def _keep_in_pool(self) -> bool:
+        """Implement and draft jobs keep the workspace. A review keeps it only for one's own pull request."""
+        if self.kind != "review":
+            return True
+        return _own_pull_request(self.job, self.prepared.env if self.prepared else None)
 
     def _run_entry(self, ws: Workspace | None) -> dict:
         return {"mode": "work", "pid": os.getpid(), "server": self.api.server, "key": self.key, "kind": self.kind,
@@ -720,6 +729,39 @@ class JobRunner:
         except ApiError as e:
             self.outcome = "merge report failed: " + e.message
         self.log(self.outcome)
+
+
+def _own_pull_request(job: dict, env: dict | None) -> bool:
+    """True when the signed-in GitHub login is the author of the pull request this review job checked out."""
+    urls = (job.get("ticket") or {}).get("pr_urls") or []
+    if not urls:
+        return False
+    me = _gh_login(env).strip().lower()
+    author = _pull_request_author(str(urls[0]), env).strip().lower()
+    return bool(me) and bool(author) and me == author
+
+
+def _gh_login(env: dict | None) -> str:
+    try:
+        done = gh.run(["api", "user", "--jq", ".login"], env=env, timeout=60)
+    except (gh.GhError, OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def _pull_request_author(url: str, env: dict | None) -> str:
+    try:
+        done = gh.run(["pr", "view", url, "--json", "author"], env=env, timeout=60)
+    except (gh.GhError, OSError, subprocess.SubprocessError):
+        return ""
+    if done.returncode != 0:
+        return ""
+    try:
+        data = json.loads(done.stdout or "{}")
+    except ValueError:
+        return ""
+    author = data.get("author") if isinstance(data, dict) else None
+    return str(author.get("login") or "") if isinstance(author, dict) else ""
 
 
 def terminate(proc: subprocess.Popen | None) -> None:

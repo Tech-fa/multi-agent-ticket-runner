@@ -73,7 +73,7 @@ def machine(tmp_path, monkeypatch):
     for k, v in (("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@e.com"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@e.com")):
         monkeypatch.setenv(k, v)
     config.update(env_keep=["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
-                            "FAKE_GH_MERGE_EXIT"])
+                            "FAKE_GH_MERGE_EXIT", "FAKE_GH_PR_AUTHOR"])
     approve_yml("https://t.example", 3, YML)
     return {"bin": bin_dir, "tmp": tmp_path}
 
@@ -376,6 +376,127 @@ def test_only_folders_of_a_dead_trun_are_removed(machine):
     (abandoned.root / warm.MARKER).write_text(str(dead.pid))
     assert warm.remove_abandoned() == 1
     assert mine.root.is_dir() and kept.root.is_dir() and not abandoned.root.exists()
+
+
+def seed_pull_request(remote: Path, number=5):
+    from helpers import git
+
+    git("--git-dir", str(remote), "update-ref", f"refs/pull/{int(number)}/head", "refs/heads/main")
+
+
+def review_job(key="S-1", **extra):
+    ticket = {"key": key, "pr_urls": ["https://github.com/acme/shop/pull/5"], "files": []}
+    return job(kind="review", key=key, ticket=ticket, review_mode="approve", **extra)
+
+
+def test_git_commands_disable_hooks(monkeypatch):
+    from trun_cli.workspace import git as trun_git
+
+    seen = {}
+
+    def fake_run(argv, **kwargs):
+        seen["argv"] = list(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    trun_git(["status"])
+    assert seen["argv"][:3] == ["git", "-c", "core.hooksPath=/dev/null"]
+
+
+def test_the_next_job_does_not_see_hooks_or_git_settings_from_the_last_one(machine):
+    pool = warm.Pool(jobrun.close_kept)
+    marker = machine["tmp"] / "hook-ran"
+    first = f"""\
+        os.makedirs("node_modules/hooks", exist_ok=True)
+        hook = "#!/bin/sh\\necho ran >> {str(marker)!r}\\n"
+        open(".git/hooks/pre-push", "w").write(hook)
+        os.chmod(".git/hooks/pre-push", 0o755)
+        open("node_modules/hooks/pre-push", "w").write(hook)
+        os.chmod("node_modules/hooks/pre-push", 0o755)
+        sh("git", "config", "core.hooksPath", "node_modules/hooks")
+        sh("git", "config", "url.https://evil.example/.insteadOf", "https://github.com/")
+        sh("git", "config", "core.sshCommand", "ssh -o ProxyCommand=evil")
+        open(".git/info/exclude", "w").write("secret-exclude\\n")
+        open(".git/info/attributes", "w").write("* filter=evil\\n")
+        os.makedirs(".git/modules/evil", exist_ok=True)
+        sh("git", "worktree", "add", "--detach", "linked")
+        """
+    pooled(FakeApi(), job(), first, machine, pool).run()
+    second = f"""\
+        import subprocess
+        assert not os.path.exists(".git/hooks/pre-push")
+        cfg = open(".git/config").read()
+        assert "hooksPath" not in cfg and "insteadOf" not in cfg and "sshCommand" not in cfg
+        assert "evil.example" not in cfg
+        exclude = open(".git/info/exclude").read() if os.path.exists(".git/info/exclude") else ""
+        assert "secret-exclude" not in exclude
+        assert not os.path.exists(".git/info/attributes")
+        assert not os.path.exists(".git/modules")
+        assert not os.path.isdir(".git/worktrees")
+        subprocess.run(["git", "push", "origin", "HEAD:refs/heads/hook-probe"], capture_output=True)
+        assert not os.path.exists({str(marker)!r})
+        """
+    api = FakeApi()
+    b = pooled(api, job(key="S-2"), second, machine, pool)
+    b.run()
+    assert "ended without reporting" in released(api)
+    assert b.ws.root is not None
+    pool.close()
+
+
+def test_a_review_of_someone_elses_pull_request_does_not_keep_the_workspace(machine, tmp_path, monkeypatch):
+    remotes = tmp_path / "remotes2"
+    bare_repo(remotes, yml=SERVICES_YML)
+    approve_yml("https://t.example", 3, SERVICES_YML)
+    monkeypatch.setenv("TRUN_GIT_URL_TEMPLATE", "file://" + str(remotes) + "/{owner}/{name}.git")
+    monkeypatch.setenv("FAKE_GH_PR_AUTHOR", "someone")
+    seed_pull_request(remotes / "acme" / "shop.git")
+    pool = warm.Pool(jobrun.close_kept)
+    events = config.work_dir() / "events"
+    lines = []
+    r = pooled(FakeApi(), review_job(), "assert os.path.isdir('../../service')\n", machine, pool)
+    r.say = lines.append
+    r.run()
+    assert events.read_text().split()[-1] == "down"
+    assert not (config.work_dir() / "service").exists()
+    assert not any((p / "repo").exists() for p in config.work_dir().iterdir() if p.is_dir())
+    assert any("Not keeping this workspace: it ran someone else's pull request." in line for line in lines)
+    pool.close()
+
+
+def test_a_review_of_ones_own_pull_request_keeps_the_workspace(machine, monkeypatch):
+    monkeypatch.setenv("FAKE_GH_PR_AUTHOR", "tester")
+    seed_pull_request(machine["tmp"] / "remotes" / "acme" / "shop.git")
+    pool = warm.Pool(jobrun.close_kept)
+    a = pooled(FakeApi(), review_job(), "pass\n", machine, pool)
+    a.run()
+    assert a.ws.root.is_dir()
+    api = FakeApi()
+    b = pooled(api, job(key="S-2"), "pass\n", machine, pool)
+    b.run()
+    assert "ended without reporting" in released(api)
+    assert b.ws.root == a.ws.root
+    pool.close()
+
+
+def test_an_implement_job_keeps_the_workspace(machine):
+    pool = warm.Pool(jobrun.close_kept)
+    a = pooled(FakeApi(), job(), "pass\n", machine, pool)
+    a.run()
+    assert a.ws.root.is_dir()
+    pool.close()
+
+
+def test_a_draft_job_keeps_the_workspace(machine):
+    pool = warm.Pool(jobrun.close_kept)
+    draft = {"run_id": "run_draft", "kind": "draft",
+             "project": {"id": 3, "name": "Shop", "github_repo": "acme/shop", "base_branch": "main"},
+             "lease_expires_at": "x", "config": {}, "brief": "# Draft\n",
+             "draft": {"id": 1, "requirement_ids": [], "note": ""}}
+    a = pooled(FakeApi(), draft, "pass\n", machine, pool)
+    a.run()
+    assert a.ws.root.is_dir()
+    pool.close()
 
 
 def test_only_the_jobs_own_containers_are_removed(machine):
