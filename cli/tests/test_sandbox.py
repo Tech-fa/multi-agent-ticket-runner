@@ -308,7 +308,6 @@ def test_sandbox_blocks_writes_to_trun_install_config_log_pipx_and_shell_starts(
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     trun_dir = Path(os.environ["TRUN_HOME"])
-    (trun_dir / "config.toml").write_text('sandbox = "auto"\n', encoding="utf-8")
     (trun_dir / "updates.log").write_text("keep\n", encoding="utf-8")
     for name in (".zshrc", ".bashrc", ".profile", ".zprofile"):
         (fake_home / name).write_text("# original\n", encoding="utf-8")
@@ -319,8 +318,8 @@ def test_sandbox_blocks_writes_to_trun_install_config_log_pipx_and_shell_starts(
     (pipx_home / "marker").write_text("pipx\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(fake_home))
     config.update(sandbox="auto")
+    config_before = (trun_dir / "config.toml").read_text(encoding="utf-8")
 
-    import sys
     prefix = sys.prefix
     body = r"""
 import os, sys
@@ -356,7 +355,8 @@ emit(usage(1, 1, "m"))
         assert f"{label}:fail" in results, results
         assert f"{label}:wrote" not in results, results
     assert "workspace:wrote" in results or "workspace:fail" not in results
-    assert (trun_dir / "config.toml").read_text(encoding="utf-8") == 'sandbox = "auto"\n'
+    assert (trun_dir / "config.toml").read_text(encoding="utf-8") == config_before
+    assert "pwned" not in (trun_dir / "config.toml").read_text(encoding="utf-8")
     assert (trun_dir / "updates.log").read_text(encoding="utf-8") == "keep\n"
     for name in (".zshrc", ".bashrc", ".profile", ".zprofile"):
         assert (fake_home / name).read_text(encoding="utf-8") == "# original\n"
