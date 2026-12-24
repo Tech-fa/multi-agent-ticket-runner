@@ -8,7 +8,7 @@ import threading
 
 from typer.testing import CliRunner
 
-from helpers import bare_repo, fake_agent, fake_gh, trun_shim
+from helpers import approve_yml, bare_repo, fake_agent, fake_gh, trun_shim
 from trun_cli import adapters, config, gh, jobrun
 from trun_cli.client import Api
 from trun_cli.main import app as trun_app
@@ -116,7 +116,9 @@ def test_each_adapter_names_only_its_own_sign_in_variables():
 
 def test_a_job_hides_secrets_from_setup_and_the_agent_except_its_own_sign_in(tmp_path, monkeypatch):
     setup_dump = tmp_path / "setup-env.json"
-    bin_dir = _machine(tmp_path, monkeypatch, _yml(str(setup_dump)))
+    yml = _yml(str(setup_dump))
+    bin_dir = _machine(tmp_path, monkeypatch, yml)
+    approve_yml("https://t.example", 3, yml)
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws-secret")
     monkeypatch.setenv("TRUN_TOKEN", "tr_secret")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-job")

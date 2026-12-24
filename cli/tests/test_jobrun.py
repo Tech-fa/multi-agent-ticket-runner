@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers import GH_TOKEN, bare_repo, executable, fake_agent, fake_gh, trun_shim
+from helpers import GH_TOKEN, YML, approve_yml, bare_repo, executable, fake_agent, fake_gh, trun_shim
 from trun_cli import config, jobrun, warm
 from trun_cli.client import Api, ApiError
 from trun_cli.workspace import Workspace
@@ -74,6 +74,7 @@ def machine(tmp_path, monkeypatch):
         monkeypatch.setenv(k, v)
     config.update(env_keep=["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
                             "FAKE_GH_MERGE_EXIT"])
+    approve_yml("https://t.example", 3, YML)
     return {"bin": bin_dir, "tmp": tmp_path}
 
 
@@ -342,6 +343,7 @@ def test_jobs_at_the_same_time_get_their_own_folder(machine):
 def test_services_stay_up_between_jobs_and_go_down_when_trun_stops(machine, tmp_path, monkeypatch):
     remotes = tmp_path / "remotes2"
     bare_repo(remotes, yml=SERVICES_YML)
+    approve_yml("https://t.example", 3, SERVICES_YML)
     monkeypatch.setenv("TRUN_GIT_URL_TEMPLATE", "file://" + str(remotes) + "/{owner}/{name}.git")
     pool = warm.Pool(jobrun.close_kept)
     events = config.work_dir() / "events"
@@ -357,7 +359,9 @@ def test_services_stay_up_between_jobs_and_go_down_when_trun_stops(machine, tmp_
 
 def test_a_folder_whose_setup_failed_is_not_kept(machine, tmp_path, monkeypatch):
     remotes = tmp_path / "remotes2"
-    bare_repo(remotes, yml='version: 1\nsetup: ["exit 3"]\n')
+    yml = 'version: 1\nsetup: ["exit 3"]\n'
+    bare_repo(remotes, yml=yml)
+    approve_yml("https://t.example", 3, yml)
     monkeypatch.setenv("TRUN_GIT_URL_TEMPLATE", "file://" + str(remotes) + "/{owner}/{name}.git")
     api = FakeApi()
     pooled(api, job(), "pass\n", machine, warm.Pool(jobrun.close_kept)).run()

@@ -32,7 +32,7 @@ from typer.testing import CliRunner  # noqa: E402
 from _api_fixtures import client, env, login_as, new_client, sign_in  # noqa: E402,F401
 from _github_fixtures import app_env, repo_routes  # noqa: E402,F401
 from _jobs_fixtures import REPO, SHA, changed, check, member, pr_obj, pr_routes, review, user  # noqa: E402
-from helpers import GH_TOKEN, YML, bare_repo, fake_agent, fake_gh, trun_shim  # noqa: E402
+from helpers import GH_TOKEN, YML, approve_yml, bare_repo, fake_agent, fake_gh, trun_shim  # noqa: E402
 from trun_cli import client as trun_client  # noqa: E402
 from trun_cli import config  # noqa: E402
 from trun_cli.main import app as trun_app  # noqa: E402
@@ -140,6 +140,7 @@ def world(client, app_env, tmp_path, monkeypatch):  # noqa: F811
     config.update(server=SERVER, agent="claude", heartbeat_seconds=0.5, log_seconds=0.3, accepted_unattended=True,
                   env_keep=["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
                             "FAKE_TRACE"])
+    approve_yml(SERVER, pid, YML)
 
     def run_rows():
         conn = open_database()

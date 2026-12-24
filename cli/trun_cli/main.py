@@ -17,7 +17,7 @@ from typing import Any, List, Optional
 import click
 import typer
 
-from . import adapters, config, gh, jobrun
+from . import adapters, approve, config, gh, jobrun, projconf
 from . import selfupdate, warm
 from .client import Api, ApiError, BudgetReached, UpdateRequired
 from .relay import RelayApi, parent_alive
@@ -1116,6 +1116,82 @@ def export(project: int = typer.Option(..., "--project", help="The project to ex
         fail(str(e))
     finally:
         ws.remove()
+
+
+def _project_commands(project: dict) -> dict:
+    """ticket-runner.yml of the project's base branch, as jobs will read it."""
+    repo = str(project.get("github_repo") or "")
+    if not repo:
+        fail("That project has no GitHub repository.")
+    try:
+        token = gh.token()
+    except gh.GhError as e:
+        fail(str(e))
+    env = gh.job_env(gh_token=token)
+    env["TRUN_HOME"] = str(config.home())
+    ws = Workspace.create("approve-" + str(project.get("id") or "project"))
+    try:
+        ws.clone(repo, env)
+        ws.checkout_base(str(project.get("base_branch") or "main"), env)
+        cfg, note = projconf.read(ws.repo, None)
+        if note:
+            say(note)
+        return cfg
+    except (GitError, OSError) as e:
+        fail(str(e))
+        raise AssertionError
+    finally:
+        ws.remove()
+
+
+@app.command("approve")
+def approve_cmd(project: Optional[str] = typer.Argument(None, help="Project id, slug or name."),
+                list_approved: bool = typer.Option(False, "--list", help="Show what is approved on this machine."),
+                yes: bool = typer.Option(False, "--yes", "-y",
+                                         help="Approve without asking (for a service setup).")) -> None:
+    """Show a project's setup, services and cleanup commands (and the difference from the approved ones) and
+    ask before they may run on this machine. trun work will not run them until they are approved."""
+    if list_approved:
+        rows = approve.listed()
+        if not rows:
+            say("Nothing is approved on this machine.")
+            return
+        for server, pid, item in rows:
+            name = str(item.get("name") or "")
+            say(f"{server}  project {pid}" + (f"  {name}" if name else "") + f"  {item.get('hash') or ''}")
+        return
+    if not project:
+        fail("Pass a project (id, slug or name), or --list.")
+    api = api_from_config()
+    try:
+        projects = api.projects()
+    except ApiError as e:
+        _api_error(e)
+    picked = choose_work_project(projects, project)
+    cfg = _project_commands(picked)
+    pid = int(picked.get("id") or 0)
+    if not approve.needs_approval(cfg):
+        say("This project has no setup, services or cleanup commands; nothing to approve.")
+        return
+    previous = approve.entry(api.server, pid)
+    say("This project's ticket-runner.yml runs these commands on this machine:")
+    say(approve.format_commands(cfg))
+    if previous and previous.get("commands") and previous.get("hash") != approve.digest(cfg):
+        say("Changed since they were approved:")
+        say(approve.format_diff(previous["commands"], cfg))
+    elif approve.is_approved(api.server, pid, cfg):
+        say("Already approved on this machine.")
+        return
+    if not yes:
+        try:
+            agreed = typer.confirm("Run these commands on this machine?", default=False)
+        except click.exceptions.Abort:
+            agreed = False
+        if not agreed:
+            fail("Not approved; the commands will not run. Run `trun approve` again and answer yes, or pass --yes.")
+    approve.record(api.server, pid, cfg, str(picked.get("name") or ""))
+    jobrun.unskip_project(pid)
+    say("Approved. trun will ask again if these commands change.")
 
 
 @app.command()

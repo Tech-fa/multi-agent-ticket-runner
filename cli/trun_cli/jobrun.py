@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from . import adapters, config, gh, procs, projconf
+from . import adapters, approve, config, gh, procs, projconf
 from .client import Api, ApiError
 from .log_scrub import scrub_host_paths
 from .warm import Pool
@@ -135,6 +135,13 @@ def skipped_projects(now: float | None = None) -> dict[int, dict]:
     return {int(k): v for k, v in data.items() if isinstance(v, dict) and float(v.get("until") or 0) > now}
 
 
+def unskip_project(project_id: int) -> None:
+    data = read_json(config.skips_path()) or {}
+    if data.pop(str(int(project_id)), None) is not None:
+        config.ensure_home()
+        write_json(config.skips_path(), data)
+
+
 # --- preparing the workspace (shared by `trun work` and `trun next`) --------------------------------------------
 
 class Released(Exception):
@@ -183,8 +190,9 @@ def download_files(api: Api, ws: Workspace, job: dict) -> list[Path]:
 
 def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[str], None],
             reused: bool = False) -> Prepared:
-    """Clone, check out, read the config, check `requires`, download the files, write the brief, run setup and
-    services.up. Raises Released (after releasing the job) when this machine cannot do it."""
+    """Clone, check out, read the config, check `requires`, require approval of the project's commands, download
+    the files, write the brief, run setup and services.up. Raises Released (after releasing the job) when this
+    machine cannot do it."""
     kind = str(job["kind"])
     project = job.get("project") or {}
     repo = str(project.get("github_repo") or "")
@@ -213,6 +221,11 @@ def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[st
         reason = "This machine lacks: " + ", ".join(missing) + "."
         skip_project(int(project.get("id") or 0), reason)
         raise _release(api, job, reason)
+    try:
+        approve.ensure(api.server, project, cfg, log)
+    except approve.NotApproved as e:
+        skip_project(int(project.get("id") or 0), str(e) + ". Run `" + approve.hint(project) + "`.")
+        raise _release(api, job, str(e)) from None
     downloaded = download_files(api, ws, job)
     write_brief(ws, job, downloaded)
     for command in cfg["setup"]:
