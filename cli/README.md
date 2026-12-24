@@ -53,6 +53,7 @@ trun can                                 # optional: show what it found, or set 
 | `trun can [browser] [desktop] [mobile] \| --none \| --auto` | What the agent on this machine can do for a hands-on review test. A ticket can need a browser, a desktop app or a mobile simulator to be tested; its review is offered only to a machine that can. With no `can` in config.toml, `trun work` and `trun next` ask the agent which MCP servers it has (about 15 s, no prompt) and add `browser` when a connected server can open a page and click, or is a known browser server such as `chrome-devtools` or `playwright` when the actions cannot be listed. A person's `can` always wins. `--none`: none of them. `--auto`: remove `can` and find a browser again. No arguments: show the current answer and whether it was found by itself or set here. Desktop and mobile stay manual: set the whole list. |
 | `trun agent claude\|cursor\|codex [--bin PATH] [--model NAME] [--review-model NAME] [--show] [--list-models] [--yes]` | Sets the default agent and checks its binary. `--model` is used for implement and draft jobs; `--review-model` for reviews (falls back to `--model`). Pass an empty value (`--model ""`) to clear. `--show` prints the command line trun uses (and a separate line for reviews when the model differs). `trun agent cursor --list-models` lists Cursor model names. The first time on a machine it shows the unattended-permissions warning (below) and asks you to confirm. |
 | `trun work [--project ID\|slug\|name] [--tickets-only\|--reviews-only] [--at-a-time N] [--once] [--keep] [--yes]` | The loop (below). Without `--project`, trun asks which project this session is for (or picks the only one). `--tickets-only` takes implementations, drafts and merges; `--reviews-only` reviews and merges. `--keep` gives each job a workspace of its own and keeps it, for debugging. `--yes` accepts the unattended-permissions warning without asking (for a service). |
+| `trun approve <project> [--yes]` / `trun approve --list` | Show a project's `requires`, `setup`, `services` and `cleanup` (and the difference from the commands already approved) and ask before they may run on this machine. `--yes` records the approval without asking, for a service setup. `--list` shows what is approved. |
 | `trun next [--project ID\|slug\|name]` | Interactive: claims one job, prepares the workspace exactly like `work`, prints the brief and the workspace path, and exits. Your own agent session does the work. Exit code 3 when your token budget is reached (below). |
 | `trun report done --pr URL --test-cmd CMD [--test-output-file F] [--usage-input N --usage-output N]` | The pull request is ready. The server checks it on GitHub. |
 | `trun report need-help --note "…"` | Stuck: the ticket is blocked with the question. |
@@ -133,9 +134,10 @@ Each job:
    - merge: no clone and no agent: `gh pr merge <url> --<method> --match-head-commit <sha>`, then `report merge`.
 2. **Project config**: `repo/ticket-runner.yml` (else the server's copy in the job). `requires` is checked with
    `which` and `<tool> --version`. When something is missing, the job is released ("This machine lacks: …") and
-   the project is skipped for an hour. Then `setup` runs, then `services.up`,
-   before every job: on a kept folder they should find most of the work done. When `services.up` fails because the
-   services are still up, trun runs `services.down` and tries once more.
+   the project is skipped for an hour. Before `setup` or `services.up` run, their commands (with `requires`,
+   `services.down` and `cleanup`) must be approved on this machine (`trun approve`, below). Then `setup` runs,
+   then `services.up`, before every job: on a kept folder they should find most of the work done. When
+   `services.up` fails because the services are still up, trun runs `services.down` and tries once more.
 3. **The agent** runs with cwd `repo/`, in its own process group, with your environment plus `TMPDIR`,
    `GH_TOKEN` (from `gh auth token`), `TRUN_RUN_ID` and `TRUN_WORKSPACE`. The prompt is the brief (a brief over
    100 KB is passed as "read brief.md").
@@ -197,8 +199,8 @@ flags = ["--json", "--full-auto"]  # replaces trun's default flags (see below)
 The API token is not in this file. It is in the OS keychain (service `trun`, user = the server URL), or, when no
 keychain works, in `~/.trun/credentials` with mode 0600. `TRUN_TOKEN` overrides both.
 
-Other files: `runs.json` (open runs), `skips.json` (projects skipped for missing prerequisites), `work/`,
-`mirrors/`.
+Other files: `runs.json` (open runs), `skips.json` (projects skipped for missing prerequisites or unapproved
+commands), `approved.json` (the hash of each project's approved commands, per server), `work/`, `mirrors/`.
 
 ## How each agent is driven
 
@@ -225,6 +227,16 @@ answer. Tool results stay in the local `agent.log`.
   against the real server and asserts it never appears in any request.
 - Agents run unattended with their permission prompts off, on your machine, as you. Isolation is the temporary clone,
   the private `TMPDIR` and the cleanup after each job; there is no container. Only join projects you trust.
+- A project's `setup`, `services` and `cleanup` commands run on your machine as you. Before they run the first
+  time, trun shows them and asks. The answer is kept in `~/.trun/approved.json` as a hash of `requires`, `setup`,
+  `services.up`, `services.down` and `cleanup`, per server and project. Whitespace-only or key-order changes of
+  `ticket-runner.yml` do not change the hash. When the commands change, trun asks again and shows what changed.
+  A project with no commands needs no approval.
+- `trun work` does not wait on that question: if the commands are not approved it gives the job back ("the
+  project's commands changed and are not approved on this machine"), skips the project and prints
+  `trun approve <project>`. The first `trun work` for a project, with a terminal attached, asks right there
+  instead of releasing. `trun approve <project>` prints the commands (and the difference from the approved ones)
+  and asks; `--yes` is for a service setup. `trun approve --list` shows what is approved.
 
 ## Tests
 
