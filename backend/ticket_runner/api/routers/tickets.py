@@ -488,6 +488,10 @@ def ticket_get(key: str, request: Request, db: Connection = Db):
     card = ticket_out(ticket, status_by_key=ticket_status_map(db), files=list_ticket_attachments(db, key),
                       epics=list_epics(db, project_id), req_text=requirement_text(db, project_id))
     card.update(board_fields(db, [ticket]).get(key, {}))
+    if str(ticket.get("status") or "") == "in_review":
+        from ...services.presence import project_agents
+
+        card["review_wait"] = review_wait(card, project_agents(db, project_id))
     editable = ticket["status"] != "in_progress"
     input = ticket_input_from_row(ticket) if editable else None
     spec = ticket_spec(ticket)

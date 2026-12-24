@@ -192,12 +192,14 @@ def test_review_wait_says_when_no_connected_agent_can_do_the_test(client, shop):
     wait = _board_card(client, shop, a)["review_wait"]
     assert wait.startswith("Waiting for a reviewer that can use a browser. No connected agent can.")
     assert "only alice" not in wait
+    assert client.get("/api/tickets/S-1", headers=a).json()["ticket"]["review_wait"] == wait
 
     # The same author can do the test: the old message still shows.
     assert client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude", "kinds": ["implement"],
                                                "can": ["browser"]}, headers=a).status_code == 204
     wait = _board_card(client, shop, a)["review_wait"]
     assert wait == "Waiting for a reviewer: only alice's agent is connected, so it reviews its own pull request next."
+    assert client.get("/api/tickets/S-1", headers=a).json()["ticket"]["review_wait"] == wait
 
     # Another member is connected but cannot use a browser either, and the author cannot either.
     assert client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude", "kinds": ["implement"]},
