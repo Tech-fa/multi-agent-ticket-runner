@@ -71,28 +71,113 @@ dialog.modal .modal-body > p { margin: 0; }
 .setup-banner .button-link { font-weight: 600; }
 .show-all-done { width: 100%; }
 
-/* The epic bar: filters the board, done/total per epic. */
-.epic-bar {
+/* Board filters: one Filter button, then an epic or a ticket search. */
+.board-filters {
+    position: relative;
     display: flex;
     flex-wrap: wrap;
-    gap: 0.35rem;
+    align-items: center;
+    gap: 0.4rem;
     margin: 0 0 0.75rem;
 }
-.epic-bar a {
+.board-filter-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+.board-filter-btn.is-active {
+    border-color: var(--blue);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-weight: 600;
+}
+.board-filter-chip {
     display: inline-flex;
     align-items: center;
     gap: 0.3rem;
-    padding: 0.2rem 0.5rem;
+    max-width: 100%;
+    padding: 0.15rem 0.35rem 0.15rem 0.4rem;
     border: 1px solid var(--line);
     border-radius: var(--radius-pill);
     background: var(--paper);
-    color: var(--ink);
     font-size: 0.9375rem;
+}
+.board-filter-chip-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.board-filter-clear {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.25rem;
+    color: var(--muted);
+    font-size: 1.05rem;
+    line-height: 1;
     text-decoration: none;
 }
-.epic-bar a:hover { border-color: var(--blue); }
-.epic-bar a[aria-current="page"] { border-color: var(--blue); background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
-.epic-bar .epic-link { padding: 0 0.3rem; font-size: 0.72rem; }
+.board-filter-clear:hover { color: var(--ink); }
+.board-filter-panel {
+    position: absolute;
+    z-index: 30;
+    top: calc(100% + 0.25rem);
+    left: 0;
+    display: grid;
+    gap: 0.55rem;
+    width: min(24rem, calc(100vw - 2rem));
+    padding: 0.75rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--paper);
+    box-shadow: var(--shadow-lg);
+}
+.board-filter-panel label { display: grid; gap: 0.25rem; }
+.board-filter-list {
+    margin: 0;
+    padding: 0.15rem 0;
+    list-style: none;
+    max-height: 14rem;
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+}
+.board-filter-list > li.hint { padding: 0.4rem 0.55rem; }
+.board-filter-list button,
+.board-filter-list a {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    width: 100%;
+    padding: 0.4rem 0.55rem;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.9375rem;
+    font-weight: 400;
+    text-align: left;
+    text-decoration: none;
+    cursor: pointer;
+}
+.board-filter-list button:hover,
+.board-filter-list a:hover,
+.board-filter-list a[aria-current="page"] {
+    background: var(--accent-soft);
+    color: var(--ink);
+}
+.board-filter-list a[aria-current="page"] { font-weight: 600; }
+.board-filter-key { flex: none; font-weight: 650; }
+.board-filter-epic-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.board-filter-list .epic-link { padding: 0 0.3rem; font-size: 0.72rem; }
+.board-filter-list .count { margin-left: auto; }
 
 /* The card's "..." menu: move, assign, add files. */
 .card-menu { position: relative; flex: none; }
