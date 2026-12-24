@@ -1,7 +1,7 @@
 // The board: banners, filters, columns (including Human approval), and the ticket, import and stop dialogs. Polls every 10 s,
 // since agents pick up tickets at any time.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type FormEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, messageOf, seg } from '../api'
@@ -114,7 +114,7 @@ export function BoardPage() {
   const hashKey = hash.startsWith('#card-') ? decodeURIComponent(hash.slice(6))
     : hash.startsWith('#answer-') ? decodeURIComponent(hash.slice(8)) : ''
   const overviewReady = data !== undefined
-  const loadedTickets = Object.values(loaded).flat()
+  const loadedTickets = useMemo(() => Object.values(loaded).flat(), [loaded])
   const cardAnchorBoard = loadedTickets.map((t) => t.key).join('\0')
   const scrolledToHash = useRef('')
   useLayoutEffect(() => {
@@ -170,7 +170,7 @@ export function BoardPage() {
     window.setTimeout(keepPageStill, 0)
     window.setTimeout(keepPageStill, 50)
     window.setTimeout(keepPageStill, 200)
-  }, [hash, overviewReady, cardAnchorBoard, location.pathname, location.search, navigate, narrow, activeColumn, data])
+  }, [hash, overviewReady, cardAnchorBoard, location.pathname, location.search, navigate, narrow, activeColumn, data, loadedTickets])
 
   useEffect(() => {
     const handle = window.setTimeout(() => {
