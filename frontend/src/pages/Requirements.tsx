@@ -1,9 +1,10 @@
 // requirements.php: the catalogue with coverage, filters by state and type, add/edit/delete, and agent drafts.
 
 import { useEffect, useState, type FormEvent } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { api, messageOf, seg } from '../api'
+import { ConfirmDialog } from '../components/ConfirmDialog'
 import { MoreMenu } from '../components/MoreMenu'
 import { Shell } from '../components/Shell'
 import { WhyField } from '../components/WhyField'
@@ -265,10 +266,22 @@ function RequirementLine({ projectId, row, data, picked, onPick, canEdit, propos
   const req = row.requirement
   const [fields, setFields] = useState({ kind: req.kind ?? '', priority: req.priority ?? '', text: req.text ?? '', source: req.source ?? '' })
   const [why, setWhy] = useState('')
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const { run, busy } = useRun()
+  const flash = useFlash()
+  const client = useQueryClient()
   const path = `/api/projects/${projectId}/requirements/${seg(row.id)}`
   const save = () => (propose ? run(() => api.put(path, withReason(fields, why)), SENT) : run(() => api.put(path, fields)))
-  const remove = () => (propose ? run(() => api.del(path, { reason: why.trim() }), SENT) : run(() => api.del(path)))
+  const remove = async () => {
+    if (propose) {
+      await api.del(path, { reason: why.trim() })
+      flash.showNotice(SENT)
+    } else {
+      const result = await api.del<{ notice: string }>(path)
+      flash.showNotice(result.notice)
+    }
+    await client.invalidateQueries()
+  }
   const set = (name: keyof typeof fields) => (e: { target: { value: string } }) => setFields((f) => ({ ...f, [name]: e.target.value }))
   const board = `/projects/${projectId}/board`
   const kindChoices = fields.kind !== '' && !(fields.kind in data.kinds) ? { ...data.kinds, [fields.kind]: fields.kind } : data.kinds
@@ -301,9 +314,23 @@ function RequirementLine({ projectId, row, data, picked, onPick, canEdit, propos
               <div className="span-all"><button type="submit" disabled={busy}>{propose ? 'Propose' : 'Save'}</button></div>
             </form>
             {row.can_delete && (
-              <form className="req-delete" onSubmit={(e) => { e.preventDefault(); void remove() }}>
-                <button type="submit" className="danger" disabled={busy}>{propose ? 'Propose deleting ' + row.id : 'Delete ' + row.id}</button>
-              </form>
+              <p className="req-delete">
+                <button type="button" className="danger" disabled={busy} onClick={() => setConfirmDelete(true)}>{propose ? 'Propose deleting ' + row.id : 'Delete ' + row.id}</button>
+              </p>
+            )}
+            {confirmDelete && (
+              <ConfirmDialog
+                title={propose ? `Propose deleting ${row.id}?` : `Delete ${row.id}?`}
+                confirmLabel={propose ? 'Propose deleting ' + row.id : 'Delete ' + row.id}
+                onClose={() => setConfirmDelete(false)}
+                onConfirm={remove}
+              >
+                {propose ? (
+                  <p>The owners will be asked to delete <strong>{row.id}</strong>. Nothing changes until they approve.</p>
+                ) : (
+                  <p><strong>{row.id}</strong> will be deleted from the catalogue.</p>
+                )}
+              </ConfirmDialog>
             )}
           </details>
         )}

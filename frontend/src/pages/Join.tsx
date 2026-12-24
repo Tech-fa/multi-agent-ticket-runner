@@ -1,11 +1,12 @@
 // Your projects: the ones you are in or asked to join (leave or cancel), and a form to ask to join another.
 
 import { useState, type FormEvent } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, messageOf } from '../api'
-import { Dialog } from '../components/Dialog'
+import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Shell } from '../components/Shell'
+import { useFlash } from '../flashContext'
 import { useSession, useTitle } from '../hooks'
 import type { Membership } from '../types'
 import { useRun } from '../useRun'
@@ -78,6 +79,8 @@ function JoinForm({ projects }: { projects: Directory['projects'] }) {
 
 function Current({ membership }: { membership: Membership }) {
   const { run, busy } = useRun()
+  const flash = useFlash()
+  const client = useQueryClient()
   const pending = membership.status === 'pending'
   const [confirmLeave, setConfirmLeave] = useState(false)
   const leave = () => run(() => api.post(`/api/projects/${membership.project_id}/leave`))
@@ -97,46 +100,21 @@ function Current({ membership }: { membership: Membership }) {
           <p><Link to={`/projects/${membership.project_id}/board`}>Open the board</Link></p>
           <button type="button" className="danger" disabled={busy} onClick={() => setConfirmLeave(true)}>Leave {membership.project_name}</button>
           {confirmLeave && (
-            <LeaveDialog
-              projectName={membership.project_name}
-              busy={busy}
+            <ConfirmDialog
+              title={`Leave ${membership.project_name}?`}
+              confirmLabel={`Leave ${membership.project_name}`}
               onClose={() => setConfirmLeave(false)}
               onConfirm={async () => {
-                const result = await leave()
-                if (result !== undefined) {
-                  setConfirmLeave(false)
-                }
+                const result = await api.post<{ notice: string }>(`/api/projects/${membership.project_id}/leave`)
+                flash.showNotice(result.notice)
+                await client.invalidateQueries()
               }}
-            />
+            >
+              <p>You will leave <strong>{membership.project_name}</strong>. You can ask to join again later; its owners decide.</p>
+            </ConfirmDialog>
           )}
         </>
       )}
     </section>
-  )
-}
-
-function LeaveDialog({ projectName, busy, onClose, onConfirm }: {
-  projectName: string
-  busy: boolean
-  onClose: () => void
-  onConfirm: () => Promise<void>
-}) {
-  async function confirm(event: FormEvent) {
-    event.preventDefault()
-    await onConfirm()
-  }
-
-  return (
-    <Dialog title={`Leave ${projectName}?`} onClose={onClose}>
-      <form className="modal-form" onSubmit={(e) => void confirm(e)}>
-        <div className="modal-body">
-          <p>You will leave <strong>{projectName}</strong>. You can ask to join again later; its owners decide.</p>
-          <div className="modal-actions">
-            <button type="button" className="ghost" onClick={onClose} data-autofocus>Cancel</button>
-            <button type="submit" className="danger" disabled={busy}>Leave {projectName}</button>
-          </div>
-        </div>
-      </form>
-    </Dialog>
   )
 }
