@@ -74,6 +74,14 @@ def problem(root: Path, part: str, version: str) -> str:
     return ""
 
 
+def source_date_epoch(root: Path) -> str:
+    """The commit time, used as SOURCE_DATE_EPOCH so two wheel builds of this commit match."""
+    stamp = _git(root, "log", "-1", "--format=%ct")
+    if not stamp.isdigit():
+        raise RuntimeError("git log did not print a commit timestamp")
+    return stamp
+
+
 def main() -> None:
     root = Path(__file__).resolve().parents[1]
     versions = {part: release_version(root, part) for part in PARTS}  # both before either file is written
@@ -92,6 +100,9 @@ def main() -> None:
             path = root / PARTS[part][0]
             text = path.read_text(encoding="utf-8")
             path.write_text(VERSION_LINE.sub(lambda m: m.group(1) + version + m.group(5), text, count=1), encoding="utf-8")
+    # The image build has no git history: the CLI wheel reads this file for SOURCE_DATE_EPOCH.
+    if "--write" in sys.argv[1:]:
+        (root / "cli" / "SOURCE_DATE_EPOCH").write_text(source_date_epoch(root) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

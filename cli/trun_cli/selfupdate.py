@@ -42,6 +42,16 @@ JUST_UPDATED = "TRUN_JUST_UPDATED"
 MAX_WHEEL_BYTES = MAX_DOWNLOAD_BYTES
 WHEEL_PATH = re.compile(r"^/api/cli/trun-(\d+(?:\.\d+)*)-py3-none-any\.whl$")
 UPSTREAM_REPO = "Tech-fa/multi-agent-ticket-runner"
+
+
+def upstream_repo() -> str:
+    """The GitHub repository whose cli-v* releases publish the wheel checksums.
+
+    A self-hosted fork sets UPSTREAM_REPO (or TRUN_UPSTREAM_REPO) to its own owner/name.
+    """
+    return (os.environ.get("TRUN_UPSTREAM_REPO") or os.environ.get("UPSTREAM_REPO") or UPSTREAM_REPO).strip()
+
+
 ASK_WARNING = "This server can replace trun on this machine. Only allow it for a server you trust."
 
 
@@ -107,7 +117,7 @@ def _github_host_ok(url: str) -> bool:
 
 def published_wheel_sha256(version: str) -> str | None:
     """The SHA-256 of the wheel on the upstream GitHub release, or None when that version is not a release."""
-    url = f"https://github.com/{UPSTREAM_REPO}/releases/download/cli-v{version}/SHA256SUMS"
+    url = f"https://github.com/{upstream_repo()}/releases/download/cli-v{version}/SHA256SUMS"
     try:
         with httpx.Client(timeout=15.0, follow_redirects=True) as http:
             response = http.get(url, headers={"User-Agent": "trun/" + __version__})
@@ -180,8 +190,15 @@ def install(api: Any, version: str, download: str, say: Callable[[str], None],
         if published is None:
             say("this server runs its own build")
         elif published != digest:
-            raise UpdateFailed(f"The download does not match the published release of trun {version}. "
-                               "Refusing to install it.")
+            raise UpdateFailed(
+                f"The download does not match the published release of trun {version}. "
+                f"Downloaded SHA-256: {digest}. Published SHA-256: {published}. "
+                "Refusing to install it. "
+                f"Update by hand: {by_hand}. "
+                "If this server is a self-hosted fork, set UPSTREAM_REPO to the GitHub repository "
+                f"that publishes cli-v{version}, or use a version number that "
+                f"{UPSTREAM_REPO} does not release."
+            )
         else:
             say("matches the published release")
         if mode == "ask":

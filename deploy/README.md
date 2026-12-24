@@ -38,6 +38,12 @@ docker compose -f deploy/docker-compose.yml logs -f
   `x-database` block and remove the `db` service and the `depends_on` on it.
 - Pin a version with `TICKET_RUNNER_VERSION=0.1.3` in `deploy/.env` (default `latest`). Tags are the app
   version in `backend/pyproject.toml`; the running version is shown at `/api/health` and in the side bar.
+- The image serves the trun wheel at `/api/cli`. Official images carry the same bytes as the GitHub release of
+  that CLI version. A self-hosted fork that builds its own image has no release under
+  `Tech-fa/multi-agent-ticket-runner` for its version, unless the version number is the same as an upstream one,
+  in which case trun refuses the download. Set `UPSTREAM_REPO` in the fork's `cli/trun_cli/selfupdate.py` (or
+  `TRUN_UPSTREAM_REPO` on machines that run trun) to the fork's GitHub repository and publish `cli-v<version>`
+  with `SHA256SUMS`, or use a CLI version number that upstream does not release.
 - HTTPS: put a proxy in front, e.g. Caddy with `deploy/Caddyfile.example`. Set `TRUSTED_PROXIES` to the proxy's
   address so the app trusts its `X-Forwarded-For`/`-Proto` (a proxy on the host: publish
   `127.0.0.1:8000:8000` and use `127.0.0.1`; a proxy container on the compose network: `172.16.0.0/12`).
