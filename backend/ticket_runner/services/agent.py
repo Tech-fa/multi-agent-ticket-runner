@@ -192,13 +192,13 @@ def ticket_prompt_blocks(ticket: dict, remote: bool = False, members: set[str] |
         for ac in criteria if isinstance(criteria, list) else []:
             if isinstance(ac, dict) and ac.get("id") is not None:
                 ac_ids.append(to_str(ac["id"]))
+        work_item_block = "\n" + wrap_untrusted("work-item", spec_text, author=author or "the backlog") + "\n"
         if ac_ids:
-            spec_text += (
+            work_item_block += (
                 "\nThe pull request body must have a `## Acceptance criteria` section that names every criterion ("
                 + ", ".join(ac_ids)
                 + ") and says which test, eval, benchmark or checklist verifies it and the measured result. The report command refuses done without it.\n"
             )
-        work_item_block = "\n" + wrap_untrusted("work-item", spec_text, author=author or "the backlog") + "\n"
     dependency_line = ""
     if work_item_block == "":
         deps = ticket_dependencies(ticket)
@@ -214,7 +214,7 @@ def ticket_prompt_blocks(ticket: dict, remote: bool = False, members: set[str] |
         "attachments": attachment_block,
         "work_item": work_item_block,
         "dependencies": dependency_line,
-        "bug": "" if bug == "" else wrap_untrusted("bug-reference", bug.strip("\n"), author="the referenced ticket") + "\n",
+        "bug": bug,
     }
 
 
@@ -744,19 +744,28 @@ def bug_prompt_block(ticket: dict) -> str:
         "Find out what that ticket changed and why before you fix anything, and fix the cause, not the symptom. "
         f"Keep what {rkey} was meant to do working.\n"
     )
+    written: list[str] = []
     if trim(to_str(ref["description"])) != "":
-        block += f"\n{rkey} description:\n" + cut(trim(to_str(ref["description"])), 3000) + "\n"
+        written.append(f"{rkey} description:\n" + cut(trim(to_str(ref["description"])), 3000))
     if trim(to_str(ref["spec"])) != "":
-        block += "Its work item spec (JSON) is stored on that ticket; the parts that matter: " + cut(trim(to_str(ref["spec"])), 4000) + "\n"
+        written.append("Its work item spec (JSON) is stored on that ticket; the parts that matter: " + cut(trim(to_str(ref["spec"])), 4000))
+    if ref["commits"]:
+        written.append(
+            f"Commits on {to_str(ref['base'])} that mention {rkey} (read them with `git show <sha>` in this checkout):\n"
+            + "\n".join("- " + c for c in ref["commits"])
+        )
+    if ref["last_words"]:
+        written.append("The last things its agent said:\n" + "\n---\n".join(cut(w, 1500) for w in ref["last_words"]))
+    if trim(to_str(ref["help_note"])) != "":
+        written.append("Its last note: " + cut(trim(to_str(ref["help_note"])), 1000))
+    if trim(to_str(ref["evidence"])) != "":
+        written.append("Its test evidence (end):\n" + _tail_bytes(trim(to_str(ref["evidence"])), 1500))
+    if written:
+        block += "\n" + wrap_untrusted("bug-reference", "\n".join(written), author="the referenced ticket") + "\n"
     if ref["pr_urls"]:
         block += (
             "\nIts pull requests: " + " ".join(ref["pr_urls"])
             + ". For a GitHub one, `gh pr view <url>` and `gh pr diff <url>` show what it changed.\n"
-        )
-    if ref["commits"]:
-        block += (
-            f"Commits on {to_str(ref['base'])} that mention {rkey} (read them with `git show <sha>` in this checkout):\n"
-            + "\n".join("- " + c for c in ref["commits"]) + "\n"
         )
     if ref["log_path"] != "":
         kb = int(math.ceil(to_int(ref["log_bytes"]) / 1024))
@@ -764,12 +773,6 @@ def bug_prompt_block(ticket: dict) -> str:
             f"\nIts agent log is `{ref['log_path']}` ({kb} KB, stream-json, one event per line). "
             "Do not read it whole: search it with grep for the files, errors or decisions you need, and read the end for its final summary.\n"
         )
-    if ref["last_words"]:
-        block += "The last things its agent said:\n" + "\n---\n".join(cut(w, 1500) for w in ref["last_words"]) + "\n"
-    if trim(to_str(ref["help_note"])) != "":
-        block += "Its last note: " + cut(trim(to_str(ref["help_note"])), 1000) + "\n"
-    if trim(to_str(ref["evidence"])) != "":
-        block += "Its test evidence (end):\n" + _tail_bytes(trim(to_str(ref["evidence"])), 1500) + "\n"
     return block + f"In the pull request body, name {rkey} and say what in it caused the bug.\n"
 
 

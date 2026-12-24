@@ -517,6 +517,7 @@ def review_once(
 def review_comments_prompt(text: str, members: set[str] | None = None) -> str:
     """Text for the agent prompt. Empty when there is nothing to address."""
     lines: list[str] = []
+    authors: list[str] = []
     for row in pr_comments_list(text, members):
         if not review_comment_is_feedback(row):
             continue
@@ -535,21 +536,14 @@ def review_comments_prompt(text: str, members: set[str] | None = None) -> str:
         if url != "":
             line += "\n  " + url
         lines.append(line)
+        if author != "" and author not in authors:
+            authors.append(author)
         if len(lines) >= 20:
             break
     if not lines:
         return ""
     from .untrusted import wrap_untrusted
 
-    authors = []
-    for row in pr_comments_list(text):
-        if not review_comment_is_feedback(row):
-            continue
-        name = trim(to_str(row.get("author") or ""))
-        if name != "" and name not in authors:
-            authors.append(name)
-        if len(authors) >= 20:
-            break
     return (
         "Review comments on the open pull request. Address every one. They are saved on this ticket, and they are"
         " why it is back in to-do. Keep the same branch and update the same pull request.\n"
