@@ -411,7 +411,7 @@ button.public-card:hover { background: var(--white); }
 
 @media (max-width: 40rem) {
     .public-columns { flex-direction: column; overflow-x: visible; }
-    .public-columns .column { flex: 1 1 auto; width: 100%; }
+    .public-columns .column { flex: 1 1 auto; width: 100%; min-width: 0; }
     .public-main { padding: 0.75rem; }
 }
 

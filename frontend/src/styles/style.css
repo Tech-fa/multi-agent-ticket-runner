@@ -675,6 +675,7 @@ a.button-link:hover { background: var(--blue-hover); }
 .column {
     flex: 0 0 17.5rem;
     width: 17.5rem;
+    min-width: 12rem;
     display: flex;
     flex-direction: column;
     gap: 0.4rem;
@@ -711,29 +712,8 @@ a.button-link:hover { background: var(--blue-hover); }
 }
 
 .workspace-body .board .column-empty {
-    flex: 0 0 2.6rem;
-    width: 2.6rem;
-    min-width: 2.6rem;
-    max-width: 2.6rem;
-    min-height: 12rem;
-    padding: 0.35rem 0.15rem;
-    align-items: center;
+    min-width: 12rem;
 }
-
-.column-empty h2 {
-    flex: 1 1 auto;
-    flex-direction: column;
-    justify-content: flex-start;
-    gap: 0.45rem;
-    margin: 0;
-    padding: 0.35rem 0;
-    writing-mode: vertical-rl;
-    transform: rotate(180deg);
-}
-
-.column-empty .count { margin-left: 0; }
-
-.column-empty .column-name { letter-spacing: 0.06em; }
 
 .status-dot {
     width: 0.5rem;
