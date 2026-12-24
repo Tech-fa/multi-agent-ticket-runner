@@ -473,7 +473,9 @@ dialog.modal .modal-body > p { margin: 0; }
 body.public-board { min-height: 100vh; background: var(--black); color: var(--header-ink); }
 .public-shell { display: flex; flex-direction: column; min-height: 100vh; }
 .public-body { display: grid; grid-template-columns: 15.5rem minmax(0, 1fr); flex: 1; min-height: 0; background: var(--bg); }
-.public-sidenav { min-height: 0; }
+/* The app shell puts .sidenav on grid row 2; the public board is a two-column grid, so keep this on row 1. */
+.public-sidenav { min-height: 0; grid-row: 1; grid-column: 1; }
+.public-body > main { grid-row: 1; grid-column: 2; }
 .public-main { padding: 1.25rem var(--hero-edge, 1rem) 2rem; display: grid; align-content: start; gap: 0.75rem; min-width: 0; color: var(--ink); background: var(--bg); flex: 1; }
 .public-main h1 { margin: 0; font-size: clamp(1.6rem, 4vw, 2.2rem); letter-spacing: -0.03em; }
 .public-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; }
@@ -499,6 +501,9 @@ button.public-card:hover { background: var(--white); }
 
 @media (max-width: 52rem) {
     .public-body { grid-template-columns: minmax(0, 1fr); }
+    .public-sidenav,
+    .public-body > main { grid-column: 1; }
+    .public-body > main { grid-row: 2; }
     .public-shell .public-sidenav {
         display: flex;
         position: static;
