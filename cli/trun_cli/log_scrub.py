@@ -15,7 +15,7 @@ _PEM = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
     re.DOTALL,
 )
-_AUTH = re.compile(r"(?i)(Authorization:\s*(?:Bearer|Basic)\s+)\S+")
+_AUTH = re.compile(r'(?i)(Authorization:\s*(?:Bearer|Basic)\s+)[^\s"]+')
 _URL_PASS = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)")
 _HOLD_PATTERNS = (
     re.compile(r"(?:ghp|gho|ghu|ghs)_[A-Za-z0-9]*$"),
@@ -23,7 +23,7 @@ _HOLD_PATTERNS = (
     re.compile(r"sk-(?:ant-)?[A-Za-z0-9_-]*$"),
     re.compile(r"AKIA[0-9A-Z]*$"),
     re.compile(r"xox[A-Za-z]?-[A-Za-z0-9-]*$"),
-    re.compile(r"(?i)Authorization:\s*(?:Bearer|Basic)\s+\S*$"),
+    re.compile(r'(?i)Authorization:\s*(?:Bearer|Basic)\s+[^\s"]*$'),
     re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:[^/\s@]*$"),
     re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*$", re.DOTALL),
 )

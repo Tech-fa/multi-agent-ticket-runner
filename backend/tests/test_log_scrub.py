@@ -146,6 +146,25 @@ def test_scrub_authorization_headers():
     assert "dXNlcjpwYXNzd29yZA==" not in basic
 
 
+def test_scrub_authorization_headers_keeps_json_chat_lines():
+    import json
+
+    for text in (
+        "Authorization: Bearer super-secret-bearer-token",
+        "Authorization: Basic dXNlcjpwYXNzd29yZA==",
+    ):
+        line = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
+        out = scrub_secrets(line)
+        parsed = json.loads(out)
+        shown = parsed["message"]["content"][0]["text"]
+        assert "super-secret-bearer-token" not in out
+        assert "dXNlcjpwYXNzd29yZA==" not in out
+        assert "[redacted]" in shown
+        entries = ticket_chat_entries(out + "\n")
+        assert entries and entries[0]["role"] == "agent"
+        assert "[redacted]" in entries[0]["text"]
+
+
 def test_scrub_password_in_url():
     out = scrub_secrets("connect postgres://alice:s3cret-password@db.internal:5432/app")
     assert "s3cret-password" not in out

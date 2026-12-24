@@ -16,7 +16,7 @@ _PEM = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
     re.DOTALL,
 )
-_AUTH = re.compile(r"(?i)(Authorization:\s*(?:Bearer|Basic)\s+)\S+")
+_AUTH = re.compile(r'(?i)(Authorization:\s*(?:Bearer|Basic)\s+)[^\s"]+')
 _URL_PASS = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)")
 _SPAN_PATTERNS = (_GITHUB, _SK_ANT, _SK, _AWS, _SLACK)
 
