@@ -7,7 +7,18 @@ from fastapi import APIRouter, Request
 
 from ...db import Connection
 from ... import coerce
-from ..deps import SIGNED_IN, Db, ok, reconcile, require_project_member, require_project_owner, user_of, via_bearer, writes_as_proposal
+from ..deps import (
+    SIGNED_IN,
+    Db,
+    ok,
+    reconcile,
+    require_project_member,
+    require_project_owner,
+    require_web_session,
+    user_of,
+    via_bearer,
+    writes_as_proposal,
+)
 from ..forms import read_body, text
 from ..openapi import MEMBER, OWNER, PROPOSE, SIGNED_IN_ERRORS, describe
 from .. import schemas as s
@@ -225,6 +236,7 @@ async def draft_queue(project_id: int, request: Request, db: Connection = Db):
 def draft_accept(project_id: int, draft_id: int, request: Request, db: Connection = Db):
     from ...services.drafts import accept_draft
 
+    require_web_session(request, db)
     require_project_owner(db, request, project_id)
     created = accept_draft(db, draft_id, project_id)
     notice = "Draft " + str(draft_id) + " accepted."

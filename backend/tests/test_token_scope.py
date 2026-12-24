@@ -173,6 +173,19 @@ def test_token_ticket_in_two_member_project_is_a_proposal(client, monkeypatch):
     assert "From the agent" not in keys
     r = cli.put("/api/tickets/A-1", json={"summary": "Edited by agent", "description": "", "status": "todo"}, headers=owner)
     assert r.status_code == 202, r.text
+    db = open_database()
+    try:
+        db.execute("UPDATE tickets SET status = 'need_help', help_note = 'stuck' WHERE ticket_key = 'A-1'")
+    finally:
+        db.close()
+    r = cli.post("/api/tickets/A-1/requeue", json={"answer": "Try the other API."}, headers=owner)
+    assert r.status_code == 202, r.text
+    assert r.json()["proposal"]["kind"] == "ticket_requeue"
+    assert team["olive"].get("/api/tickets/A-1").json()["ticket"]["status"] == "need_help"
+    r = cli.post("/api/tickets/A-1/human-approve", json={}, headers=owner)
+    assert r.status_code == 403 and r.json()["error"] == BROWSER
+    r = cli.post(f"/api/projects/{pid}/drafts/1/accept", headers=owner)
+    assert r.status_code == 403 and r.json()["error"] == BROWSER
     r = cli.post(f"/api/projects/{pid}/requirements", json={"kind": "functional", "text": "Also this."}, headers=owner)
     assert r.status_code == 202, r.text
     # An owner still approves in the browser.
@@ -198,6 +211,14 @@ def test_token_ticket_in_one_member_project_is_created(client, monkeypatch):
     r = bare(client).post(f"/api/projects/{pid}/tickets", json={"summary": "Just me"}, headers=auth(token))
     assert r.status_code == 201, r.text
     assert r.json()["key"].startswith("O-")
+    key = r.json()["key"]
+    db = open_database()
+    try:
+        db.execute("UPDATE tickets SET status = 'need_help', help_note = 'stuck' WHERE ticket_key = :k", {"k": key})
+    finally:
+        db.close()
+    r = bare(client).post(f"/api/tickets/{key}/requeue", json={"answer": "Go on."}, headers=auth(token))
+    assert r.status_code == 200, r.text
 
 
 def test_agents_direct_setting_lets_an_owners_token_write(client, monkeypatch):

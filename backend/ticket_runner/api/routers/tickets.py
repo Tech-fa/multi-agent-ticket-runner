@@ -24,6 +24,7 @@ from ..deps import (
     reconcile,
     require_project_member,
     require_project_owner,
+    require_web_session,
     user_of,
     via_bearer,
     writes_as_proposal,
@@ -717,6 +718,13 @@ async def ticket_requeue(key: str, request: Request, db: Connection = Db):
         if who is None or who["id"] != int(user_of(request)["id"]):
             raise ApiError(403, "Only a project owner" + (" or " + who["login"] + ", whose agent ran it," if who else "")
                            + " can answer it.")
+    project = _project_of(db, ticket)
+    # A member still answers a blocked ticket at once. An owner's token in a shared project writes a proposal:
+    # the details go into the next agent's brief.
+    if role != "member" and writes_as_proposal(db, request, project, role):
+        if str(ticket["status"]) != "need_help":
+            raise ValueError("Only a need_help ticket can go back to todo.")
+        return send_proposal(db, request, project, "ticket_requeue", key, {"answer": text(body, "answer")}, body)
     requeue_ticket(db, key, text(body, "answer"), str(user_of(request).get("login") or ""))
     _log(db, request, coerce.to_int(ticket.get("project_id") or 0), key, "ticket_requeued", {"answer": text(body, "answer").strip()})
     return ok({"key": key})
@@ -730,6 +738,7 @@ def ticket_human_approve(key: str, request: Request, db: Connection = Db):
     from ...services.github_sync import pr_state_row
     from ...services.tickets import approve_human_ticket, load_ticket
 
+    require_web_session(request, db)
     ticket, role = _ticket_for(db, request, key, write=True)
     project = _project_of(db, ticket)
     approve_human_ticket(db, key)
