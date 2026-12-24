@@ -366,11 +366,34 @@ def review_wait(card: dict, agents: dict) -> str:
         return "Waiting for a reviewer: no agent is connected. The next trun that connects reviews it."
     if all(a["state"] == "limited" for a in agents["agents"]):
         return "Waiting for a reviewer: every connected agent has reached its token budget."
+    needs = [n for n in (card.get("test_needs") or []) if n]
+    if needs:
+        able = [a for a in agents["agents"] if a["state"] != "limited" and set(needs) <= set(a.get("can") or [])]
+        if not able:
+            return _cannot_test_wait(needs)
     author = (card.get("author") or {}).get("id")
     if author is not None and all(a["user_id"] == author for a in agents["agents"] if a["state"] != "limited"):
         login = (card.get("author") or {}).get("login") or "the author"
         return f"Waiting for a reviewer: only {login}'s agent is connected, so it reviews its own pull request next."
     return "Waiting for a reviewer: the next free agent takes it."
+
+
+_TEST_WAIT = {
+    "browser": "use a browser",
+    "desktop": "use a desktop app",
+    "mobile": "use a mobile simulator",
+}
+
+
+def _cannot_test_wait(needs: list[str]) -> str:
+    bits = [_TEST_WAIT.get(n, n) for n in needs]
+    what = bits[0] if len(bits) == 1 else ", ".join(bits[:-1]) + " and " + bits[-1]
+    how = ""
+    if "browser" in needs:
+        how = ' Add a browser tool to the agent and start trun again, or run "trun can browser" if it already has one.'
+    elif needs:
+        how = " Set what the agent can test with trun can."
+    return f"Waiting for a reviewer that can {what}. No connected agent can.{how}"
 
 
 # --- epics -----------------------------------------------------------------------------------------
@@ -465,6 +488,10 @@ def ticket_get(key: str, request: Request, db: Connection = Db):
     card = ticket_out(ticket, status_by_key=ticket_status_map(db), files=list_ticket_attachments(db, key),
                       epics=list_epics(db, project_id), req_text=requirement_text(db, project_id))
     card.update(board_fields(db, [ticket]).get(key, {}))
+    if str(ticket.get("status") or "") == "in_review":
+        from ...services.presence import project_agents
+
+        card["review_wait"] = review_wait(card, project_agents(db, project_id))
     editable = ticket["status"] != "in_progress"
     input = ticket_input_from_row(ticket) if editable else None
     spec = ticket_spec(ticket)

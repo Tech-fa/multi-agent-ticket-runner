@@ -166,3 +166,51 @@ def test_the_board_counts_connected_agents_and_says_why_a_review_waits(client, s
         db.close()
     card = client.get(f"/api/projects/{shop['pid']}/board", headers=a).json()["columns"][2]["tickets"][0]
     assert card["review_wait"] == "Waiting for CI before a review."
+
+
+def _board_card(client, shop, headers, key="S-1"):
+    board = client.get(f"/api/projects/{shop['pid']}/board", headers=headers).json()
+    for column in board["columns"]:
+        for card in column["tickets"]:
+            if card["key"] == key:
+                return card
+    raise AssertionError(key + " is not on the board")
+
+
+def test_review_wait_says_when_no_connected_agent_can_do_the_test(client, shop):
+    a, b = shop["alice"]["h"], shop["bob"]["h"]
+    db = open_database()
+    try:
+        db.execute("UPDATE tickets SET status = 'in_review', ci_state = 'passed', claim_user_id = NULL, claim_run_id = '', "
+                   "reviewer_user_id = NULL, author_user_id = :u, test_needs = 'browser' WHERE ticket_key = 'S-1'",
+                   {"u": shop["alice"]["id"]})
+    finally:
+        db.close()
+    # Older trun sends no can: able to do none. Only the author is connected, and cannot use a browser.
+    assert client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude", "kinds": ["implement"]},
+                       headers=a).status_code == 204
+    wait = _board_card(client, shop, a)["review_wait"]
+    assert wait.startswith("Waiting for a reviewer that can use a browser. No connected agent can.")
+    assert "only alice" not in wait
+    assert client.get("/api/tickets/S-1", headers=a).json()["ticket"]["review_wait"] == wait
+
+    # The same author can do the test: the old message still shows.
+    assert client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude", "kinds": ["implement"],
+                                               "can": ["browser"]}, headers=a).status_code == 204
+    wait = _board_card(client, shop, a)["review_wait"]
+    assert wait == "Waiting for a reviewer: only alice's agent is connected, so it reviews its own pull request next."
+    assert client.get("/api/tickets/S-1", headers=a).json()["ticket"]["review_wait"] == wait
+
+    # Another member is connected but cannot use a browser either, and the author cannot either.
+    assert client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude", "kinds": ["implement"]},
+                       headers=a).status_code == 204
+    assert client.post("/api/jobs/next", json={"machine": "box", "agent": "codex", "kinds": ["implement"]},
+                       headers=b).status_code == 204
+    wait = _board_card(client, shop, a)["review_wait"]
+    assert wait.startswith("Waiting for a reviewer that can use a browser. No connected agent can.")
+
+    # Bob can: a free agent takes it.
+    assert client.post("/api/jobs/next", json={"machine": "box", "agent": "codex", "kinds": ["implement"],
+                                               "can": ["browser"]}, headers=b).status_code == 204
+    wait = _board_card(client, shop, a)["review_wait"]
+    assert wait == "Waiting for a reviewer: the next free agent takes it."

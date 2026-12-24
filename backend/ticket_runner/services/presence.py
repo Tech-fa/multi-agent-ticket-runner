@@ -26,17 +26,29 @@ def _stamp(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).isoformat(timespec="seconds")
 
 
+def _can_text(can: list[str] | None) -> str:
+    from .tickets import TEST_NEEDS
+
+    if not isinstance(can, (list, tuple)):
+        return ""
+    wanted = {str(c).strip().lower() for c in can}
+    return ",".join(n for n in TEST_NEEDS if n in wanted)
+
+
 def seen(db: Connection, user_id: int, machine: str, agent: str, now: datetime, *,
-         project_id: int | None = None, state: str | None = None) -> None:
-    """Mark the agent as seen now. project_id and state are kept as they were when not given (a heartbeat)."""
+         project_id: int | None = None, state: str | None = None, can: list[str] | None = None) -> None:
+    """Mark the agent as seen now. project_id, state and can are kept as they were when not given (a heartbeat).
+    An older trun that sends no `can` is stored as able to do none, as when jobs are handed out."""
     params = {"u": int(user_id), "m": machine, "a": agent, "p": int(project_id or 0), "s": state or READY,
+              "c": _can_text(can) if can is not None or state is not None else "",
               "now": _stamp(now)}
     if state is None:  # a heartbeat: only the time changes
         update = "last_seen = excluded.last_seen"
     else:
-        update = "last_seen = excluded.last_seen, project_id = excluded.project_id, state = excluded.state"
-    db.execute(f"""INSERT INTO agent_presence (user_id, machine, agent, project_id, state, last_seen)
-                   VALUES (:u, :m, :a, :p, :s, :now)
+        update = ("last_seen = excluded.last_seen, project_id = excluded.project_id, state = excluded.state, "
+                  "can = excluded.can")
+    db.execute(f"""INSERT INTO agent_presence (user_id, machine, agent, project_id, state, can, last_seen)
+                   VALUES (:u, :m, :a, :p, :s, :c, :now)
                    ON CONFLICT (user_id, machine, agent) DO UPDATE SET {update}""", params)
 
 
@@ -71,11 +83,13 @@ def project_agents(db: Connection, project_id: int, now: datetime | None = None)
             agents[(int(row["user_id"]), row["machine"], row["agent"])] = {
                 "user_id": int(row["user_id"]), "login": str(row["login"]), "machine": str(row["machine"]),
                 "agent": str(row["agent"]), "state": "limited" if row["state"] == BUDGET else "idle", "jobs": [],
-                "last_seen": str(row["last_seen"])}
+                "last_seen": str(row["last_seen"]),
+                "can": [n for n in str(row.get("can") or "").split(",") if n]}
     for r in runs:
         key = (int(r["user_id"]), r["machine"], r["agent"])
         entry = agents.setdefault(key, {"user_id": key[0], "login": str(r["login"]), "machine": str(r["machine"]),
-                                        "agent": str(r["agent"]), "state": "idle", "jobs": [], "last_seen": ""})
+                                        "agent": str(r["agent"]), "state": "idle", "jobs": [], "last_seen": "",
+                                        "can": []})
         entry["state"] = "active"
         entry["jobs"].append({"kind": str(r["kind"]),
                               "key": str(r["ticket_key"] or "") or ("draft " + str(r["draft_id"] or ""))})

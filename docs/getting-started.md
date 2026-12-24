@@ -58,7 +58,10 @@ pipx install "git+https://github.com/Tech-fa/multi-agent-ticket-runner.git#subdi
   trun login https://tickets.example.com
   trun github                    # checks gh and lets git use it
   trun agent claude              # or cursor, or codex
-  trun can browser               # optional: your agent can drive a browser (also desktop, mobile)
+  trun work                      # finds a browser tool by itself; `trun can` shows the answer
+  # trun can browser             # optional: force browser (needed for desktop, mobile, or a built-in browser)
+  # trun can --none              # this machine reviews only tickets that need nothing extra
+  # trun can --auto              # forget a previous choice and find a browser again
   ```
 - **curl:** the first token comes from the web app or `trun login`. With one you can make more, list and revoke
   them:

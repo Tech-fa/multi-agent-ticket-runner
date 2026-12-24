@@ -306,16 +306,25 @@ def agent(name: str = typer.Argument(..., help="claude, cursor or codex"),
 
 @app.command()
 def can(abilities: Optional[List[str]] = typer.Argument(None, help="browser, desktop and/or mobile."),
-        none: bool = typer.Option(False, "--none", help="This agent can do none of them.")) -> None:
+        none: bool = typer.Option(False, "--none", help="This agent can do none of them."),
+        auto: bool = typer.Option(False, "--auto", help="Find a browser by itself at start (forget a previous choice).")) -> None:
     """Say what the agent on this machine can do for a hands-on review test. A ticket can need a browser, a
     desktop app or a mobile simulator to be tested; its review goes only to a machine that can. Without
-    arguments, show the current setting."""
+    arguments, show the current answer and whether it was found by itself or set here. Desktop and mobile stay
+    manual: set the whole list. `--auto` goes back to finding a browser at start."""
     cfg = config.load()
-    if none and abilities:
-        fail("Pass abilities or --none, not both.")
+    if sum(bool(x) for x in (none, auto, bool(abilities))) > 1:
+        fail("Pass abilities, --none or --auto, one of them.")
+    if auto:
+        cfg.pop("can", None)
+        config.save(cfg)
+        say("This agent finds a browser by itself when trun starts.")
+        return
     if not none and not abilities:
-        current = config.abilities(cfg)
-        say("This agent can: " + (", ".join(current) if current else "none of " + ", ".join(config.ABILITIES)) + ".")
+        current, source, found = _resolve_can(cfg)
+        origin = "set by you" if source == "set" else ("found by itself" + (f": {found}" if found else ""))
+        say("This agent can: " + (", ".join(current) if current else "none of " + ", ".join(config.ABILITIES))
+            + f" ({origin}).")
         for name, what in config.ABILITIES.items():
             say(f"  {name}: {what}")
         return
@@ -365,8 +374,30 @@ def _settings(cfg: dict, keep: bool) -> jobrun.Settings:
         quiet_seconds=float(cfg.get("quiet_seconds") or 300), max_minutes=float(cfg.get("max_minutes") or 60), keep=keep,
         heartbeat_seconds=float(cfg.get("heartbeat_seconds") or jobrun.HEARTBEAT_SECONDS),
         log_seconds=float(cfg.get("log_seconds") or jobrun.LOG_SECONDS),
-        can=config.abilities(cfg),
+        can=config.abilities(cfg) if config.can_is_set(cfg) else [],
     )
+
+
+def _resolve_can(cfg: dict) -> tuple[list[str], str, str]:
+    """(can list, "set" or "found", browser server name). A person's `can` wins; otherwise ask the agent."""
+    if config.can_is_set(cfg):
+        return config.abilities(cfg), "set", ""
+    name = str(cfg.get("agent") or "claude")
+    if name not in config.AGENTS:
+        return [], "found", ""
+    s = config.agent_settings(cfg, name)
+    binary = adapters.adapter(name).find_bin(str(s.get("bin") or ""))
+    if binary is None:
+        return [], "found", ""
+    found = adapters.detect_browser(name, binary, env={**gh.job_env(), **adapters.adapter(name).env()})
+    return (["browser"] if found else []), "found", found
+
+
+def browser_start_line(can: list[str], found: str = "") -> str:
+    if "browser" in can:
+        return f"Browser tests: yes (found {found})." if found else "Browser tests: yes."
+    return ('Browser tests: no. Reviews that need a browser go to someone else. Add a browser tool to your agent '
+            'and start trun again, or run "trun can browser" if it already has one.')
 
 
 def _job_models(settings: jobrun.Settings) -> dict[str, str]:
@@ -415,6 +446,7 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
     except ApiError as e:
         _api_error(e)
     work_project = choose_work_project(projects, project)
+    settings.can, can_source, browser_found = _resolve_can(cfg)
     project_id = int(work_project.get("id") or 0)
     parallel = int(at_a_time or cfg.get("at_a_time") or 1)
     kinds = _kinds(tickets_only, reviews_only)
@@ -441,6 +473,7 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
     model_bit = config.work_model_bit(config.agent_settings(cfg, settings.agent))
     say(f"trun work: {settings.agent}{model_bit} on {settings.machine}, project {work_project.get('name')} ({slug}), "
         f"{parallel} at a time, server {api.server}. Ctrl-C stops.")
+    say(browser_start_line(settings.can, browser_found if can_source == "found" else ""))
     try:
         while not stop.is_set():
             running = [t for t in running if t.is_alive()]
@@ -548,6 +581,7 @@ def next_job(project: Optional[str] = typer.Option(None, "--project", help="Only
     cfg = config.load()
     api = api_from_config(cfg)
     settings = _settings(cfg, keep=True)
+    settings.can, _, _ = _resolve_can(cfg)
     project_id = _work_project_id(api, project)
     if project_id is not None:
         budget = read_budget(api, project_id)

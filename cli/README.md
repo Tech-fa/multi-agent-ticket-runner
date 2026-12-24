@@ -39,8 +39,8 @@ trun does not update itself when it runs from a source checkout (pull and `pip i
 trun login https://tickets.example.com   # shows a code; approve it in the browser
 trun github                              # checks gh; offers `gh auth setup-git`
 trun agent claude                        # or cursor, or codex
-trun can browser                         # optional: what your agent can test by hand (browser, desktop, mobile)
-trun work                                # take jobs until Ctrl-C
+trun work                                # take jobs until Ctrl-C; finds a browser tool by itself
+trun can                                 # optional: show what it found, or set desktop/mobile by hand
 ```
 
 ## Commands
@@ -50,7 +50,7 @@ trun work                                # take jobs until Ctrl-C
 | `trun login <server> [--machine NAME] [--no-browser]` | Device flow: `POST /api/device/start`, prints the code and the URL, opens the browser, polls `/api/device/token`, stores the API token. |
 | `trun logout` | Revokes this machine's token on the server when it can, and forgets it locally. |
 | `trun github [--yes]` | Checks that `gh` is installed and `gh auth status` is OK, shows the GitHub login, and offers `gh auth setup-git` so plain git over https uses gh's login. |
-| `trun can [browser] [desktop] [mobile] \| --none` | What the agent on this machine can do for a hands-on review test. A ticket can need a browser, a desktop app or a mobile simulator to be tested; its review is offered only to a machine that can. No arguments: show the setting. Default: none, so this machine reviews only tickets that need nothing extra. |
+| `trun can [browser] [desktop] [mobile] \| --none \| --auto` | What the agent on this machine can do for a hands-on review test. A ticket can need a browser, a desktop app or a mobile simulator to be tested; its review is offered only to a machine that can. With no `can` in config.toml, `trun work` and `trun next` ask the agent which MCP servers it has (about 15 s, no prompt) and add `browser` when a connected server can open a page and click, or is a known browser server such as `chrome-devtools` or `playwright` when the actions cannot be listed. A person's `can` always wins. `--none`: none of them. `--auto`: remove `can` and find a browser again. No arguments: show the current answer and whether it was found by itself or set here. Desktop and mobile stay manual: set the whole list. |
 | `trun agent claude\|cursor\|codex [--bin PATH] [--model NAME] [--review-model NAME] [--show] [--list-models] [--yes]` | Sets the default agent and checks its binary. `--model` is used for implement and draft jobs; `--review-model` for reviews (falls back to `--model`). Pass an empty value (`--model ""`) to clear. `--show` prints the command line trun uses (and a separate line for reviews when the model differs). `trun agent cursor --list-models` lists Cursor model names. The first time on a machine it shows the unattended-permissions warning (below) and asks you to confirm. |
 | `trun work [--project ID\|slug\|name] [--tickets-only\|--reviews-only] [--at-a-time N] [--once] [--keep] [--yes]` | The loop (below). Without `--project`, trun asks which project this session is for (or picks the only one). `--tickets-only` takes implementations, drafts and merges; `--reviews-only` reviews and merges. `--keep` gives each job a workspace of its own and keeps it, for debugging. `--yes` accepts the unattended-permissions warning without asking (for a service). |
 | `trun next [--project ID\|slug\|name]` | Interactive: claims one job, prepares the workspace exactly like `work`, prints the brief and the workspace path, and exits. Your own agent session does the work. Exit code 3 when your token budget is reached (below). |
@@ -97,7 +97,8 @@ same answer: use it in a service unit or a script, after you have read the warni
 
 ## `trun work`
 
-It asks `POST /api/jobs/next` with this machine's name and the agent. Nothing to do (204): it waits 30 s, then
+It asks `POST /api/jobs/next` with this machine's name, the agent, and `can` (found at start, or the `can` you
+set). It prints `Browser tests: yes (found chrome-devtools).` or that no browser was found. Nothing to do (204): it waits 30 s, then
 longer each time, up to 5 minutes. It runs up to `--at-a-time` jobs at once (default 1), each in its own thread.
 Ctrl-C stops taking jobs, stops the running agents, gives their jobs back ("Stopped by the user") and cleans up.
 
@@ -181,7 +182,7 @@ at_a_time = 1
 quiet_seconds = 300
 max_minutes = 60
 accepted_unattended = true  # you confirmed the unattended-permissions warning (or ran with --yes)
-can = ["browser"]           # `trun can`: hands-on review tests this agent can do (browser, desktop, mobile)
+# can = ["browser"]         # missing: find a browser at start. Set by `trun can`; `--none` writes []; `--auto` removes it.
 
 [agents.claude]
 bin = "/opt/homebrew/bin/claude"   # default: found on PATH

@@ -97,6 +97,13 @@ def fake_agent(bin_dir: Path, name: str, body: str) -> Path:
     """A fake agent CLI: a Python script with `prompt` (claude's -p value, else the last argument) and `emit(event)`."""
     return executable(bin_dir / name, f"#!{sys.executable}\n" + textwrap.dedent("""\
         import json, os, subprocess, sys, time
+        args = sys.argv[1:]
+        if args[:2] == ["mcp", "list"] or args[:3] == ["mcp", "list", "--json"]:
+            print("[]" if "--json" in args else "No MCP servers configured.")
+            sys.exit(0)
+        if args[:2] == ["mcp", "list-tools"]:
+            print("Failed to list tools", file=sys.stderr)
+            sys.exit(1)
         prompt = sys.argv[sys.argv.index("-p") + 1] if "-p" in sys.argv[1:-1] else sys.argv[-1]
         def emit(event):
             print(json.dumps(event) if not isinstance(event, str) else event, flush=True)

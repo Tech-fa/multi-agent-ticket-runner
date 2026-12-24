@@ -16,13 +16,23 @@ or plain text, shown as a note.
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
+import signal
+import subprocess
+import time
+from pathlib import Path
 from typing import Any
 
 from .log_scrub import scrub_host_paths
 
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
 MAX_ARG_PROMPT = 100_000  # longer briefs are passed as "read brief.md" (argv limits)
+BROWSER_CHECK_SECONDS = 15.0  # `trun work` / `trun next`: ask the agent for its MCP servers, then stop
+KNOWN_BROWSER_SERVERS = ("chrome-devtools", "playwright")
+_OPEN_PAGE = re.compile(r"(navigate|new[_-]?page|open[_-]?page|goto)", re.I)
+_CLICK = re.compile(r"(^|[_-])click$", re.I)
 
 
 def _loads(line: str) -> dict | None:
@@ -96,6 +106,27 @@ class Adapter:
     def env(self) -> dict[str, str]:
         return {}
 
+    # --- MCP servers (browser check at start; list commands only, never a prompt) -----------------------------
+
+    def mcp_list_argv(self, binary: str) -> list[str]:
+        raise NotImplementedError
+
+    def mcp_tools_argv(self, binary: str, server: str) -> list[str] | None:
+        """The command that lists one server's actions, or None when this agent cannot."""
+        return None
+
+    def parse_mcp_servers(self, text: str) -> list[tuple[str, str]] | None:
+        """[(name, status)] with status ready, failed, unchecked or listed. None: output not understood."""
+        raise NotImplementedError
+
+    def parse_mcp_tools(self, text: str) -> list[str] | None:
+        """Action names, or None when the output is not understood."""
+        return None
+
+    def mcp_retry_from_home(self, servers: list[tuple[str, str]]) -> bool:
+        """Claude does not health-check user servers in a folder it does not trust."""
+        return False
+
     # --- the output -----------------------------------------------------------------------------------------
 
     def feed(self, line: str) -> list[str]:
@@ -127,6 +158,15 @@ class ClaudeAdapter(Adapter):
 
     def argv(self, binary: str, prompt: str, flags: list[str] | None = None, extra: list[str] | None = None) -> list[str]:
         return [binary, "-p", prompt, *(self.default_flags if flags is None else flags), *(extra or [])]
+
+    def mcp_list_argv(self, binary: str) -> list[str]:
+        return [binary, "mcp", "list"]
+
+    def parse_mcp_servers(self, text: str) -> list[tuple[str, str]] | None:
+        return _parse_claude_mcp_list(text)
+
+    def mcp_retry_from_home(self, servers: list[tuple[str, str]]) -> bool:
+        return any(status == "unchecked" for _, status in servers)
 
     def feed(self, line: str) -> list[str]:
         event = _loads(line)
@@ -228,6 +268,18 @@ class CursorAdapter(Adapter):
     def argv(self, binary: str, prompt: str, flags: list[str] | None = None, extra: list[str] | None = None) -> list[str]:
         return [binary, "-p", *(self.default_flags if flags is None else flags), *(extra or []), prompt]
 
+    def mcp_list_argv(self, binary: str) -> list[str]:
+        return [binary, "mcp", "list"]
+
+    def mcp_tools_argv(self, binary: str, server: str) -> list[str] | None:
+        return [binary, "mcp", "list-tools", server]
+
+    def parse_mcp_servers(self, text: str) -> list[tuple[str, str]] | None:
+        return _parse_cursor_mcp_list(text)
+
+    def parse_mcp_tools(self, text: str) -> list[str] | None:
+        return _parse_cursor_mcp_tools(text)
+
     def feed(self, line: str) -> list[str]:
         event = _loads(line)
         if event is None:
@@ -284,6 +336,12 @@ class CodexAdapter(Adapter):
 
     def argv(self, binary: str, prompt: str, flags: list[str] | None = None, extra: list[str] | None = None) -> list[str]:
         return [binary, "exec", *(self.default_flags if flags is None else flags), *(extra or []), prompt]
+
+    def mcp_list_argv(self, binary: str) -> list[str]:
+        return [binary, "mcp", "list", "--json"]
+
+    def parse_mcp_servers(self, text: str) -> list[tuple[str, str]] | None:
+        return _parse_codex_mcp_list(text)
 
     def _set(self, u: dict) -> dict:
         cached = _int(u.get("cached_input_tokens"))
@@ -354,3 +412,215 @@ def prompt_for(brief: str, brief_path: str) -> str:
         return brief
     return (f"Your full instructions are in the file {brief_path} (too long to pass here). Read all of it first, "
             "then do exactly what it says, including the final `trun report` command.")
+
+
+# --- browser MCP check ---------------------------------------------------------------------------------------
+
+def known_browser_server(name: str) -> bool:
+    lowered = name.strip().lower()
+    return any(known in lowered for known in KNOWN_BROWSER_SERVERS)
+
+
+def tools_can_browse(names: list[str]) -> bool:
+    """True when the actions include opening a page and clicking."""
+    return any(_OPEN_PAGE.search(n) for n in names) and any(_CLICK.search(n) for n in names)
+
+
+def _parse_cursor_mcp_list(text: str) -> list[tuple[str, str]] | None:
+    """cursor-agent 2026.12.23: `chrome-devtools: ready` or `<name>: Error: Connection failed`."""
+    if "no mcp servers configured" in text.lower():
+        return []
+    servers: list[tuple[str, str]] = []
+    saw = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if ":" not in line:
+            return None
+        name, _, rest = line.partition(":")
+        name, rest = name.strip(), rest.strip().lower()
+        if not name:
+            return None
+        saw = True
+        if rest == "ready" or rest.startswith("ready"):
+            servers.append((name, "ready"))
+        elif "fail" in rest or "error" in rest or "disabled" in rest:
+            servers.append((name, "failed"))
+        else:
+            servers.append((name, "listed"))
+    return servers if saw or not text.strip() else None
+
+
+def _parse_cursor_mcp_tools(text: str) -> list[str] | None:
+    """One `- click (…)` line per action (cursor-agent mcp list-tools)."""
+    names: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("- "):
+            token = line[2:].split("(", 1)[0].strip()
+            if token:
+                names.append(token)
+    if names:
+        return names
+    if "Tools for " in text or text.strip() == "":
+        return []
+    return None
+
+
+def _parse_claude_mcp_list(text: str) -> list[tuple[str, str]] | None:
+    """claude 2.1.358: `name: command - ✔ Connected`, `✘ Failed to connect`, or `Not checked`."""
+    stripped = text.strip()
+    if not stripped:
+        return None
+    if "no mcp servers configured" in stripped.lower():
+        return []
+    servers: list[tuple[str, str]] = []
+    understood = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.lower().startswith("checking mcp"):
+            if line:
+                understood = True
+            continue
+        if ":" not in line:
+            continue
+        name, _, rest = line.partition(":")
+        name, rest = name.strip(), rest.strip()
+        if not name:
+            continue
+        low = rest.lower()
+        if "not checked" in low:
+            servers.append((name, "unchecked"))
+            understood = True
+        elif "failed to connect" in low or "connection error" in low or "✘" in rest:
+            servers.append((name, "failed"))
+            understood = True
+        elif "connected" in low and "failed" not in low:
+            servers.append((name, "ready"))
+            understood = True
+        elif "pending approval" in low or "needs authentication" in low or "disabled" in low:
+            servers.append((name, "failed"))
+            understood = True
+        else:
+            servers.append((name, "listed"))
+            understood = True
+    return servers if understood else None
+
+
+def _parse_codex_mcp_list(text: str) -> list[tuple[str, str]] | None:
+    """codex 0.44.0 `mcp list --json`: a JSON list of configured servers, with no health field."""
+    stripped = text.strip()
+    if not stripped:
+        return None
+    try:
+        data = json.loads(stripped)
+    except ValueError:
+        return None
+    if not isinstance(data, list):
+        return None
+    servers: list[tuple[str, str]] = []
+    for item in data:
+        if not isinstance(item, dict):
+            return None
+        name = str(item.get("name") or "").strip()
+        if not name:
+            return None
+        status = "listed"
+        for key in ("status", "state", "health"):
+            value = str(item.get(key) or "").strip().lower()
+            if not value:
+                continue
+            if value in ("ready", "connected", "ok", "running"):
+                status = "ready"
+            elif "fail" in value or "error" in value or value in ("disabled",):
+                status = "failed"
+        if item.get("enabled") is False:
+            status = "failed"
+        servers.append((name, status))
+    return servers
+
+
+def _run_list(argv: list[str], env: dict[str, str], cwd: str | None, deadline: float) -> str | None:
+    """Stdout of a list command, or None on error, time-out or a non-zero exit. Never raises. Stderr is dropped."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    try:
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                env=env, cwd=cwd, start_new_session=True, text=True)
+    except OSError:
+        return None
+    try:
+        out, _ = proc.communicate(timeout=remaining)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+        proc.communicate()
+        return None
+    if proc.returncode != 0:
+        return None
+    return out or ""
+
+
+def detect_browser(agent: str, binary: str, env: dict[str, str] | None = None,
+                   timeout: float | None = None, cwd: str | None = None) -> str:
+    """The name of a working browser MCP server, or "" when there is none.
+
+    Uses only the agent's own list commands. An error, a time-out or output that is not understood means no
+    browser. The raw output is never returned: it can hold server addresses with tokens in them."""
+    try:
+        ad = adapter(agent)
+    except ValueError:
+        return ""
+    deadline = time.monotonic() + max(0.1, float(BROWSER_CHECK_SECONDS if timeout is None else timeout))
+    run_env = dict(os.environ if env is None else env)
+    start_cwd = cwd if cwd is not None else os.getcwd()
+    listed = _run_list(ad.mcp_list_argv(binary), run_env, start_cwd, deadline)
+    if listed is None:
+        return ""
+    servers = ad.parse_mcp_servers(listed)
+    if servers is None:
+        return ""
+    if ad.mcp_retry_from_home(servers):
+        home = str(Path.home())
+        if home and home != start_cwd:
+            again = _run_list(ad.mcp_list_argv(binary), run_env, home, deadline)
+            if again is not None:
+                parsed = ad.parse_mcp_servers(again)
+                if parsed is not None:
+                    servers = _merge_servers(servers, parsed)
+    for name, status in servers:
+        if status in ("failed", "unchecked"):
+            continue
+        tools_argv = ad.mcp_tools_argv(binary, name)
+        if tools_argv is not None and status in ("ready", "listed"):
+            tools_out = _run_list(tools_argv, run_env, start_cwd, deadline)
+            if tools_out is not None:
+                tools = ad.parse_mcp_tools(tools_out)
+                if tools is not None:
+                    if tools_can_browse(tools):
+                        return name
+                    continue  # actions listed: decide by them, not by the name
+        # Claude must be Connected. Codex 0.44.0 only lists what is configured, so a known name is enough.
+        if known_browser_server(name) and (status == "ready" or (status == "listed" and ad.name == "codex")):
+            return name
+        if known_browser_server(name) and status == "listed" and ad.mcp_tools_argv(binary, name) is not None:
+            return name  # Cursor listed the server but listing its actions failed
+    return ""
+
+
+def _merge_servers(first: list[tuple[str, str]], second: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Prefer a checked status over Not checked when Claude is listed from two folders."""
+    rank = {"ready": 3, "listed": 2, "failed": 1, "unchecked": 0}
+    best: dict[str, str] = {}
+    order: list[str] = []
+    for name, status in [*first, *second]:
+        if name not in best:
+            order.append(name)
+            best[name] = status
+        elif rank.get(status, 0) > rank.get(best[name], 0):
+            best[name] = status
+    return [(name, best[name]) for name in order]

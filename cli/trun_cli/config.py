@@ -9,8 +9,8 @@ config.toml:
     max_minutes = 60            # a job running longer: stop it and report need-help
     token_id = 12               # the server's id of this machine's API token (for logout)
     accepted_unattended = true  # you confirmed the warning: agents run with permission prompts off (`--yes` sets it too)
-    can = ["browser"]           # what the agent here can do for a hands-on review test (`trun can`): browser,
-                                # desktop, mobile. A review whose ticket needs more goes to another machine.
+    can = ["browser"]           # set by `trun can`: hands-on review tests this agent can do. Missing: trun finds
+                                # a browser by itself at start. Empty (`trun can --none`): none of them.
 
     [agents.claude]
     bin = "/usr/local/bin/claude"   # default: found on PATH
@@ -50,8 +50,13 @@ ABILITIES = {
 }
 
 
+def can_is_set(cfg: dict[str, Any]) -> bool:
+    """True when a person set `can` (`trun can browser` or `trun can --none`). Missing means automatic."""
+    return "can" in cfg
+
+
 def abilities(cfg: dict[str, Any]) -> list[str]:
-    """The `can` list of config.toml, known names only, in ABILITIES order."""
+    """The `can` list of config.toml, known names only, in ABILITIES order. Missing or empty: none."""
     raw = cfg.get("can")
     chosen = {str(c).strip().lower() for c in raw} if isinstance(raw, list) else set()
     return [name for name in ABILITIES if name in chosen]

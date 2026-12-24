@@ -77,11 +77,17 @@ POST /api/jobs/next ──► 200 job (or 204: nothing to do; wait and ask again
 
 `kinds` narrows it: `{"kinds": ["review", "merge"]}` for a reviews-only machine (`trun work --reviews-only`).
 
-`can` says what the agent can do for a hands-on review test: `{"can": ["browser"]}` (`trun can browser`). The
-names are `browser`, `desktop` and `mobile`; unknown ones are ignored. A ticket can need some of them
-(`test_needs`, set in the ticket form, optional), with its own instructions (`test_instructions`); its review is
-offered only to an agent that can do all of them, and the review brief carries the instructions. Without `can`
-(an older trun) an agent reviews only tickets that need nothing extra. A ticket nobody can test waits in review.
+`can` says what the agent can do for a hands-on review test: `{"can": ["browser"]}`. The names are `browser`,
+`desktop` and `mobile`; unknown ones are ignored. A ticket can need some of them (`test_needs`, set in the
+ticket form, optional), with its own instructions (`test_instructions`); its review is offered only to an agent
+that can do all of them, and the review brief carries the instructions. Without `can` (an older trun) an agent
+reviews only tickets that need nothing extra. A ticket nobody can test waits in review.
+
+`trun` fills `can` by itself when it starts, unless a person set `can` in `config.toml` (`trun can browser`,
+`trun can --none`). It asks the chosen agent which MCP servers it has, with that agent's list commands only
+(no prompt, about 15 seconds). A connected server that can open a page and click counts as `browser`. When the
+agent cannot list the actions, a known name such as `chrome-devtools` or `playwright` is the fallback.
+`trun can --auto` removes the key and goes back to that check. Desktop and mobile stay manual.
 
 `model` and `review_model` (optional, at most 100 characters) are the models this agent will use. The server
 stores them on the run so the board can show which model is working on the ticket. A later usage report may
