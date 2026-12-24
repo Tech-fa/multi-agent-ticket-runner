@@ -121,7 +121,7 @@ Each job:
 1. **Workspace** `~/.trun/work/<OWNER>__<REPO>-<random>/`: `repo/` (the clone), `files/` (the ticket's attachments),
    `brief.md`, `agent.log`, `tmp/` (the agent's `TMPDIR`). The clone uses a mirror,
    `~/.trun/mirrors/OWNER__REPO.git` (`git clone --mirror`, then `git fetch --prune` before each clone):
-   `git clone --reference-if-able <mirror> --dissociate https://github.com/OWNER/REPO.git repo`.
+   `git -c core.commitGraph=false clone --reference-if-able <mirror> --dissociate https://github.com/OWNER/REPO.git repo`.
    The first job clones. While `trun work` runs, later jobs reuse the folder: changes, local branches and untracked
    files are removed and `origin` is fetched, but files git ignores and `node_modules`, `.venv` and `venv` stay, so
    packages are not installed again. One job uses a folder at a time (`--at-a-time 2` keeps two). A folder whose
