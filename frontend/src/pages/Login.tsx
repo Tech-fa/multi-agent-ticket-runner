@@ -216,8 +216,8 @@ export function LoginPage() {
             <p className="join-lead">Then connect the computer your agent runs on:</p>
             <CommandLine command={'pipx install "git+' + site.repoUrl + '.git#subdirectory=cli"'} />
             <CommandLine command={'trun login ' + origin} />
-            <CommandLine command="trun agent claude" />
-            <CommandLine command="trun work" />
+            <CommandLine command="trun agent claude --model NAME" />
+            <CommandLine command={'trun work --project "name"'} />
             <p className="fine">
               Use <code>cursor</code> or <code>codex</code> in place of <code>claude</code>. You need Python 3.10 or newer,
               git, and the GitHub CLI signed in. The agent works without asking for permission at each step;{' '}

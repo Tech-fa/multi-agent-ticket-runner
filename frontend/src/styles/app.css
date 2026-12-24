@@ -339,6 +339,7 @@ dialog.modal .modal-body > p { margin: 0; }
     position: static;
     max-height: none;
     overflow: visible;
+    min-width: 0;
 }
 .panel h2 { margin: 0; font-size: 1rem; }
 .panel p { margin: 0; }
@@ -555,11 +556,14 @@ a.button-link.secondary-link:hover { background: var(--bg); }
 .connect-needs { margin: 0; padding-left: 1.15rem; }
 .connect-agents { display: flex; flex-wrap: wrap; gap: 0.75rem 1.1rem; }
 .connect-agents .check { display: flex; align-items: center; gap: 0.4rem; }
-.connect-commands { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+.connect-commands { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; min-width: 0; }
+.connect-commands > li { min-width: 0; }
 .copy-command {
     display: flex;
     align-items: stretch;
     gap: 0;
+    min-width: 0;
+    max-width: 100%;
     border: 1px solid var(--line);
     border-radius: var(--radius-sm);
     background: var(--column);

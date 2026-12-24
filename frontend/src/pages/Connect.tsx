@@ -35,8 +35,8 @@ export function ConnectPage() {
     TRUN_FROM_GITHUB,
     'trun login ' + server,
     'trun github',
-    'trun agent ' + agent,
-    'trun work',
+    'trun agent ' + agent + ' --model NAME',
+    'trun work --project "name"',
   ]
 
   return (
@@ -81,6 +81,7 @@ export function ConnectPage() {
               <li key={command}><CopyCommand command={command} /></li>
             ))}
           </ol>
+          <p className="hint"><code>--model</code> is optional. Replace <code>NAME</code> with a model, and <code>"name"</code> with your project name.</p>
         </section>
         <details className="panel other-ways">
           <summary>Other ways</summary>
