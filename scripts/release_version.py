@@ -21,7 +21,9 @@ than the latest tag, or that was already released with other content.
 The Image workflow already runs --write before docker build. On that workflow, --write waits until the
 GitHub Release cli-v<cli version> exists, downloads that wheel and SHA256SUMS into cli/published/, and
 refuses a checksum mismatch. deploy/Dockerfile copies that file into the image, so the server serves the
-same bytes the release published. Progress goes to stderr: stdout is teed into GITHUB_OUTPUT.
+same bytes the release published. The staged directory also gets a marker so the Docker build refuses to
+build a second wheel when the published file is missing. Progress goes to stderr: stdout is teed into
+GITHUB_OUTPUT.
 """
 
 from __future__ import annotations
@@ -125,9 +127,17 @@ def _published_sha256(sums: str, wheel_name: str) -> str:
     raise SystemExit(f"SHA256SUMS has no SHA-256 for {wheel_name}")
 
 
+def _stage_published_cli_wheel() -> bool:
+    """The official Image workflow stages the GitHub release wheel; other --write callers do not."""
+    flag = (os.environ.get("STAGE_PUBLISHED_CLI_WHEEL") or "").strip().lower()
+    if flag in ("1", "true", "yes"):
+        return True
+    return os.environ.get("GITHUB_WORKFLOW") == "Image"
+
+
 def stage_published_cli_wheel(root: Path, version: str) -> None:
     """On the Image workflow, wait for cli-v<version> and stage that wheel for the Docker build."""
-    if os.environ.get("GITHUB_WORKFLOW") != "Image":
+    if not _stage_published_cli_wheel():
         return
     if not (root / ".github" / "workflows" / "cli-release.yml").is_file():
         return
@@ -161,6 +171,9 @@ def stage_published_cli_wheel(root: Path, version: str) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     (dest / wheel_name).write_bytes(wheel_bytes)
     (dest / "SHA256SUMS").write_bytes(sums_bytes)
+    # The Image workflow already runs docker build after --write. The marker tells the Dockerfile
+    # this is an official image: copy the staged wheel, do not build another one.
+    (dest / ".required").write_text("1\n", encoding="utf-8")
     print(f"staged {wheel_name} from cli-v{version} ({digest})", file=sys.stderr)
 
 

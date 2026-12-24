@@ -80,6 +80,22 @@ def test_the_image_serves_the_staged_release_wheel_when_it_is_present(tmp_path):
     assert "matches the published release" in checked.stdout
 
 
+def test_official_image_refuses_to_build_a_second_wheel_when_none_is_staged(tmp_path):
+    image_cli = tmp_path / "image-cli"
+    _copy_cli(image_cli, image_style=True)
+    published = image_cli / "published"
+    published.mkdir()
+    (published / ".required").write_text("1\n", encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "install_cli_wheel.py"), str(image_cli), str(tmp_path / "dist")],
+        capture_output=True, text=True,
+    )
+    assert done.returncode != 0
+    assert "does not build a second one" in (done.stderr + done.stdout)
+    dist = tmp_path / "dist"
+    assert not dist.exists() or not list(dist.glob("*.whl"))
+
+
 def test_check_cli_wheel_fails_when_the_bytes_differ(tmp_path):
     wheel = tmp_path / "trun-0.1.21-py3-none-any.whl"
     wheel.write_bytes(b"server-wheel")

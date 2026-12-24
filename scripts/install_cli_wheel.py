@@ -3,14 +3,16 @@
 
 When cli/published holds the GitHub release wheel (scripts/release_version.py --write on the Image
 workflow), that file is checked against SHA256SUMS and copied. A mismatch fails the image build, so
-latest and the version tag are not pushed. Otherwise the wheel is built from CLI, as a local or
-self-hosted image does.
+latest and the version tag are not pushed. When cli/published/.required is present (written by --write
+on the Image workflow), a missing staged wheel fails the build instead of building a second one.
+Otherwise the wheel is built from CLI, as a local or self-hosted image does.
 
     python3 scripts/install_cli_wheel.py cli /dist
 """
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -38,6 +40,14 @@ def main() -> None:
             raise SystemExit(checked.returncode)
         shutil.copy2(wheel, dest / wheel.name)
         return
+    required = (published / ".required").is_file() or (
+        (os.environ.get("REQUIRE_PUBLISHED_CLI_WHEEL") or "").strip().lower() in ("1", "true", "yes")
+    )
+    if required:
+        raise SystemExit(
+            f"{published} has no published trun wheel. The official image copies the GitHub release "
+            "file and does not build a second one."
+        )
     subprocess.run(
         [sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-cache-dir", "--wheel-dir", str(dest), str(cli)],
         check=True,

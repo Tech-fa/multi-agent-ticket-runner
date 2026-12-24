@@ -156,6 +156,7 @@ def test_image_write_stages_the_published_cli_wheel(repo, monkeypatch, tmp_path)
         staged = root / "cli" / "published" / wheel_name
         assert staged.read_bytes() == wheel
         assert (root / "cli" / "published" / "SHA256SUMS").is_file()
+        assert (root / "cli" / "published" / ".required").is_file()
         assert hashlib.sha256(staged.read_bytes()).hexdigest() == digest
     finally:
         server.shutdown()
@@ -253,6 +254,33 @@ def test_image_write_times_out_when_the_cli_release_never_appears(repo, monkeypa
         monkeypatch.setenv("CLI_RELEASE_POLL_SECONDS", "0.1")
         with pytest.raises(SystemExit, match="cli-v"):
             release.stage_published_cli_wheel(root, version)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_stage_flag_downloads_the_published_wheel_without_the_workflow_name(repo, monkeypatch):
+    import hashlib
+
+    root, change, merge = repo
+    change(".github/workflows/cli-release.yml", text="name: CLI release\n")
+    merge(["cli/a.py"])
+    version = release.release_version(root, "cli")
+    wheel = b"flag-wheel"
+    digest = hashlib.sha256(wheel).hexdigest()
+    wheel_name = f"trun-{version}-py3-none-any.whl"
+    files = {
+        f"/cli-v{version}/SHA256SUMS": f"{digest}  {wheel_name}\n".encode(),
+        f"/cli-v{version}/{wheel_name}": wheel,
+    }
+    server = _serve_release(files)
+    try:
+        monkeypatch.delenv("GITHUB_WORKFLOW", raising=False)
+        monkeypatch.setenv("STAGE_PUBLISHED_CLI_WHEEL", "1")
+        monkeypatch.setenv("CLI_RELEASE_DOWNLOAD_BASE", f"http://127.0.0.1:{server.server_address[1]}")
+        monkeypatch.setenv("CLI_RELEASE_WAIT_SECONDS", "2")
+        release.stage_published_cli_wheel(root, version)
+        assert (root / "cli" / "published" / wheel_name).read_bytes() == wheel
     finally:
         server.shutdown()
         server.server_close()
