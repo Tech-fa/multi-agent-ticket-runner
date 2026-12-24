@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from . import adapters, approve, config, gh, procs, projconf
+from . import adapters, approve, config, gh, procs, projconf, sandbox
 from .client import Api, ApiError
 from .log_scrub import scrub_host_paths
 from .warm import Pool
@@ -36,6 +36,8 @@ from .workspace import GitError, Workspace, safe_filename
 
 HEARTBEAT_SECONDS = 60.0
 LOG_SECONDS = 5.0
+TOKEN_RENEW_SECONDS = 15 * 60  # ask for a new App token when the current one has less than this left
+_FALLBACK_WARNED: set[int] = set()
 LOG_BATCH_BYTES = 200 * 1024
 COMMAND_TIMEOUT = 30 * 60
 CLEANUP_TIMEOUT = 120
@@ -63,6 +65,7 @@ class Settings:
     heartbeat_seconds: float = HEARTBEAT_SECONDS
     log_seconds: float = LOG_SECONDS
     can: list[str] = field(default_factory=list)  # hands-on review tests this agent can do (config `can`)
+    sandbox: dict = field(default_factory=dict)  # config.toml snapshot for the file sandbox (mode, deny, write)
 
 
 def job_key(job: dict) -> str:
@@ -99,12 +102,16 @@ def read_json(path: Path) -> Any:
 
 
 def run_shell(command: str, cwd: Path, env: dict, log: Path, timeout: float = COMMAND_TIMEOUT,
-              pgids: list[int] | None = None, label: str = "") -> tuple[int, str]:
+              pgids: list[int] | None = None, label: str = "",
+              box: sandbox.Session | None = None) -> tuple[int, str]:
     """A ticket-runner.yml command, in its own process group, output appended to agent.log."""
+    argv = ["/bin/sh", "-c", command]
+    if box is not None:
+        argv = box.wrap(argv, cwd=cwd)
     with open(log, "ab") as out:
         out.write(f"\n$ {command}{'  # ' + label if label else ''}\n".encode())
         out.flush()
-        proc = subprocess.Popen(command, shell=True, cwd=str(cwd), env=env, stdout=out, stderr=subprocess.STDOUT,
+        proc = subprocess.Popen(argv, cwd=str(cwd), env=env, stdout=out, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, start_new_session=True)
         if pgids is not None:
             pgids.append(proc.pid)
@@ -149,22 +156,152 @@ class Released(Exception):
 
 
 class Prepared:
-    def __init__(self, ws: Workspace, cfg: dict, env: dict, notes: list[str], pgids: list[int]) -> None:
+    def __init__(self, ws: Workspace, cfg: dict, env: dict, notes: list[str], pgids: list[int],
+                 box: sandbox.Session | None = None) -> None:
         self.ws = ws
         self.cfg = cfg
         self.env = env
         self.notes = notes
         self.pgids = pgids
+        self.box = box
 
 
-def job_env(ws: Workspace | None, job: dict, gh_token: str) -> dict:
-    env = gh.job_env(gh_token=gh_token)
+def job_env(ws: Workspace | None, job: dict, gh_token: str = "", gh_config_dir: str = "") -> dict:
+    env = gh.job_env(gh_token=gh_token, gh_config_dir=gh_config_dir)
     env["TRUN_RUN_ID"] = str(job["run_id"])
     if ws is not None:
         env["TMPDIR"] = str(ws.tmp)
         env["TRUN_WORKSPACE"] = str(ws.root)
     env["TRUN_HOME"] = str(config.home())
     return env
+
+
+def _parse_expires(value: str) -> float:
+    from datetime import datetime, timezone
+
+    value = (value or "").strip()
+    if value == "":
+        return time.time() + 3600
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return time.time() + 3600
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+class JobToken:
+    """The GitHub token of one job: an App token in GH_CONFIG_DIR, or the person's `gh` token as GH_TOKEN."""
+
+    def __init__(self) -> None:
+        self.token = ""
+        self.expires = 0.0
+        self.app = False
+        self.gh_dir: Path | None = None
+
+    def start(self, api: Api, job: dict, ws: Workspace | None, say: Callable[[str], None]) -> None:
+        kind = str(job.get("kind") or "")
+        if kind not in ("implement", "review", "merge"):
+            self.token = gh.token()
+            api.add_secret(self.token)
+            return
+        try:
+            issued = api.github_token(str(job["run_id"]))
+        except ApiError as e:
+            reason = e.data.get("reason") if isinstance(e.data, dict) else ""
+            if e.status == 409 and reason == "app_read_only":
+                self._fallback(api, job, say)
+                return
+            raise
+        self._install(api, issued, ws)
+
+    def _fallback(self, api: Api, job: dict, say: Callable[[str], None]) -> None:
+        project = job.get("project") or {}
+        pid = int(project.get("id") or 0)
+        name = str(project.get("name") or "this project")
+        repo = str(project.get("github_repo") or "the repository")
+        if pid not in _FALLBACK_WARNED:
+            say("Jobs on " + name + " get your own GitHub token, because the server's GitHub App may only read "
+                + repo + ". Ask the project's owner to allow it to write.")
+            _FALLBACK_WARNED.add(pid)
+        self.token = gh.token()
+        api.add_secret(self.token)
+        self.app = False
+
+    def _install(self, api: Api, issued: dict, ws: Workspace | None) -> None:
+        token = str(issued.get("token") or "")
+        if token == "":
+            raise ApiError(502, "The server did not return a GitHub token.")
+        if ws is None:
+            raise ApiError(500, "A job token needs a workspace folder.")
+        self.gh_dir = ws.gh
+        gh.write_hosts(self.gh_dir, token)
+        api.add_secret(token)
+        self.token = token
+        self.expires = _parse_expires(str(issued.get("expires_at") or ""))
+        self.app = True
+
+    def env(self, ws: Workspace | None, job: dict) -> dict:
+        if self.app and self.gh_dir is not None:
+            return job_env(ws, job, gh_config_dir=str(self.gh_dir))
+        return job_env(ws, job, gh_token=self.token)
+
+    def renew_if_needed(self, api: Api, run_id: str) -> None:
+        if not self.app or self.gh_dir is None:
+            return
+        if self.expires - time.time() >= TOKEN_RENEW_SECONDS:
+            return
+        try:
+            issued = api.github_token(run_id)
+        except ApiError as e:
+            if e.status == 429:
+                return
+            raise
+        self._install(api, issued, Workspace(self.gh_dir.parent))
+
+    def brief_note(self, ws: Workspace) -> str:
+        if not self.app or self.gh_dir is None:
+            return ""
+        folder = str(self.gh_dir)
+        return ("\n\n## GitHub token\n\nThis job uses a short-lived token for this repository only, in `"
+                + folder + "/hosts.yml`. Set `GH_CONFIG_DIR` to `" + folder + "` (`export GH_CONFIG_DIR="
+                + folder + "`) and do not set `GH_TOKEN`. `gh` and `git push` read the file, and trun "
+                "rewrites it when the token is close to ending. Commits keep your name and email from git settings.\n")
+
+
+def renew_interactive(api: Api, entry: dict) -> None:
+    """Renew an interactive job's App token when it has less than 15 minutes left."""
+    ws_root = Path(str(entry.get("workspace") or ""))
+    if not ws_root.is_dir():
+        return
+    ws = Workspace(ws_root)
+    if not (ws.gh / "hosts.yml").is_file():
+        return
+    expires = float(entry.get("github_token_expires") or 0)
+    if not expires:
+        info = read_json(ws.root / "trun.json")
+        if isinstance(info, dict):
+            expires = float(info.get("github_token_expires") or 0)
+    if expires and expires - time.time() >= TOKEN_RENEW_SECONDS:
+        return
+    token = JobToken()
+    token.app = True
+    token.gh_dir = ws.gh
+    token.expires = expires or 0
+    try:
+        token.renew_if_needed(api, str(entry.get("run_id") or ""))
+    except ApiError:
+        return
+    if token.expires:
+        entry["github_token_expires"] = token.expires
+        run_id = str(entry.get("run_id") or "")
+        if run_id:
+            config.put_run(run_id, {"github_token_expires": token.expires})
+        info = read_json(ws.root / "trun.json")
+        if isinstance(info, dict):
+            info["github_token_expires"] = token.expires
+            write_json(ws.root / "trun.json", info)
 
 
 def write_brief(ws: Workspace, job: dict, downloaded: list[Path]) -> str:
@@ -188,8 +325,19 @@ def download_files(api: Api, ws: Workspace, job: dict) -> list[Path]:
     return out
 
 
+def _sandbox_for(ws: Workspace, agent: str, cfg: dict | None = None, repo: str = "") -> sandbox.Session:
+    from .workspace import safe
+
+    snap = cfg if cfg is not None else config.load()
+    mirror = None
+    if repo:
+        mirror = config.mirrors_dir() / (safe(repo.replace("/", "__")) + ".git")
+    return sandbox.Session.for_job(snap, ws.root, agent=agent, mirror=mirror)
+
+
 def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[str], None],
-            reused: bool = False) -> Prepared:
+            reused: bool = False, env: dict | None = None, agent: str = "",
+            sandbox_cfg: dict | None = None) -> Prepared:
     """Clone, check out, read the config, check `requires`, require approval of the project's commands, download
     the files, write the brief, run setup and services.up. Raises Released (after releasing the job) when this
     machine cannot do it."""
@@ -197,7 +345,7 @@ def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[st
     project = job.get("project") or {}
     repo = str(project.get("github_repo") or "")
     base = str(project.get("base_branch") or "main")
-    env = job_env(ws, job, gh_token)
+    env = env if env is not None else job_env(ws, job, gh_token)
     notes: list[str] = []
     pgids: list[int] = []
     try:
@@ -228,23 +376,36 @@ def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[st
         raise _release(api, job, str(e)) from None
     downloaded = download_files(api, ws, job)
     write_brief(ws, job, downloaded)
+    try:
+        box = _sandbox_for(ws, agent or str((sandbox_cfg or {}).get("agent") or config.load().get("agent") or ""),
+                           sandbox_cfg, repo)
+    except sandbox.SandboxError as e:
+        raise _release(api, job, str(e)) from None
     for command in cfg["setup"]:
-        code, out = run_shell(command, ws.repo, env, ws.log, pgids=pgids, label="setup")
+        code, out = run_shell(command, ws.repo, env, ws.log, pgids=pgids, label="setup", box=box)
         if code != 0:
-            _cleanup_commands(cfg, ws, env, pgids)
-            raise _release(api, job, f"The setup command `{command}` failed here (exit {code}):\n{out}")
+            _cleanup_commands(cfg, ws, env, pgids, box=box)
+            raise _release(api, job, _command_failed("setup", command, code, out, box))
     services = cfg.get("services") or {}
     up = services.get("up")
     if up:
-        code, out = run_shell(str(up), ws.repo, env, ws.log, pgids=pgids, label="services.up")
+        code, out = run_shell(str(up), ws.repo, env, ws.log, pgids=pgids, label="services.up", box=box)
         if code != 0 and reused and services.get("down"):
             # Still up from the last job, and this `up` cannot run twice: restart them.
-            run_shell(str(services["down"]), ws.repo, env, ws.log, timeout=CLEANUP_TIMEOUT, pgids=pgids, label="services.down")
-            code, out = run_shell(str(up), ws.repo, env, ws.log, pgids=pgids, label="services.up")
+            run_shell(str(services["down"]), ws.repo, env, ws.log, timeout=CLEANUP_TIMEOUT, pgids=pgids,
+                      label="services.down", box=box)
+            code, out = run_shell(str(up), ws.repo, env, ws.log, pgids=pgids, label="services.up", box=box)
         if code != 0:
-            _cleanup_commands(cfg, ws, env, pgids)
-            raise _release(api, job, f"services.up `{up}` failed here (exit {code}):\n{out}")
-    return Prepared(ws, cfg, env, notes, pgids)
+            _cleanup_commands(cfg, ws, env, pgids, box=box)
+            raise _release(api, job, _command_failed("services.up", str(up), code, out, box))
+    return Prepared(ws, cfg, env, notes, pgids, box)
+
+
+def _command_failed(kind: str, command: str, code: int, out: str, box: sandbox.Session | None) -> str:
+    hint = sandbox.explain_failure(box, out)
+    head = f"The setup command `{command}` failed here (exit {code}):\n{out}" if kind == "setup" else \
+        f"{kind} `{command}` failed here (exit {code}):\n{out}"
+    return f"{hint}\n{head}" if hint else head
 
 
 def _release(api: Api, job: dict, reason: str) -> Released:
@@ -255,25 +416,28 @@ def _release(api: Api, job: dict, reason: str) -> Released:
     return Released(reason)
 
 
-def _cleanup_commands(cfg: dict, ws: Workspace, env: dict, pgids: list[int], services_down: bool = True) -> None:
+def _cleanup_commands(cfg: dict, ws: Workspace, env: dict, pgids: list[int], services_down: bool = True,
+                      box: sandbox.Session | None = None) -> None:
     if not ws.repo.is_dir():
         return
     for command in cfg.get("cleanup") or []:
-        run_shell(str(command), ws.repo, env, ws.log, timeout=CLEANUP_TIMEOUT, pgids=pgids, label="cleanup")
+        run_shell(str(command), ws.repo, env, ws.log, timeout=CLEANUP_TIMEOUT, pgids=pgids, label="cleanup", box=box)
     down = (cfg.get("services") or {}).get("down")
     if down and services_down:
-        run_shell(str(down), ws.repo, env, ws.log, timeout=CLEANUP_TIMEOUT, pgids=pgids, label="services.down")
+        run_shell(str(down), ws.repo, env, ws.log, timeout=CLEANUP_TIMEOUT, pgids=pgids, label="services.down",
+                  box=box)
 
 
 def cleanup(ws: Workspace, cfg: dict | None, env: dict | None, pgids: list[int], keep: bool = False,
-            by_cwd: bool = True, services_down: bool = True) -> list[int]:
+            by_cwd: bool = True, services_down: bool = True, box: sandbox.Session | None = None) -> list[int]:
     """The config's cleanup and services.down, every process left under the workspace, then the folder."""
     try:
         if cfg is not None and env is not None:
-            _cleanup_commands(cfg, ws, env, pgids, services_down)
+            _cleanup_commands(cfg, ws, env, pgids, services_down, box=box)
     finally:
         stopped = procs.stop_leftovers(ws.root, pgids, by_cwd=by_cwd)
         procs.remove_containers(ws.root)
+        ws.drop_gh()
         if not keep:
             ws.remove()
     return stopped
@@ -283,7 +447,12 @@ def close_kept(ws: Workspace) -> None:
     """Stop a kept workspace's services (as the last job that used it configured them) and remove it."""
     cfg, env = ws.last or ({}, {})
     ws.tmp.mkdir(mode=0o700, exist_ok=True)
-    cleanup(ws, {"services": cfg.get("services")}, env, [])
+    box = None
+    try:
+        box = sandbox.Session.for_job(config.load(), ws.root, agent=str(config.load().get("agent") or ""))
+    except sandbox.SandboxError:
+        box = None
+    cleanup(ws, {"services": cfg.get("services")}, env, [], box=box)
 
 
 # --- one job under `trun work` ---------------------------------------------------------------------------------
@@ -312,6 +481,7 @@ class JobRunner:
         self.prepared: Prepared | None = None
         self.proc: subprocess.Popen | None = None
         self.outcome = ""
+        self.github = JobToken()
 
     def log(self, text: str) -> None:
         self.say(f"[{self.key}] {text}")
@@ -333,32 +503,35 @@ class JobRunner:
 
     def run(self) -> str:
         self.log(f"{self.kind} job ({self.run_id[:12]}…)")
-        gh_token = ""
+        reused = False
         try:
-            gh_token = gh.token()
-            self.api.add_secret(gh_token)
-        except gh.GhError as e:
+            if self.kind == "merge" or self.pool is None:
+                self.ws = Workspace.create(self.key)
+            else:
+                self.ws, reused = self.pool.take(self.repo_name)
+        except OSError as e:
+            self._give_back(f"Could not create the workspace on this machine: {e}")
+            return self.outcome
+        try:
+            self.github.start(self.api, self.job, self.ws, self.log)
+        except (gh.GhError, ApiError) as e:
+            self.ws.drop_gh()
+            if self.pool is None:
+                self.ws.remove()
             self._give_back(str(e))
             return self.outcome
         threads = [threading.Thread(target=self._heartbeats, daemon=True, name=f"beat-{self.key}")]
         if self.kind == "merge":
-            config.put_run(self.run_id, self._run_entry(None))
+            config.put_run(self.run_id, self._run_entry(self.ws))
             for t in threads:
                 t.start()
             try:
-                self._merge(gh_token)
+                self._merge()
             finally:
                 self.done.set()
+                self.ws.drop_gh()
+                self.ws.remove()
                 config.drop_run(self.run_id)
-            return self.outcome
-        reused = False
-        try:
-            if self.pool is not None:
-                self.ws, reused = self.pool.take(self.repo_name)
-            else:
-                self.ws = Workspace.create(self.key)
-        except OSError as e:
-            self._give_back(f"Could not create the workspace on this machine: {e}")
             return self.outcome
         write_json(self.ws.root / "trun.json", {"run_id": self.run_id, "pid": os.getpid(), "mode": "work",
                                                 "server": self.api.server, "key": self.key, "kind": self.kind})
@@ -369,12 +542,17 @@ class JobRunner:
         healthy = False  # a workspace is kept for the next job only when this one got through its setup
         try:
             try:
-                self.prepared = prepare(self.api, self.job, self.ws, gh_token, self.log, reused)
+                self.prepared = prepare(self.api, self.job, self.ws, self.github.token, self.log, reused,
+                                        env=self.github.env(self.ws, self.job),
+                                        agent=self.settings.agent, sandbox_cfg=self.settings.sandbox or None)
             except Released as e:
                 self.outcome = "released: " + str(e).splitlines()[0]
                 self.log(self.outcome)
                 return self.outcome
             healthy = True
+            note = self.github.brief_note(self.ws)
+            if note:
+                self.ws.brief.write_text(self.ws.brief.read_text(encoding="utf-8") + note, encoding="utf-8")
             for note in self.prepared.notes:
                 self.log(note)
             if self.stop.is_set():
@@ -395,16 +573,17 @@ class JobRunner:
                     pass
             cfg = self.prepared.cfg if self.prepared else None
             env = self.prepared.env if self.prepared else None
+            box = self.prepared.box if self.prepared else None
             pgids = (self.prepared.pgids if self.prepared else []) + ([self.proc.pid] if self.proc else [])
             if self.pool is not None and healthy:
-                stopped = cleanup(self.ws, cfg, env, pgids, keep=True, services_down=False)
+                stopped = cleanup(self.ws, cfg, env, pgids, keep=True, services_down=False, box=box)
                 self.ws.last = (cfg or {}, env or {})
                 self.pool.give_back(self.repo_name, self.ws)
             elif self.pool is not None:
                 stopped = procs.stop_leftovers(self.ws.root, pgids)
                 close_kept(self.ws)
             else:
-                stopped = cleanup(self.ws, cfg, env, pgids, keep=self.settings.keep)
+                stopped = cleanup(self.ws, cfg, env, pgids, keep=self.settings.keep, box=box)
             if stopped:
                 self.log(f"stopped {len(stopped)} leftover process(es)")
             config.drop_run(self.run_id)
@@ -449,7 +628,8 @@ class JobRunner:
                  f"time limit {int(limit // 60)} min)")
         with open(self.ws.log, "ab") as fh:
             fh.write(b"\n$ " + " ".join(a if len(a) < 80 else a[:60] + "..." for a in argv).encode() + b"\n")
-        self.proc = subprocess.Popen(argv, cwd=str(self.ws.repo), env=env, stdin=subprocess.DEVNULL,
+        wrapped = self.prepared.box.wrap(argv, cwd=self.ws.repo) if self.prepared.box else argv
+        self.proc = subprocess.Popen(wrapped, cwd=str(self.ws.repo), env=env, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         readers = [threading.Thread(target=self._read, args=(self.proc.stdout, True), daemon=True),
                    threading.Thread(target=self._read, args=(self.proc.stderr, False), daemon=True)]
@@ -569,8 +749,11 @@ class JobRunner:
         elif code == 0:
             self._give_back("The agent ended without reporting. Continue the existing branch and pull request.")
         else:
-            last = self.api.scrub(scrub_host_paths(tail(self.ws.log, 15) if self.ws else ""))
-            self._give_back(f"The agent exited with code {code} without reporting. The last lines of its log:\n{last}")
+            raw = tail(self.ws.log, 15) if self.ws else ""
+            last = self.api.scrub(scrub_host_paths(raw))
+            hint = sandbox.explain_failure(self.prepared.box if self.prepared else None, raw)
+            reason = f"The agent exited with code {code} without reporting. The last lines of its log:\n{last}"
+            self._give_back(f"{hint}\n{reason}" if hint else reason)
 
     def _reported_directly(self) -> bool:
         return self.ws is not None and (self.ws.root / "reported.json").is_file()
@@ -582,6 +765,7 @@ class JobRunner:
             if self.reported.is_set():
                 return
             try:
+                self.github.renew_if_needed(self.api, self.run_id)
                 self.api.heartbeat(self.run_id, self.usage())
             except ApiError as e:
                 if e.status in (404, 409):
@@ -638,8 +822,8 @@ class JobRunner:
 
     # --- merge jobs: no agent -------------------------------------------------------------------------------
 
-    def _merge(self, gh_token: str) -> None:
-        env = job_env(None, self.job, gh_token)
+    def _merge(self) -> None:
+        env = self.github.env(self.ws, self.job)
         method = str(self.job.get("merge_method") or "merge")
         pulls = self.job.get("pull_requests") or [{"pr_url": self.job.get("pr_url"), "head_sha": self.job.get("head_sha")}]
         for pull in pulls:

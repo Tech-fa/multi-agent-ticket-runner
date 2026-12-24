@@ -82,6 +82,7 @@ def github_view(db: Connection, project: dict) -> dict:
     from ...services.design import design_state
     from ...services.github_app import app_configured, install_url
     from ...services.project_config import project_skills
+    from ...services.repo_access import app_may_write
 
     try:
         config = json.loads(project.get("config_json") or "") if project.get("config_json") else None
@@ -96,6 +97,7 @@ def github_view(db: Connection, project: dict) -> dict:
         "app_configured": app_configured(),
         "installed": int(project.get("installation_id") or 0) > 0,
         "install_url": install_url(),
+        "app_may_write": app_may_write(project),
         "default_branch": str(project.get("default_branch") or ""),
         "base_branch": str(project.get("base_branch") or ""),
         "config": {

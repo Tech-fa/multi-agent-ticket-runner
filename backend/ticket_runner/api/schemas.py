@@ -456,6 +456,7 @@ class MemberOut(BaseModel):
     role: Literal["owner", "member"]
     since: str
     github_access: str = GITHUB_ACCESS
+    app_may_write: bool = False
 
 
 class MembersOut(BaseModel):
@@ -476,6 +477,7 @@ class JoinRequest(MembershipOut):
     user: UserSummary
     github_repo: str = ""
     github_access: str = GITHUB_ACCESS
+    app_may_write: bool = False
 
 
 class JoinRequestsOut(BaseModel):

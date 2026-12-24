@@ -112,6 +112,38 @@ def test_assignee(client, shop):
     assert client.put("/api/tickets/S-1/assignee", json={"user_id": None}, headers=o).json()["assignee"] is None
 
 
+def test_github_token_through_the_api(client, shop, caplog):
+    import json
+    import logging
+
+    from _github_fixtures import JOB_TOKEN, READ_PERMISSIONS, TOKEN
+    from ticket_runner.services.github_app import JOB_TOKEN_PERMISSIONS
+
+    caplog.set_level(logging.DEBUG)
+    a, b = shop["alice"]["h"], shop["bob"]["h"]
+    job = client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude"}, headers=a).json()
+    run_id = job["run_id"]
+    r = client.post(f"/api/jobs/{run_id}/github-token", headers=a)
+    assert r.status_code == 200, r.text
+    assert r.json()["token"] == JOB_TOKEN and r.json()["expires_at"]
+    assert TOKEN not in r.text
+    posts = [req for req in shop["fake"].requests if req.method == "POST" and req.url.path.endswith("/access_tokens")
+             and req.content]
+    body = json.loads(posts[-1].content)
+    assert body["repositories"] == ["shop"] and body["permissions"] == JOB_TOKEN_PERMISSIONS
+    assert JOB_TOKEN not in caplog.text
+    assert client.post(f"/api/jobs/{run_id}/github-token", headers=b).status_code == 404
+    again = client.post(f"/api/jobs/{run_id}/github-token", headers=a)
+    assert again.status_code == 429
+    client.post(f"/api/jobs/{run_id}/release", json={"reason": "x"}, headers=a)
+    assert client.post(f"/api/jobs/{run_id}/github-token", headers=a).status_code == 409
+    shop["fake"].installation_permissions = dict(READ_PERMISSIONS)
+    job2 = client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude"}, headers=a).json()
+    refused = client.post(f"/api/jobs/{job2['run_id']}/github-token", headers=a)
+    assert refused.status_code == 409 and refused.json()["reason"] == "app_read_only"
+    assert JOB_TOKEN not in refused.text
+
+
 def test_cookie_requests_need_csrf(client, shop):
     assert client.post("/api/jobs/next", json={"machine": "m", "agent": "claude"}, headers={}).status_code in (401, 403)
 

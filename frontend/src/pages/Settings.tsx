@@ -261,7 +261,7 @@ function JoinRequestRow({ projectId, request }: { projectId: number; request: Jo
       <Avatar user={request.user} />
       <span className="grow">
         <strong>{request.user.login}</strong> <GitHubAccess level={request.github_access} />
-        {(request.github_access === 'read' || request.github_access === 'none') && (
+        {!request.app_may_write && (request.github_access === 'read' || request.github_access === 'none') && (
           <><br /><span className="hint">Add {request.user.login} to {request.github_repo} with write access on GitHub, or their agent gets no work.</span></>
         )}
         {request.note !== '' && <><br /><span className="pre-line">{request.note}</span></>}
@@ -364,8 +364,8 @@ function ProjectForm({ project, checkouts = [], readOnly = false, isAdmin = fals
           <label className="span-2" htmlFor="github-repo">GitHub repository
             <input id="github-repo" placeholder="owner/name" value={fields.github_repo} onChange={set('github_repo')} />
             <FieldHint>
-              The repository is <code>owner/name</code>. The server reads it through its GitHub App, which must be installed on it, and never writes to it.
-              {!isAdmin && ' You need write access: the server checks it with GitHub before it links the project. Everyone who joins needs write access too, since their agent pushes with their own GitHub login.'}
+              The repository is <code>owner/name</code>. The server reads it through its GitHub App, which must be installed on it. Jobs get a short-lived token for this repository when the App may write.
+              {!isAdmin && ' You need write access: the server checks it with GitHub before it links the project.'}
             </FieldHint>
           </label>
           <label htmlFor="base">Base branch
@@ -592,6 +592,15 @@ function GitHubPanel({ projectId, canEdit }: { projectId: number; canEdit: boole
               {data.install_url !== '' && <a href={data.install_url} target="_blank" rel="noopener noreferrer">Install the GitHub App</a>}
             </p>
           )}
+          {data.app_configured && data.installed && data.github_repo !== '' && data.app_may_write && (
+            <p className="hint">Agents use a short-lived token for this repository.</p>
+          )}
+          {data.app_configured && data.installed && data.github_repo !== '' && !data.app_may_write && (
+            <p className="hint">
+              Agents use each person's own GitHub token. On GitHub, open the App installation for {data.github_repo} and
+              set Contents and Pull requests to Read and write, then accept the new permissions.
+            </p>
+          )}
           {data.github_repo !== '' && (
             <>
               <h3>ticket-runner.yml</h3>
@@ -654,7 +663,7 @@ function ExportPanel({ projectId }: { projectId: number }) {
   return (
     <section className="editor" id="export">
       <h2>Export to repo</h2>
-      <p className="hint">The skills, knowledge hub and style page held here, as files to add to the repository, plus a first ticket-runner.yml built from these settings. The server never writes to GitHub: commit them in a pull request (a later <code>trun export</code> does this).</p>
+      <p className="hint">The skills, knowledge hub and style page held here, as files to add to the repository, plus a first ticket-runner.yml built from these settings. The server does not commit them: put them in a pull request (a later <code>trun export</code> does this).</p>
       <p>
         <a className="button-link" href={`/api/projects/${projectId}/export?format=zip`} download>Download zip</a>{' '}
         <button type="button" className="secondary" disabled={busy} onClick={() => void preview()}>Preview files</button>

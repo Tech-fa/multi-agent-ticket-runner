@@ -1,8 +1,9 @@
 """Jobs: work for the agents on people's machines (phase 2, step 4).
 
 A GitHub project's tickets are not run by the server. A member's `trun` asks for the next job, gets a brief,
-works in its own clone with its own GitHub token, and reports back. The server checks every report through
-its GitHub App and never takes the agent's word for it.
+works in its own clone, and reports back. Jobs get a short-lived GitHub App token for that repository when
+the App may write; the person's own token is the fallback. The server checks every report through its GitHub
+App and never takes the agent's word for it.
 
 Job kinds:
 - implement: a to-do ticket. Claimed with a lease; `report done` moves it to in_review with ci_state pending.
@@ -51,6 +52,8 @@ _MERGEABILITY_ERROR = re.compile(
     r"conflict|cannot be cleanly created|mergeab(?:le|ility)[^.\n]{0,40}(?:unknown|comput|not (?:yet )?(?:known|ready))"
     r"|still (?:being )?comput|unknown mergeab", re.I)
 REVIEW_OUTCOMES = ("approved", "changes_requested", "commented_approve")
+GITHUB_TOKEN_KINDS = ("implement", "review", "merge")
+GITHUB_TOKEN_MIN_SECONDS = 300  # at most one new token per run every 5 minutes
 USAGE_SOURCES = ("measured", "self_reported")
 LOG_MAX_BYTES = 256 * 1024
 TEST_OUTPUT_MAX_BYTES = 16000
@@ -77,6 +80,16 @@ class JobNotFound(LookupError):
 
 class JobEnded(ValueError):
     """The run has ended (released, reported or expired): its work may be someone else's now (409)."""
+
+
+class AppReadOnly(ValueError):
+    """The GitHub App installation may only read this repository: jobs fall back to the person's token (409)."""
+
+    reason = "app_read_only"
+
+
+class TokenRateLimited(ValueError):
+    """A new GitHub token was already issued for this run in the last 5 minutes (429)."""
 
 
 class BudgetExceeded(Exception):
@@ -449,13 +462,16 @@ def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = 
 def _projects_without_push(db: Connection, user: dict, project_id: int | None) -> set[int]:
     """Ids of this person's projects whose GitHub repository they cannot push to (services/repo_access.py): their
     agent could clone or push nothing there. When that is every project they could work in, JobForbidden says
-    whom to ask. Unknown (GitHub could not be asked) lets them through."""
-    from .repo_access import NONE, READ, no_access_message, project_access
+    whom to ask. Unknown (GitHub could not be asked) lets them through. When the App may write, the person's
+    own access is not used."""
+    from .repo_access import NONE, READ, app_may_write, no_access_message, project_access
 
     projects = [p for p in _job_projects(db, user, project_id) if to_str(p.get("github_repo") or "") != ""]
     login = to_str(user.get("login") or "")
     denied: dict[int, tuple[str, str]] = {}
     for project in projects:
+        if app_may_write(project):
+            continue
         level = project_access(project, login)
         if level in (READ, NONE):
             denied[int(project["id"])] = (to_str(project["github_repo"]), level)
@@ -578,7 +594,10 @@ def _claim_review(db: Connection, user: dict, project: dict, reviews: list[dict]
                                                                       "machine": machine, "agent": agent})
         ticket.update({"reviewer_user_id": int(user["id"]), "review_run_id": run_id, "review_lease_expires_at": lease})
         # GitHub does not let an account approve its own pull request: reviewing its own, the agent comments.
-        own = solo or to_int(ticket.get("author_user_id") or 0) == int(user["id"])
+        # When the App may write, jobs use the App token, so the pull request and the review are both the App.
+        from .repo_access import app_may_write
+
+        own = solo or to_int(ticket.get("author_user_id") or 0) == int(user["id"]) or app_may_write(project)
         job = _job_out(db, "review", run_id, project, lease, ticket=ticket, user=user, solo=own)
         _append_file(key, "[" + _stamp(now) + "] Review by " + str(user.get("login") or "") + " started.\n")
         return job
@@ -742,6 +761,56 @@ def _job_out(db: Connection, kind: str, run_id: str, project: dict, lease: str, 
 
 
 # --- heartbeat, log, release ---------------------------------------------------------------------------------------
+
+def github_token(db: Connection, user: dict, run_id: str, lookup: Any = None, now: datetime | None = None) -> dict:
+    """A short-lived GitHub App installation token for this run's repository. {token, expires_at}.
+
+    Only the caller's own open implement, review or merge run, in a project with a repository. The token is
+    limited to that one repository. When the installation may only read, AppReadOnly. At most one new token
+    per run every 5 minutes. The token is never stored and never written to the ticket history."""
+    from .github_app import GitHubAppError, permissions_may_write, split_repo
+
+    now = _utc(now)
+    run = _own_run(db, user, run_id)
+    kind = to_str(run["kind"])
+    if kind not in GITHUB_TOKEN_KINDS:
+        raise ValueError("A GitHub token is only for an implement, review or merge job.")
+    project = _project_of(db, run)
+    repo = to_str(project.get("github_repo") or "")
+    inst = to_int(project.get("installation_id") or 0)
+    if repo == "" or inst <= 0:
+        raise ValueError("This project has no GitHub repository.")
+    last = _unix(to_str(run.get("github_token_at") or ""))
+    if last is not None and now.timestamp() - last < GITHUB_TOKEN_MIN_SECONDS:
+        raise TokenRateLimited("A GitHub token was already issued for this job. Try again in a few minutes.")
+    owner, name = split_repo(repo)
+    with _App(lookup) as client:
+        try:
+            found = client.find_installation(owner, name)
+        except GitHubAppError as e:
+            raise ValueError("Could not ask GitHub for a token: " + str(e)) from None
+        if found is None:
+            raise ValueError("The GitHub App is not installed on " + repo + ".")
+        if found.get("permissions") and not permissions_may_write(found.get("permissions")):
+            raise AppReadOnly("The GitHub App may only read " + repo + ".")
+        try:
+            issued = client.job_installation_token(inst, name)
+        except GitHubAppError as e:
+            if e.status in (403, 422):
+                raise AppReadOnly("The GitHub App may only read " + repo + ".") from None
+            raise ValueError("Could not ask GitHub for a token: " + str(e)) from None
+    token = str(issued.get("token") or "")
+    if token == "":
+        raise ValueError("GitHub did not return an installation token.")
+    if issued.get("permissions") and not permissions_may_write(issued.get("permissions")):
+        raise AppReadOnly("The GitHub App may only read " + repo + ".")
+    stamp = _stamp(now)
+    db.execute("UPDATE job_runs SET github_token_at = :now, github_token_app = 1 WHERE id = :id",
+               {"now": stamp, "id": run_id})
+    log_event(db, int(project["id"]), to_str(run.get("ticket_key") or ""), user, "github_token",
+              {"run_id": run_id, "kind": kind})
+    return {"token": token, "expires_at": str(issued.get("expires_at") or "")}
+
 
 def heartbeat(db: Connection, user: dict, run_id: str, usage: Any = None, now: datetime | None = None) -> dict:
     """Extend the lease and store the usage totals so far. Refused when the run ended or is not the caller's."""
@@ -1349,7 +1418,7 @@ def _latest_reviews(reviews: list[dict]) -> dict[str, dict]:
 
 
 def _app_comments(client: Any, inst: int, owner: str, name: str, number: int, reviews: list[dict],
-                  members: set[str] | None = None) -> list[dict]:
+                  members: set[str] | None = None, extra_logins: set[str] | None = None) -> list[dict]:
     from .github_app import GitHubAppError
     from .github_sync import comment_from_github
     from .review import comment_author_may_write
@@ -1361,7 +1430,9 @@ def _app_comments(client: Any, inst: int, owner: str, name: str, number: int, re
         rows += [c for c in (comment_from_github(r, "comment") for r in client.issue_comments(inst, owner, name, number)) if c]
     except GitHubAppError:
         pass
-    return [c for c in rows if comment_author_may_write(c, members)]
+    extra = {x.lower() for x in (extra_logins or set()) if x}
+    return [c for c in rows if comment_author_may_write(c, members)
+            or str(c.get("author") or "").lower() in extra]
 
 
 def report_review(db: Connection, user: dict, run_id: str, outcome: str, merged: bool = False, note: str = "",
@@ -1397,10 +1468,21 @@ def report_review(db: Connection, user: dict, run_id: str, outcome: str, merged:
         raise JobEnded("This job has ended (" + (to_str(run["outcome"]) or "closed") + "). Ask for the next job.")
     ticket = _run_ticket(db, run, "in_review", "review_run_id")
     project = _project_of(db, run)
-    solo = single_member(db, int(project["id"])) or to_int(ticket.get("author_user_id") or 0) == int(user["id"])
+    from .github_app import app_bot_login
+
+    bot = app_bot_login().lower()
+    used_app = to_int(run.get("github_token_app") or 0) == 1
+    from .repo_access import app_may_write
+
+    solo = (single_member(db, int(project["id"])) or to_int(ticket.get("author_user_id") or 0) == int(user["id"])
+            or used_app or app_may_write(project))
     if outcome == "commented_approve" and not solo:
-        raise ValueError("commented_approve is only for reviewing your own pull request. Approve the pull request on GitHub.")
+        raise ValueError("commented_approve is only for reviewing your own pull request, or when GitHub "
+                         "does not let this account approve. Approve the pull request on GitHub.")
     login = to_str(user.get("login") or "").lower()
+    reviewers = {login}
+    if used_app and bot:
+        reviewers.add(bot)
     repo, owner, name, inst = _project_repo(project)
     started = _unix(to_str(run["started_at"])) or 0
     from .review import ticket_pr_list
@@ -1428,27 +1510,34 @@ def report_review(db: Connection, user: dict, run_id: str, outcome: str, merged:
                 continue
             prs.append(pr)
             comments = _app_comments(client, inst, owner, name, parsed[1], reviews,
-                                     approved_logins(db, int(project["id"])))
+                                     approved_logins(db, int(project["id"])),
+                                     extra_logins=reviewers if used_app else None)
             live_comments += comments
-            mine = _latest_reviews(reviews).get(login)
+            latest = _latest_reviews(reviews)
+            mine = latest.get(login)
+            if used_app and bot and (mine is None or mine.get("state") not in ("APPROVED", "CHANGES_REQUESTED")):
+                bot_review = latest.get(bot)
+                if bot_review is not None:
+                    mine = bot_review
             head_sha = str((pr.get("head") or {}).get("sha") or "")
-            during = [c for c in comments if str(c.get("author") or "").lower() == login
+            during = [c for c in comments if str(c.get("author") or "").lower() in reviewers
                       and review_time_unix(to_str(c.get("created_at"))) >= started - 120]
+            who = login + (" or " + bot if used_app and bot else "")
             if merged:
                 if _pr_state_word(pr) != "MERGED":
                     problems.append(url + " is not merged on GitHub.")
             elif outcome == "approved":
                 if mine is None or mine["state"] != "APPROVED" or (mine.get("commit_id") and head_sha and mine.get("commit_id") != head_sha):
-                    problems.append(url + " has no approving review by " + login + " on its latest commit.")
+                    problems.append(url + " has no approving review by " + who + " on its latest commit.")
             elif outcome == "commented_approve":
                 if not during:
-                    problems.append(url + " has no review or comment by " + login + " since this job started.")
+                    problems.append(url + " has no review or comment by " + who + " since this job started.")
             else:
                 if solo:
                     if not during:
-                        problems.append(url + " has no review or comment by " + login + " since this job started.")
+                        problems.append(url + " has no review or comment by " + who + " since this job started.")
                 elif mine is None or mine["state"] != "CHANGES_REQUESTED":
-                    problems.append(url + " has no changes-requested review by " + login + ".")
+                    problems.append(url + " has no changes-requested review by " + who + ".")
             if not merged and outcome != "changes_requested" and head_sha and _ci_failed_at(db, ticket, head_sha):
                 problems.append(url + " has failing CI on its latest commit. Fix it and push, wait for CI "
                                 "(`gh pr checks --watch`), or report need-help.")
@@ -1855,6 +1944,11 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
         if reviewer:
             ignore.add(reviewer.lower())
         ignore.discard("")
+        from .github_app import app_bot_login
+
+        bot = app_bot_login().lower()
+        if bot:
+            ignore.add(bot)  # the App's bot is never feedback from someone else
         members = approved_logins(db, pid)
         for r in rows:
             note_ignored_pr_comments(db, str(r.get("repo") or ""), int(r.get("number") or 0), r.get("comments") or [])
