@@ -31,6 +31,7 @@ jobs:
       - name: Build the wheel and its checksum
         run: |
           python3 -m pip install -q wheel
+          rm -rf ./cli/build ./cli/dist
           python3 -m pip wheel --no-deps --no-cache-dir --wheel-dir dist ./cli
           (cd dist && sha256sum trun-*-py3-none-any.whl > SHA256SUMS)
           test -f "dist/trun-${{ steps.version.outputs.cli }}-py3-none-any.whl"
@@ -44,6 +45,8 @@ jobs:
             gh release upload "$tag" dist/trun-*-py3-none-any.whl dist/SHA256SUMS --clobber
           else
             gh release create "$tag" dist/trun-*-py3-none-any.whl dist/SHA256SUMS \
+              --target "$GITHUB_SHA" \
+              --latest=false \
               --title "trun ${VERSION}" \
               --notes "SHA-256 of the wheel is in SHA256SUMS."
           fi

@@ -62,7 +62,7 @@ def parse_version(text: str) -> tuple[int, ...] | None:
     return tuple(int(p) for p in match.group(0).split(".")) if match else None
 
 
-def check_download(version: str, download: str) -> str:
+def check_download(version: str, download: str, *, newer: bool = True) -> str:
     """The wheel file name when the 426 download is the expected path and a newer version, else UpdateFailed."""
     match = WHEEL_PATH.fullmatch(download or "")
     if not match:
@@ -72,10 +72,11 @@ def check_download(version: str, download: str) -> str:
     if file_version != version:
         raise UpdateFailed(f"The server asked for trun {version} but the download is for {file_version}. "
                            "Refusing to install it.")
-    want, have = parse_version(version), parse_version(__version__)
-    if want is None or have is None or want <= have:
-        raise UpdateFailed(f"The server asked for trun {version}, which is not a higher version than this "
-                           f"{__version__}. Refusing to install it.")
+    if newer:
+        want, have = parse_version(version), parse_version(__version__)
+        if want is None or have is None or want <= have:
+            raise UpdateFailed(f"The server asked for trun {version}, which is not a higher version than this "
+                               f"{__version__}. Refusing to install it.")
     return f"trun-{version}-py3-none-any.whl"
 
 
@@ -151,9 +152,11 @@ def install(api: Any, version: str, download: str, say: Callable[[str], None],
     """Install trun version from the server and start again. Raises UpdateFailed (with what to do) when it cannot."""
     if not download:
         raise UpdateFailed(f"The server needs trun {version} but did not say where to get it.")
-    name = check_download(version, download)
+    just_updated = os.environ.get(JUST_UPDATED) == version
+    # After a restart the running version is already `version`, so skip the "must be higher" check.
+    name = check_download(version, download, newer=not just_updated)
     by_hand = manual_command(api.server, download)
-    if os.environ.get(JUST_UPDATED) == version:
+    if just_updated:
         raise UpdateFailed(f"trun updated itself but the server still refuses it. Update by hand: {by_hand}")
     if source_checkout():
         raise UpdateFailed(f"The server needs trun {version}; this is {__version__} from a source checkout. "

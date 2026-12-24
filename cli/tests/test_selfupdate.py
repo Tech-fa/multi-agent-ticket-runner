@@ -80,6 +80,7 @@ def test_a_failed_install_says_the_command_to_run(installed):
 
 def test_no_loop_when_the_server_still_refuses_after_an_update(installed, monkeypatch):
     monkeypatch.setenv(selfupdate.JUST_UPDATED, "9.0.0")
+    monkeypatch.setattr(selfupdate, "__version__", "9.0.0")
     with pytest.raises(selfupdate.UpdateFailed, match="still refuses"):
         selfupdate.install(api(refusing), "9.0.0", WHEEL, lambda _: None, installer=lambda w: None, restarter=lambda v: None)
     # Hours later the server wants yet another version: that update goes ahead.

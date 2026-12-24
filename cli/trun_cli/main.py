@@ -1284,7 +1284,9 @@ def main() -> None:
         try:
             selfupdate.install(Api(e.server), e.version, e.download, say)  # the download needs no token
         except selfupdate.UpdateFailed as failed:
-            fail(str(failed))
+            # fail() raises typer.Exit, which Typer only catches inside app(). This handler is outside it.
+            typer.echo(str(failed), err=True)
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":
