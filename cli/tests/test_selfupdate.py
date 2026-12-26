@@ -222,3 +222,104 @@ def test_a_matching_published_checksum_is_accepted(installed, monkeypatch):
     selfupdate.install(api(refusing), "9.0.0", WHEEL, said.append, installer=lambda w: None, restarter=restarted.append)
     assert restarted == ["9.0.0"]
     assert any("matches the published release" in line for line in said)
+
+
+def _updates_log() -> Path:
+    return config.home() / "updates.log"
+
+
+def test_a_successful_update_is_written_to_the_log(installed, trun_home):
+    said: list[str] = []
+    selfupdate.install(api(refusing), "9.0.0", WHEEL, said.append, installer=lambda w: None, restarter=lambda v: None)
+    path = _updates_log()
+    assert path.is_file()
+    assert config.file_mode(path) == 0o600
+    line = path.read_text(encoding="utf-8").strip().splitlines()[-1]
+    assert SERVER in line
+    assert "9.0.0" in line
+    assert WHEEL_SHA in line
+    assert "success" in line.lower() or "updated" in line.lower()
+    assert any(WHEEL_SHA in s or "Updated to trun 9.0.0" in s for s in said)
+
+
+def test_a_refused_update_is_written_to_the_log(installed, monkeypatch):
+    monkeypatch.setattr(selfupdate, "published_wheel_sha256", lambda version: "0" * 64)
+    with pytest.raises(selfupdate.UpdateFailed, match="published"):
+        selfupdate.install(api(refusing), "9.0.0", WHEEL, lambda _: None, installer=lambda w: None,
+                           restarter=lambda v: None)
+    line = _updates_log().read_text(encoding="utf-8").strip().splitlines()[-1]
+    assert "refus" in line.lower()
+    assert WHEEL_SHA in line
+    assert "9.0.0" in line
+
+
+def test_a_failed_update_is_written_to_the_log(installed):
+    def installer(wheel: Path) -> None:
+        raise selfupdate.UpdateFailed("no pip")
+
+    with pytest.raises(selfupdate.UpdateFailed, match="pipx install"):
+        selfupdate.install(api(refusing), "9.0.0", WHEEL, lambda _: None, installer=installer, restarter=lambda v: None)
+    line = _updates_log().read_text(encoding="utf-8").strip().splitlines()[-1]
+    assert "fail" in line.lower()
+    assert SERVER in line
+
+
+def test_status_shows_the_last_update(installed, monkeypatch):
+    from typer.testing import CliRunner
+
+    from trun_cli.main import app as trun_app
+
+    selfupdate.install(api(refusing), "9.0.0", WHEEL, lambda _: None, installer=lambda w: None, restarter=lambda v: None)
+    config.update(server=SERVER)
+    config.store_token(SERVER, "tr_tok")
+    monkeypatch.setattr("trun_cli.client.Api.my_runs", lambda self: [])
+    out = CliRunner().invoke(trun_app, ["status"], catch_exceptions=False)
+    text = out.output + out.stderr
+    assert "9.0.0" in text
+    assert WHEEL_SHA in text or "update" in text.lower()
+
+
+def test_report_inside_a_job_never_installs(trun_home, monkeypatch):
+    """A 426 on `trun report` inside a job must not replace the running trun."""
+    from typer.testing import CliRunner
+
+    from trun_cli.client import UpdateRequired
+    from trun_cli.main import app as trun_app
+    from trun_cli.workspace import Workspace
+
+    installed_calls: list[str] = []
+    monkeypatch.setattr(selfupdate, "install", lambda *a, **k: installed_calls.append("install"))
+    monkeypatch.setattr(selfupdate, "source_checkout", lambda: False)
+    config.update(server=SERVER, auto_update="on")
+    config.store_token(SERVER, "tr_tok")
+    ws = Workspace.create("S-1")
+    (ws.root / "trun.json").write_text(
+        '{"run_id": "run_S-1", "pid": 0, "mode": "interactive", "server": "%s", "key": "S-1", "kind": "implement"}'
+        % SERVER, encoding="utf-8")
+    config.put_run("run_S-1", {"mode": "interactive", "server": SERVER, "key": "S-1", "kind": "implement",
+                               "workspace": str(ws.root), "run_id": "run_S-1"})
+    ws.repo.mkdir(mode=0o700, exist_ok=True)
+    monkeypatch.setenv("TRUN_WORKSPACE", str(ws.root))
+    monkeypatch.setenv("TRUN_RUN_ID", "run_S-1")
+    monkeypatch.chdir(ws.repo)
+
+    def boom(self, *a, **k):
+        raise UpdateRequired("9.0.0", WHEEL, "This server needs trun 9.0.0.", SERVER)
+
+    monkeypatch.setattr("trun_cli.client.Api.report_done", boom)
+    # main() is what installs on UpdateRequired; CliRunner only runs the Typer app.
+    import sys
+    from trun_cli import main as trun_main
+
+    monkeypatch.setattr(sys, "argv", ["trun", "report", "done", "--pr", "https://github.com/acme/shop/pull/5",
+                                      "--test-cmd", "npm test"])
+    with pytest.raises(SystemExit):
+        trun_main.main()
+    assert installed_calls == []
+    # Also through the Typer app, so the command itself answers.
+    result = CliRunner().invoke(trun_app, ["report", "done", "--pr", "https://github.com/acme/shop/pull/5",
+                                           "--test-cmd", "npm test"], catch_exceptions=True)
+    text = (result.output or "") + (result.stderr or "")
+    assert installed_calls == []
+    assert result.exit_code != 0
+    assert "updating after this job" in text.lower()

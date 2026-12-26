@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import adapters, approve, config, gh, procs, projconf, sandbox
-from .client import Api, ApiError
+from .client import Api, ApiError, UpdateRequired
 from .log_scrub import scrub_host_paths, secrets_from_env
 from .warm import Pool
 from .workspace import GitError, Workspace, safe_filename
@@ -803,6 +803,9 @@ class JobRunner:
             try:
                 self.github.renew_if_needed(self.api, self.run_id)
                 self.api.heartbeat(self.run_id, self.usage())
+            except UpdateRequired:
+                # The parent updates after this job; keep beating if the server still accepts it.
+                continue
             except ApiError as e:
                 if e.status in (404, 409):
                     if not self.reported.is_set():
@@ -844,6 +847,8 @@ class JobRunner:
             return {"ok": False, "status": 400, "message": f"trun does not relay {op}."}
         try:
             result = getattr(self.api, op)(*args, **kwargs)
+        except UpdateRequired:
+            return {"ok": False, "status": 426, "message": "trun is updating after this job"}
         except ApiError as e:
             if op in ENDING_OPS and e.status == 409:
                 self.reported.set()
