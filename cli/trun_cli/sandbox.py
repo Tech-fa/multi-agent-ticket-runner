@@ -7,7 +7,8 @@ the job workspace, its TMPDIR, the repository mirror, the agent's state folders,
 caches. Network stays open.
 
 `sandbox = "auto" | "required" | "off"` in config.toml. auto (default) uses the tool when it
-is there; required refuses to work without it; off is unsandboxed.
+is there; `trun work` refuses to start without a working sandbox unless sandbox = "off" is set
+by hand; required refuses to work without it; off is unsandboxed.
 """
 
 from __future__ import annotations
@@ -97,6 +98,7 @@ _DOCKER_SOCKS = (
     ".docker/run/docker.sock",
     ".docker/desktop/docker.sock",
 )
+_SHELL_START = (".zshrc", ".bashrc", ".profile", ".zprofile")
 
 _PATH_IN_ERROR = re.compile(
     r"(?:Operation not permitted|Permission denied|Read-only file system|"
@@ -117,6 +119,103 @@ def mode_of(cfg: dict[str, Any] | None = None) -> str:
     if raw not in MODES:
         raise SandboxError(f'config.toml sandbox must be "auto", "required" or "off", not {raw!r}.')
     return raw
+
+
+def pipx_folders() -> list[Path]:
+    home = _home()
+    found = [home / ".local" / "pipx", home / ".local" / "share" / "pipx", home / "pipx",
+             home / ".local" / "bin"]
+    for key in ("PIPX_HOME", "PIPX_BIN_DIR", "PIPX_LOCAL_VENVS"):
+        value = os.environ.get(key, "").strip()
+        if value:
+            found.append(Path(value).expanduser())
+    return found
+
+
+def protected_paths() -> list[Path]:
+    """Paths a job must not write: the install, trun's config and update log, pipx, shell start files."""
+    home = _home()
+    found: list[Path] = []
+
+    def add(path: Path) -> None:
+        if path not in found:
+            found.append(path)
+
+    add(Path(sys.prefix))
+    add(Path(sys.executable).resolve().parent)
+    for root in {home / ".trun", config.home()}:
+        add(root / "config.toml")
+        add(root / "updates.log")
+    for folder in pipx_folders():
+        add(folder)
+    for name in _SHELL_START:
+        add(home / name)
+    return found
+
+
+def _under(path: str, root: str) -> bool:
+    root = root.rstrip("/")
+    return path == root or path.startswith(root + "/")
+
+
+def path_is_protected(path: Path | str) -> bool:
+    resolved = real(path)
+    for item in protected_paths():
+        target = real(item)
+        if _under(resolved, target) or _under(target, resolved):
+            return True
+    return False
+
+
+def off_warning() -> str:
+    return ('Warning: sandbox = "off". A job can change the installed trun (' + sys.prefix + "), "
+            + str(config.config_path()) + " (server address, auto_update, trusted_builds), "
+            + str(config.home() / "updates.log") + ", the pipx folders, and the shell start files "
+            "(~/.zshrc, ~/.bashrc, ~/.profile, ~/.zprofile).")
+
+
+def uncovered_protected(cfg: dict[str, Any] | None = None, workspace: Path | None = None,
+                        agent: str = "") -> list[Path]:
+    """Protected paths a job could still write: sandbox off, tool missing, or a write path covers them."""
+    cfg = config.load() if cfg is None else cfg
+    try:
+        mode = mode_of(cfg)
+    except SandboxError:
+        return protected_paths()
+    if mode == "off":
+        return protected_paths()
+    path, _why = tool_works()
+    if path is None:
+        return protected_paths()
+    writes = write_paths(cfg, workspace, agent)
+    bad: list[Path] = []
+    for item in protected_paths():
+        target = real(item)
+        for writable in writes:
+            root = real(writable)
+            if _under(target, root):
+                bad.append(item)
+                break
+    return bad
+
+
+def start_warnings(cfg: dict[str, Any] | None = None) -> list[str]:
+    """Lines `trun work` prints after the sandbox start line."""
+    cfg = config.load() if cfg is None else cfg
+    lines: list[str] = []
+    try:
+        mode = mode_of(cfg)
+    except SandboxError as e:
+        return [str(e)]
+    if mode == "off":
+        lines.append(off_warning())
+        return lines
+    uncovered = uncovered_protected(cfg)
+    if uncovered:
+        names = ", ".join(str(p) for p in uncovered[:8])
+        lines.append("Warning: a job can still write " + names
+                     + " (the sandbox does not cover them).")
+    return lines
 
 
 def extra_paths(cfg: dict[str, Any], key: str) -> list[Path]:
@@ -198,15 +297,23 @@ def start_line(cfg: dict[str, Any] | None = None) -> str:
     return f"Sandbox: off ({why})"
 
 
-def ensure_ready(cfg: dict[str, Any] | None = None) -> None:
-    """Refuse to work when sandbox = required and the tool is missing. auto and off continue."""
+def ensure_ready(cfg: dict[str, Any] | None = None, *, unattended: bool = False) -> None:
+    """Refuse to work when the sandbox is required and missing. Unattended `trun work` also refuses
+    sandbox = auto without a working tool, unless sandbox = "off" was set by hand."""
     cfg = config.load() if cfg is None else cfg
     mode = mode_of(cfg)
-    if mode != "required":
+    if mode == "off":
         return
     path, why = tool_works()
-    if path is None:
+    if path is not None:
+        return
+    if mode == "required":
         raise SandboxError(f'sandbox = "required" but the sandbox is not available: {why}')
+    if unattended:
+        raise SandboxError(
+            f"trun work needs a file sandbox. {why} "
+            f'Or accept the risk: set sandbox = "off" by hand in {config.config_path()}.'
+        )
 
 
 def real(path: Path | str) -> str:
@@ -288,6 +395,8 @@ def write_paths(cfg: dict[str, Any] | None = None, workspace: Path | None = None
     if docker_host.startswith("unix://"):
         add(Path(docker_host[len("unix://"):]))
     for extra in extra_paths(cfg, "sandbox_write"):
+        if path_is_protected(extra):
+            continue
         add(extra)
     return found
 
@@ -366,6 +475,19 @@ def macos_profile(deny: list[Path], write: list[Path], workspace: Path | None) -
         form = "subpath" if _is_dir_path(path) else "literal"
         lines.append(f'  ({form} "{_sb_escape(target)}")')
     lines.append(")")
+    protect: list[str] = []
+    seen_protect: set[str] = set()
+    for path in protected_paths():
+        target = real(path)
+        if target in seen_protect:
+            continue
+        seen_protect.add(target)
+        form = "subpath" if _is_dir_path(path) else "literal"
+        protect.append(f'  ({form} "{_sb_escape(target)}")')
+    if protect:
+        lines.append("(deny file-write*")
+        lines.extend(protect)
+        lines.append(")")
     # Keychain files stay unreadable, but agents sign in through /usr/bin/security.
     if keychain_filters:
         for op in ("file-read*", "file-write*"):
@@ -405,6 +527,14 @@ def bwrap_argv(tool: str, command: list[str], deny: list[Path], write: list[Path
         argv.extend(["--bind", str(target), str(target)])
     if workspace is not None and Path(real(workspace)).exists():
         argv.extend(["--bind", real(workspace), real(workspace)])
+    for path in protected_paths():
+        target = Path(real(path))
+        try:
+            exists = target.exists()
+        except OSError:
+            exists = False
+        if exists:
+            argv.extend(["--ro-bind", str(target), str(target)])
     if cwd is not None:
         argv.extend(["--chdir", str(cwd)])
     argv.append("--")

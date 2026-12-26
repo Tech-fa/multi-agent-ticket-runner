@@ -5,8 +5,8 @@ The image carries the CLI built from the same commit (deploy/Dockerfile puts tru
 
 - every response says it in X-Trun-Version (and the app's own version in X-Ticket-Runner-Version);
 - a request from an older trun (User-Agent trun/<version>) is answered 426 with {reason: "update"}, except the
-  calls that finish a job already running (heartbeat, log, usage, release, report) and the download itself, so
-  nothing in flight is lost;
+  calls that finish a job already running (heartbeat, log, usage, release, report, github-token, attachment
+  download) and the CLI download itself, so nothing in flight is lost;
 - GET /api/cli says the version and GET /api/cli/<file> serves the wheel, which trun installs and restarts on.
 
 With no wheel (a source checkout) nothing is expected and nothing is refused. A trun newer than the server (the
@@ -21,7 +21,10 @@ from pathlib import Path
 
 WHEEL_RE = re.compile(r"^trun-(\d+(?:\.\d+)*)-py3-none-any\.whl$")
 # Calls that finish a job already running: an older trun may still make them.
-IN_FLIGHT_RE = re.compile(r"^/api/jobs/[^/]+/(heartbeat|log|usage|release|report)$")
+# github-token renews the job's App token; /api/files is the ticket attachment download;
+# log is the chat upload. A new job (POST /api/jobs/next) is still refused.
+IN_FLIGHT_RE = re.compile(r"^/api/jobs/[^/]+/(heartbeat|log|usage|release|report|github-token)$")
+IN_FLIGHT_FILE_RE = re.compile(r"^/api/files/[0-9]+$")
 
 
 def wheel_dir() -> Path:
@@ -68,7 +71,7 @@ def update_required(path: str, user_agent: str) -> str:
     client = trun_version_of(user_agent)
     if client == "" or not path.startswith("/api/") or path == "/api/health" or path.startswith("/api/cli"):
         return ""
-    if IN_FLIGHT_RE.match(path):
+    if IN_FLIGHT_RE.match(path) or IN_FLIGHT_FILE_RE.match(path):
         return ""
     expected = expected_cli_version()
     return expected if too_old(client, expected) else ""

@@ -50,9 +50,11 @@ def test_an_older_trun_is_told_to_update(client):
 
 def test_a_running_job_can_still_finish_on_the_old_version(client):
     wheels("0.2.0")
-    for call in ("heartbeat", "log", "usage", "release", "report"):
+    for call in ("heartbeat", "log", "usage", "release", "report", "github-token"):
         response = client.post(f"/api/jobs/run_abc/{call}", json={}, headers=OLD)
         assert response.status_code != 426, call
+    download = client.get("/api/files/1", headers=OLD)
+    assert download.status_code != 426
 
 
 def test_browsers_the_same_and_newer_trun_pass(client):

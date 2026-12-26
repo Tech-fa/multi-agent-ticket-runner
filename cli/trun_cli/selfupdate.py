@@ -16,7 +16,10 @@ asks. TRUN_NO_AUTO_UPDATE means off.
 It does not update itself:
 - from a source checkout (an editable install: a pyproject.toml beside the package), where pip would replace the
   checkout. It says to pull instead;
-- with TRUN_NO_AUTO_UPDATE=1, or auto_update = "off". It says the command to run instead.
+- with TRUN_NO_AUTO_UPDATE=1, or auto_update = "off". It says the command to run instead;
+- while a job of this trun is running, or from a command an agent runs inside a job.
+
+Every attempt is appended to ~/.trun/updates.log (mode 0600).
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
@@ -57,6 +61,7 @@ GITHUB_ISSUER = "https://token.actions.githubusercontent.com"
 IN_TOTO_JSON = "application/vnd.in-toto+json"
 
 ASK_WARNING = "This server can replace trun on this machine. Only allow it for a server you trust."
+DEFERRED = "trun is updating after this job"
 
 _VERIFIER: Any = None
 
@@ -71,6 +76,77 @@ def trusted_builds() -> str:
     if not REPO_RE.fullmatch(value):
         raise UpdateFailed(f"trusted_builds {value!r} is not owner/repo. Set it with `trun trust owner/repo`.")
     return value
+
+
+def updates_log_path() -> Path:
+    return config.home() / "updates.log"
+
+
+def log_update(*, server: str, to_version: str, sha256: str = "", verified: str = "",
+               result: str = "", say: Callable[[str], None] | None = None) -> str:
+    """Append one attempt to updates.log (mode 0600) and return the line."""
+    config.ensure_home()
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    line = (f"{stamp} server={server} from={__version__} to={to_version or '-'} "
+            f"sha256={sha256 or '-'} verified={verified or '-'} result={result or '-'}")
+    path = updates_log_path()
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        os.write(fd, (line + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+    os.chmod(path, 0o600)
+    if say is not None:
+        say(line)
+    return line
+
+
+def last_update_line() -> str:
+    path = updates_log_path()
+    if not path.is_file():
+        return ""
+    try:
+        lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    except OSError:
+        return ""
+    return lines[-1] if lines else ""
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def job_is_open() -> bool:
+    """True when this process is inside a job, or a job of this trun is still running on the machine."""
+    if os.environ.get("TRUN_RUN_ID") or os.environ.get("TRUN_WORKSPACE"):
+        return True
+    try:
+        from .workspace import Workspace
+
+        if Workspace.containing(Path.cwd()) is not None:
+            return True
+    except OSError:
+        pass
+    try:
+        runs = config.runs()
+    except OSError:
+        return False
+    for entry in runs.values():
+        if str(entry.get("mode") or "") == "interactive":
+            return True
+        if _pid_alive(int(entry.get("pid") or 0)):
+            return True
+    return False
 
 
 def source_checkout() -> bool:
@@ -441,47 +517,74 @@ def restart(version: str) -> None:
 def install(api: Any, version: str, download: str, say: Callable[[str], None],
             installer: Callable[[Path], None] = pip_install, restarter: Callable[[str], None] = restart) -> None:
     """Install trun version from the server and start again. Raises UpdateFailed (with what to do) when it cannot."""
-    if not download:
-        raise UpdateFailed(f"The server needs trun {version} but did not say where to get it.")
-    just_updated = os.environ.get(JUST_UPDATED) == version
-    # After a restart the running version is already `version`, so skip the "must be higher" check.
-    name = check_download(version, download, newer=not just_updated)
-    by_hand = manual_command(api.server, download)
-    if just_updated:
-        raise UpdateFailed(f"trun updated itself but the server still refuses it. Update by hand: {by_hand}")
-    if source_checkout():
-        raise UpdateFailed(f"The server needs trun {version}; this is {__version__} from a source checkout. "
-                           "Pull the repository (and reinstall with `pip install -e ./cli`).")
-    mode = auto_update_mode()
-    if mode == "off":
-        raise UpdateFailed(f"The server needs trun {version}; this is {__version__}. Update with: {by_hand}")
-    if mode == "ask" and not has_terminal():
-        raise UpdateFailed(f"The server needs trun {version}; this is {__version__}. {ASK_WARNING} "
-                           f"Update by hand: {by_hand}")
-    say(f"The server needs trun {version} (this is {__version__}). Updating …")
-    with tempfile.TemporaryDirectory(prefix="trun-update-") as tmp:
-        wheel = Path(tmp) / name
-        try:
-            data = api.download_cli(download)
-        except Exception as e:  # noqa: BLE001 - any download failure has the same answer
-            raise UpdateFailed(f"Could not download trun {version}: {e}. Update by hand: {by_hand}") from None
-        digest = hashlib.sha256(data).hexdigest()
-        say(f"SHA-256: {digest}")
-        try:
-            verify_release(api.server, version, digest, say)
-        except UpdateFailed as e:
-            extra = "" if "Not installed." in str(e) or "Update by hand:" in str(e) else f" Update by hand: {by_hand}."
-            raise UpdateFailed(f"{e}{extra}") from None
-        if mode == "ask":
-            say(ASK_WARNING)
-            say(f"The server wants to install trun {version}.")
-            if not confirm_update("Allow this server to replace trun on this machine?"):
-                raise UpdateFailed(f"Not updated. Update by hand: {by_hand}")
-            config.update(auto_update="on")
-        wheel.write_bytes(data)
-        try:
-            installer(wheel)
-        except UpdateFailed as e:
-            raise UpdateFailed(f"Could not install trun {version}: {e}. Update by hand: {by_hand}") from None
-    say(f"Updated to trun {version}. Starting again …")
-    restarter(version)
+    digest = ""
+    verified = ""
+    server = str(getattr(api, "server", "") or "")
+
+    def done(result: str) -> None:
+        log_update(server=server, to_version=version, sha256=digest, verified=verified, result=result, say=say)
+
+    try:
+        if job_is_open():
+            raise UpdateFailed(DEFERRED)
+        if not download:
+            raise UpdateFailed(f"The server needs trun {version} but did not say where to get it.")
+        just_updated = os.environ.get(JUST_UPDATED) == version
+        # After a restart the running version is already `version`, so skip the "must be higher" check.
+        name = check_download(version, download, newer=not just_updated)
+        verified = "path-and-version"
+        by_hand = manual_command(api.server, download)
+        if just_updated:
+            raise UpdateFailed(f"trun updated itself but the server still refuses it. Update by hand: {by_hand}")
+        if source_checkout():
+            raise UpdateFailed(f"The server needs trun {version}; this is {__version__} from a source checkout. "
+                               "Pull the repository (and reinstall with `pip install -e ./cli`).")
+        mode = auto_update_mode()
+        if mode == "off":
+            raise UpdateFailed(f"The server needs trun {version}; this is {__version__}. Update with: {by_hand}")
+        if mode == "ask" and not has_terminal():
+            raise UpdateFailed(f"The server needs trun {version}; this is {__version__}. {ASK_WARNING} "
+                               f"Update by hand: {by_hand}")
+        say(f"The server needs trun {version} (this is {__version__}). Updating …")
+        with tempfile.TemporaryDirectory(prefix="trun-update-") as tmp:
+            wheel = Path(tmp) / name
+            try:
+                data = api.download_cli(download)
+            except Exception as e:  # noqa: BLE001 - any download failure has the same answer
+                raise UpdateFailed(f"Could not download trun {version}: {e}. Update by hand: {by_hand}") from None
+            digest = hashlib.sha256(data).hexdigest()
+            say(f"SHA-256: {digest}")
+            try:
+                verify_release(api.server, version, digest, say)
+            except UpdateFailed as e:
+                extra = "" if "Not installed." in str(e) or "Update by hand:" in str(e) else f" Update by hand: {by_hand}."
+                raise UpdateFailed(f"{e}{extra}") from None
+            verified = "attested-release"
+            if mode == "ask":
+                say(ASK_WARNING)
+                say(f"The server wants to install trun {version}.")
+                if not confirm_update("Allow this server to replace trun on this machine?"):
+                    raise UpdateFailed(f"Not updated. Update by hand: {by_hand}")
+                config.update(auto_update="on")
+            wheel.write_bytes(data)
+            try:
+                installer(wheel)
+            except UpdateFailed as e:
+                raise UpdateFailed(f"Could not install trun {version}: {e}. Update by hand: {by_hand}") from None
+        done("success")
+        say(f"Updated to trun {version}. Starting again …")
+        restarter(version)
+    except UpdateFailed as e:
+        text = str(e).lower()
+        if "could not install" in text or "could not download" in text or "could not check" in text:
+            done("failed")
+        elif DEFERRED.lower() in text:
+            done("deferred")
+        elif "refus" in text or "not updated" in text or "update with:" in text or "update by hand" in text \
+                or "source checkout" in text or "not a higher version" in text or "not /api/cli/" in text \
+                or "did not say where" in text or "still refuses" in text or "not installed" in text \
+                or "not a release" in text or "yanked" in text or "attestation" in text:
+            done("refused")
+        else:
+            done("failed")
+        raise
