@@ -157,6 +157,7 @@ Before trun runs an agent on this machine, read this once:
 
 
 PERMISSION_FLAGS = {"claude": "--permission-mode bypassPermissions", "cursor": "--force",
+                    "grok": "--always-approve",
                     "codex": "--dangerously-bypass-approvals-and-sandbox"}
 
 
@@ -273,18 +274,18 @@ def github(yes: bool = typer.Option(False, "--yes", "-y", help="Run `gh auth set
 
 
 @app.command()
-def agent(name: str = typer.Argument(..., help="claude, cursor or codex"),
+def agent(name: str = typer.Argument(..., help="claude, grok or codex"),
           bin: str = typer.Option("", "--bin", help="The agent's binary, when it is not on PATH."),
           model: Optional[str] = typer.Option(None, "--model", help="Model for implement and draft jobs (`--model \"\"` clears)."),
           review_model: Optional[str] = typer.Option(None, "--review-model",
                                                      help="Model for review jobs only; falls back to --model (`\"\"` clears)."),
           show: bool = typer.Option(False, "--show", help="Print how trun starts it."),
-          list_models: bool = typer.Option(False, "--list-models", help="List models (Cursor) and exit."),
+          list_models: bool = typer.Option(False, "--list-models", help="List models (Grok Build) and exit."),
           yes: bool = typer.Option(False, "--yes", "-y", help="Accept the unattended-permissions warning without asking.")) -> None:
     """Choose the coding agent trun runs on this machine. The first time, trun explains that the agent runs with
     its permission prompts off, and asks you to confirm."""
     if name not in config.AGENTS:
-        fail("The agent must be one of: " + ", ".join(config.AGENTS) + ".")
+        fail("The agent must be one of: " + ", ".join(config.OFFERED_AGENTS) + ".")
     a = adapters.adapter(name)
     if bin and not (Path(bin).expanduser().is_file() and os.access(Path(bin).expanduser(), os.X_OK)):
         fail(f"{bin} is not an executable file.")
@@ -292,8 +293,11 @@ def agent(name: str = typer.Argument(..., help="claude, cursor or codex"),
     if found is None:
         fail(f"`{'` or `'.join(a.bins)}` was not found on PATH. Install it, or pass --bin /path/to/it.")
     if list_models:
+        if name == "grok" or (found and adapters.is_grok_program(found)):
+            subprocess.run([found, "models"], check=False)
+            return
         if name != "cursor":
-            fail("--list-models is only for cursor (cursor-agent).")
+            fail("--list-models is only for Grok Build.")
         subprocess.run([found, "--list-models"], check=False)
         return
     cfg = config.load()
@@ -313,15 +317,18 @@ def agent(name: str = typer.Argument(..., help="claude, cursor or codex"),
     cfg["agent"] = name
     config.save(cfg)
     say(f"Agent: {name} ({found}).")
+    if name == "cursor":
+        say(config.CURSOR_MOVE_NOTE)
     if show:
         s = config.agent_settings(cfg, name)
         flags = s.get("flags")
         normal = config.agent_extra_args(s, "implement")
         review = config.agent_extra_args(s, "review")
-        say("Runs as: " + " ".join(a.argv(found, "<brief>", flags, normal)))
+        shown = adapters.runtime_adapter(name, found)
+        say("Runs as: " + " ".join(shown.argv(found, "<brief>", flags, normal)))
         if review != normal:
-            say("Reviews run as: " + " ".join(a.argv(found, "<brief>", flags, review)))
-        say("Flags checked against: " + a.verified)
+            say("Reviews run as: " + " ".join(shown.argv(found, "<brief>", flags, review)))
+        say("Flags checked against: " + shown.verified)
 
 
 @app.command()
@@ -382,7 +389,7 @@ def _kinds(tickets_only: bool, reviews_only: bool) -> list[str] | None:
 def _settings(cfg: dict, keep: bool) -> jobrun.Settings:
     name = str(cfg.get("agent") or "claude")
     if name not in config.AGENTS:
-        fail(f"config.toml names the agent {name!r}; use claude, cursor or codex (`trun agent …`).")
+        fail(f"config.toml names the agent {name!r}; use claude, grok or codex (`trun agent …`).")
     s = config.agent_settings(cfg, name)
     flags = s.get("flags")
     return jobrun.Settings(
@@ -410,7 +417,8 @@ def _resolve_can(cfg: dict) -> tuple[list[str], str, str]:
     binary = adapters.adapter(name).find_bin(str(s.get("bin") or ""))
     if binary is None:
         return [], "found", ""
-    found = adapters.detect_browser(name, binary, env={**gh.job_env(), **adapters.adapter(name).env()})
+    runtime = adapters.runtime_adapter(name, binary)
+    found = adapters.detect_browser(name, binary, env={**gh.job_env(), **runtime.env()})
     return (["browser"] if found else []), "found", found
 
 
@@ -457,11 +465,16 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
     cfg = config.load()
     api = api_from_config(cfg)
     settings = _settings(cfg, keep)
-    if adapters.adapter(settings.agent).find_bin(settings.agent_bin) is None:
+    binary = adapters.adapter(settings.agent).find_bin(settings.agent_bin)
+    if binary is None:
         fail(f"The agent `{settings.agent}` is not installed here. Install it or run `trun agent …`.")
     if gh.gh_bin() is None:
         fail("The GitHub CLI `gh` is not installed. See `trun github`.")
     confirm_unattended(cfg, settings.agent, yes)
+    _require_signed_in(settings.agent, binary)
+    if settings.agent == "cursor":
+        say(config.CURSOR_MOVE_NOTE)
+    program_id = adapters.program_stamp(binary)
     try:
         sandbox.ensure_ready(cfg)
     except sandbox.SandboxError as e:
@@ -491,7 +504,9 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
     warm.remove_abandoned()
     pool = None if keep else warm.Pool(jobrun.close_kept)  # --keep: each job's own folder, for debugging
     running: list[threading.Thread] = []
+    jobs_running: list[tuple[threading.Thread, jobrun.JobRunner]] = []
     claimed = 0
+    early_failures = 0
     backoff = BACKOFF_START
     budget_said = False  # the "budget reached" line is printed once per pause, not at every re-check
     slug = project_slug(str(work_project.get("name") or ""))
@@ -503,7 +518,44 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
     say(gh.held_back_line())
     try:
         while not stop.is_set():
-            running = [t for t in running if t.is_alive()]
+            still: list[tuple[threading.Thread, jobrun.JobRunner]] = []
+            for thread, runner in jobs_running:
+                if thread.is_alive():
+                    still.append((thread, runner))
+                    continue
+                if runner.did_work or runner.reported.is_set():
+                    early_failures = 0
+                elif runner.early_failure == "machine":
+                    say(runner.outcome.split("released: ", 1)[-1] if runner.outcome else
+                        "The agent failed on this machine before doing any work.")
+                    say("Stopped taking jobs.")
+                    stop.set()
+                elif runner.early_failure:
+                    early_failures += 1
+                    if early_failures >= 3:
+                        say("Paused: the agent failed 3 times in a row before doing any work. "
+                            + (runner.outcome.split("released: ", 1)[-1] if runner.outcome else ""))
+                        stop.set()
+            jobs_running = still
+            running = [t for t, _ in jobs_running]
+            if stop.is_set():
+                break
+            binary_now = adapters.adapter(settings.agent).find_bin(settings.agent_bin)
+            if binary_now is None:
+                say(f"The agent `{settings.agent}` is not installed here. Stopped taking jobs.")
+                stop.set()
+                break
+            stamp_now = adapters.program_stamp(binary_now)
+            if stamp_now != program_id:
+                program_id = stamp_now
+                signed, message = adapters.check_signed_in(settings.agent, binary_now)
+                if signed is False:
+                    say(message)
+                    say("Stopped taking jobs.")
+                    stop.set()
+                    break
+                if signed is None:
+                    say(message + " Continuing.")
             if once and claimed:
                 if not running:
                     break
@@ -582,6 +634,7 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
             thread = threading.Thread(target=runner.run, name="job-" + jobrun.job_key(job), daemon=False)
             thread.start()
             running.append(thread)
+            jobs_running.append((thread, runner))
     except UpdateRequired:
         # No new job on this version. The running ones finish (their calls are still accepted), then main()
         # updates trun and starts `trun work` again.
@@ -917,11 +970,41 @@ def release(key: str = typer.Argument("", help="The ticket key or run id (defaul
     _after_report(run_id, entry, api)
 
 
+def _require_signed_in(agent: str, binary: str) -> None:
+    signed, message = adapters.check_signed_in(agent, binary)
+    if signed is False:
+        fail(message)
+    if signed is None:
+        say(message + " Continuing.")
+
+
+def _agent_status_line(cfg: dict) -> str:
+    name = str(cfg.get("agent") or "claude")
+    if name not in config.AGENTS:
+        return f"Agent: {name} (unknown)."
+    settings = config.agent_settings(cfg, name)
+    binary = adapters.adapter(name).find_bin(str(settings.get("bin") or ""))
+    if binary is None:
+        return f"Agent: {name} is not installed."
+    version = adapters.program_version(binary) or "version unknown"
+    signed, message = adapters.check_signed_in(name, binary)
+    if signed is True:
+        state = "signed in"
+    elif signed is False:
+        state = "not signed in"
+    else:
+        state = "sign-in unknown"
+    return f"Agent: {name} ({binary}, {version}), {state}."
+
+
 @app.command()
 def status() -> None:
-    """Open runs on this machine: their lease, workspace and last log lines."""
+    """The agent on this machine, then open runs: their lease, workspace and last log lines."""
     runs = config.runs()
     cfg = config.load()
+    say(_agent_status_line(cfg))
+    if str(cfg.get("agent") or "") == "cursor":
+        say(config.CURSOR_MOVE_NOTE)
     server_runs: dict[str, dict] = {}
     if cfg.get("server") and config.read_token(str(cfg["server"])):
         api = api_from_config(cfg)

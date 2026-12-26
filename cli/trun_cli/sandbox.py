@@ -99,10 +99,16 @@ _DOCKER_SOCKS = (
 )
 
 _PATH_IN_ERROR = re.compile(
-    r"(?:Operation not permitted|Permission denied|Read-only file system|"
-    r"No such file or directory)[:\s]+['\"]?(/[^'\"\n]+)|"
+    r"(?:Operation not permitted|Permission denied|Read-only file system)"
+    r"[:\s]+['\"]?(/[^'\"\n]+)|"
     r"['\"](/[^'\"]+)['\"].{0,40}(?:Operation not permitted|Permission denied|Read-only file system)|"
-    r"(?:cannot (?:open|create|access|stat)|failed to open)[:\s]+['\"]?(/[^'\"\n]+)",
+    r"(?:cannot (?:open|create|access|stat)|failed to open)[:\s]+['\"]?(/[^'\"\n]+).{0,40}"
+    r"(?:Operation not permitted|Permission denied|Read-only file system)",
+    re.I,
+)
+_COMMAND_LINE = re.compile(r"^\$ .+$", re.M)
+_REAL_PERMISSION = re.compile(
+    r"operation not permitted|permission denied|read-only file system",
     re.I,
 )
 
@@ -274,8 +280,13 @@ def write_paths(cfg: dict[str, Any] | None = None, workspace: Path | None = None
         add(config.mirrors_dir())
     if agent:
         try:
-            for folder in adapters.adapter(agent).state_dirs():
+            ad = adapters.adapter(agent)
+            for folder in ad.state_dirs():
                 add(folder)
+            if agent == "cursor":
+                # cursor-agent may now be Grok Build, which keeps its state in ~/.grok.
+                for folder in adapters.GrokAdapter().state_dirs():
+                    add(folder)
         except ValueError:
             pass
     for rel in _CACHES:
@@ -290,6 +301,19 @@ def write_paths(cfg: dict[str, Any] | None = None, workspace: Path | None = None
     for extra in extra_paths(cfg, "sandbox_write"):
         add(extra)
     return found
+
+
+def no_write_paths(agent: str = "") -> list[Path]:
+    """Paths inside an agent's state that a job must not write."""
+    if not agent:
+        return []
+    try:
+        found = list(adapters.adapter(agent).no_write_dirs())
+        if agent == "cursor":
+            found.extend(adapters.GrokAdapter().no_write_dirs())
+        return found
+    except ValueError:
+        return []
 
 
 def prepare_dirs(paths: Iterable[Path]) -> None:
@@ -325,7 +349,8 @@ def _is_keychain_path(path: Path) -> bool:
     return target.name == "Keychains" and target.parent.name == "Library"
 
 
-def macos_profile(deny: list[Path], write: list[Path], workspace: Path | None) -> str:
+def macos_profile(deny: list[Path], write: list[Path], workspace: Path | None,
+                 no_write: list[Path] | None = None) -> str:
     """A sandbox-exec profile: allow default, deny secret reads, deny writes outside the allow list."""
     lines = ["(version 1)", "(allow default)"]
     deny_forms: list[str] = []
@@ -366,6 +391,18 @@ def macos_profile(deny: list[Path], write: list[Path], workspace: Path | None) -
         form = "subpath" if _is_dir_path(path) else "literal"
         lines.append(f'  ({form} "{_sb_escape(target)}")')
     lines.append(")")
+    blocked = [p for p in (no_write or [])]
+    if blocked:
+        lines.append("(deny file-write*")
+        seen_block: set[str] = set()
+        for path in blocked:
+            target = real(path)
+            if target in seen_block:
+                continue
+            seen_block.add(target)
+            form = "subpath" if _is_dir_path(path) else "literal"
+            lines.append(f'  ({form} "{_sb_escape(target)}")')
+        lines.append(")")
     # Keychain files stay unreadable, but agents sign in through /usr/bin/security.
     if keychain_filters:
         for op in ("file-read*", "file-write*"):
@@ -391,7 +428,7 @@ def _bwrap_hide(argv: list[str], path: Path) -> None:
 
 
 def bwrap_argv(tool: str, command: list[str], deny: list[Path], write: list[Path],
-               workspace: Path | None, cwd: Path | None) -> list[str]:
+               workspace: Path | None, cwd: Path | None, no_write: list[Path] | None = None) -> list[str]:
     argv = [tool, "--die-with-parent", "--ro-bind", "/", "/",
             "--dev-bind", "/dev", "/dev", "--proc", "/proc"]
     if Path("/sys").is_dir():
@@ -405,6 +442,18 @@ def bwrap_argv(tool: str, command: list[str], deny: list[Path], write: list[Path
         argv.extend(["--bind", str(target), str(target)])
     if workspace is not None and Path(real(workspace)).exists():
         argv.extend(["--bind", real(workspace), real(workspace)])
+    for path in no_write or []:
+        target = Path(real(path))
+        try:
+            exists = target.exists()
+        except OSError:
+            exists = False
+        if not exists:
+            continue
+        if target.is_dir():
+            argv.extend(["--ro-bind", str(target), str(target)])
+        else:
+            argv.extend(["--ro-bind", str(target), str(target)])
     if cwd is not None:
         argv.extend(["--chdir", str(cwd)])
     argv.append("--")
@@ -425,6 +474,7 @@ class Session:
     why_off: str = ""
     deny: list[Path] = field(default_factory=list)
     write: list[Path] = field(default_factory=list)
+    no_write: list[Path] = field(default_factory=list)
     profile_path: Path | None = None
 
     @classmethod
@@ -444,9 +494,11 @@ class Session:
         session.tool = path
         session.deny = deny_paths(cfg, workspace)
         session.write = write_paths(cfg, workspace, agent, mirror)
+        session.no_write = no_write_paths(agent)
         prepare_dirs(session.write)
+        prepare_dirs(session.no_write)
         if workspace is not None and tool_name() == "sandbox-exec":
-            profile = macos_profile(session.deny, session.write, workspace)
+            profile = macos_profile(session.deny, session.write, workspace, session.no_write)
             dest = workspace / "sandbox.sb"
             dest.write_text(profile, encoding="utf-8")
             session.profile_path = dest
@@ -460,10 +512,10 @@ class Session:
         if not self.active or self.tool is None:
             return list(argv)
         if tool_name() == "bwrap":
-            return bwrap_argv(self.tool, list(argv), self.deny, self.write, self.workspace, cwd)
+            return bwrap_argv(self.tool, list(argv), self.deny, self.write, self.workspace, cwd, self.no_write)
         profile = self.profile_path
         if profile is None or not profile.is_file():
-            text = macos_profile(self.deny, self.write, self.workspace)
+            text = macos_profile(self.deny, self.write, self.workspace, self.no_write)
             if self.workspace is not None:
                 profile = self.workspace / "sandbox.sb"
                 profile.write_text(text, encoding="utf-8")
@@ -476,33 +528,38 @@ class Session:
         """A release-reason sentence when the sandbox blocked a path, else ""."""
         if not self.active or not output:
             return ""
-        blocked = _blocked_path(output, self.deny, self.write)
-        if not blocked:
-            if not _looks_blocked(output):
-                return ""
-            blocked = _first_mentioned_path(output)
-        if not blocked:
+        cleaned = _without_command_lines(output)
+        if not _looks_blocked(cleaned):
+            return ""
+        blocked = _blocked_path(cleaned, self.deny, self.write)
+        if not blocked or not _is_fs_path(blocked):
             return ""
         return allow_hint(blocked, self.deny, self.write)
 
 
+def _without_command_lines(output: str) -> str:
+    """Drop the `$ <command>` lines trun writes at the top of agent.log."""
+    return _COMMAND_LINE.sub("", output)
+
+
 def _looks_blocked(output: str) -> bool:
-    lowered = output.lower()
-    return any(s in lowered for s in (
-        "operation not permitted", "permission denied", "read-only file system",
-        "sandbox-exec", "bwrap:"))
+    return bool(_REAL_PERMISSION.search(output or ""))
+
+
+def _is_fs_path(path: str) -> bool:
+    text = (path or "").strip()
+    if not text.startswith("/") and not text.startswith("~"):
+        return False
+    if " " in text or text.startswith("/ ") or "$" in text:
+        return False
+    return text.count("/") >= 1 and len(text) > 1
 
 
 def _first_mentioned_path(output: str) -> str:
     match = _PATH_IN_ERROR.search(output)
     if match:
-        return next(g for g in match.groups() if g).rstrip(".,;\"'")
-    # Paths can be split across lines by a pretty traceback; join those first.
-    joined = re.sub(r"'\n", "", output)
-    for raw in re.findall(r"(/[^'\"\n]+)", joined):
-        cleaned = raw.strip().rstrip(".,;\"'")
-        if cleaned.count("/") >= 2:
-            return cleaned
+        found = next(g for g in match.groups() if g).rstrip(".,;\"'")
+        return found if _is_fs_path(found) else ""
     return ""
 
 
@@ -510,7 +567,9 @@ def _blocked_path(output: str, deny: list[Path], write: list[Path]) -> str:
     mentioned = _first_mentioned_path(output)
     if mentioned:
         return mentioned
-    # The command named a denied path and then failed.
+    # A permission error named a denied path.
+    if not _looks_blocked(output):
+        return ""
     for path in deny:
         text = str(path)
         real_text = real(path)
@@ -520,7 +579,11 @@ def _blocked_path(output: str, deny: list[Path], write: list[Path]) -> str:
 
 
 def allow_hint(path: str, deny: list[Path], write: list[Path]) -> str:
+    if not _is_fs_path(path):
+        return ""
     resolved = real(path)
+    if not _is_fs_path(resolved):
+        return ""
     for denied in deny:
         d = real(denied)
         if resolved == d or resolved.startswith(d.rstrip("/") + "/"):

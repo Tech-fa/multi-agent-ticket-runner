@@ -57,7 +57,7 @@ pipx install "git+https://github.com/Tech-fa/multi-agent-ticket-runner.git#subdi
   ```sh
   trun login https://tickets.example.com
   trun github                    # checks gh and lets git use it
-  trun agent claude              # or cursor, or codex
+  trun agent claude              # or grok, or codex
   trun work                      # finds a browser tool by itself; `trun can` shows the answer
   # trun can browser             # optional: force browser (needed for desktop, mobile, or a built-in browser)
   # trun can --none              # this machine reviews only tickets that need nothing extra

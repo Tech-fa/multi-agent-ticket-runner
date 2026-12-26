@@ -3,7 +3,7 @@
 config.toml:
 
     server = "https://tickets.example.com"
-    agent = "claude"            # claude | cursor | codex
+    agent = "claude"            # claude | grok | codex  (cursor still accepted for machines already set to it)
     at_a_time = 1               # jobs `trun work` runs in parallel
     quiet_seconds = 300         # no agent output for this long: stop it and give the job back
     max_minutes = 60            # a job running longer: stop it and report need-help
@@ -46,7 +46,10 @@ else:  # pragma: no cover
 
 import tomli_w
 
-AGENTS = ("claude", "cursor", "codex")
+AGENTS = ("claude", "grok", "codex", "cursor")
+# Names offered in help and on the board. `cursor` stays accepted so existing machines keep working.
+OFFERED_AGENTS = ("claude", "grok", "codex")
+CURSOR_MOVE_NOTE = 'This machine is still set to agent = "cursor". To move to Grok Build, run `trun agent grok`.'
 # What an agent can do for a ticket's hands-on review test, beyond a terminal (the server's TEST_NEEDS).
 ABILITIES = {
     "browser": "drive a web browser: open pages, click, type, take screenshots",

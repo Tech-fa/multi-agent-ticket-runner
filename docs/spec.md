@@ -1,6 +1,6 @@
 # Spec: ticket-runner
 
-A PHP app that keeps a ticket board, starts the Cursor agent on one ticket at a time, and records a GitHub pull request plus the test output this app captured.
+A PHP app that keeps a ticket board, starts the Grok Build agent on one ticket at a time, and records a GitHub pull request plus the test output this app captured.
 
 Tickets are created on the board. Nothing is read from Jira. Pull requests go to the host of each checkout's origin remote: GitHub or Bitbucket (see Git hosts below).
 
@@ -8,7 +8,7 @@ You are the only user. One shared login protects the page.
 
 ## Assumptions
 
-1. The Cursor agent CLI is already logged in for the user who runs the scripts, and `agent` is on that user's PATH. `git` is already authenticated for `REPO_PATH`. `gh` is installed. `GH_TOKEN` in `.env` is how `gh` opens and reads pull requests. The token needs permission to open and read pull requests on that repo.
+1. The Grok Build CLI is already logged in for the user who runs the scripts, and `agent` is on that user's PATH. `git` is already authenticated for `REPO_PATH`. `gh` is installed. `GH_TOKEN` in `.env` is how `gh` opens and reads pull requests. The token needs permission to open and read pull requests on that repo.
 2. Each project has its own checkout directory and base branch. The agent branches that checkout and opens one pull request into the project's base branch. `REPO_PATH` and `BASE_BRANCH` are used only when a ticket has no project, and to adopt an existing board the first time this app opens it.
 3. Start on a project's board marks that project running and launches `bin/loop.php` when it is not already running. Stop with no ticket in progress marks that project stopped. Stop while a ticket is in progress marks the project stopping: that ticket finishes, and no further ticket from that project is claimed. The project becomes stopped when the ticket leaves in progress. The loop ends when no project is running or stopping. The loop claims, reviews, and starts drafts only for running projects. Each project runs one ticket at a time unless its board sets a higher number, from 1 to 8. A ticket still waits until every dependency is done. The web request does not sit inside the agent run.
 4. PHP has PDO SQLite. On this Mac the binary is `/opt/homebrew/bin/php` and that directory is not on every shell's PATH.
@@ -19,7 +19,7 @@ You are the only user. One shared login protects the page.
 - PHP, no Composer and no framework.
 - SQLite through PDO.
 - One server-rendered page. No Node build.
-- Cursor agent CLI (`agent`), invoked with `-p` so the runner does not sit inside an interactive session.
+- Grok Build CLI (`agent`), invoked with `-p` so the runner does not sit inside an interactive session.
 - GitHub CLI (`gh`) for pull requests.
 
 ## Commands
@@ -103,7 +103,7 @@ ticket-runner/
   src/github.php         GitHub remotes, pull request URLs, gh commands
   src/prverify.php       Reject a done report whose pull request is missing or closed
   src/review.php         In-review pull requests: approval, comments, priority
-  src/agent.php          Build and detach the Cursor agent process
+  src/agent.php          Build and detach the Grok Build agent process
   src/watchdog.php       Decide when an in-progress ticket is stuck
   src/resources.php      Find and stop what a ticket's agent left running
   src/runner.php         Start, stop, and one check of the background runner
@@ -202,7 +202,7 @@ Run:
 - A human comment, inline comment, or change request created after the ticket entered review is stored, and the ticket returns to `todo` with `claim_boost` set so it is claimed before older to-do tickets. Bot comments are ignored. An approval still wins when the pull request is approved and also has comments.
 - A pull request closed without merging becomes `need_help`. The pull request URL and the comments stay on the card. A pull request GitHub cannot read is left as it is. With no `GH_TOKEN`, GitHub is not called and the check says the token is missing.
 - The check then takes a SQLite immediate transaction and starts ready tickets until each running project is at its tickets-at-a-time number (1 unless the board sets a higher one, at most 8). Each ticket is checked out in its own git worktree, including the Cypress checkout when the project has one. A project already at that number waits until the next minute. A ticket in review does not hold the queue. A ticket whose dependencies are not all `done` is not claimed. When the ticket becomes `done`, its branch is merged into the base branch of the project directory and the worktree is removed.
-- Otherwise it claims the first ready `todo` row whose project is running. Review feedback (`claim_boost` greater than 0) comes first, earliest feedback first. The rest follow the To do column: a position set on the board, then `created_at`, then `sort_order` (file order), then id. Dependencies must all be `done`. It starts the Cursor agent in `REPO_PATH`. If the agent fails to start, that row becomes `need_help`.
+- Otherwise it claims the first ready `todo` row whose project is running. Review feedback (`claim_boost` greater than 0) comes first, earliest feedback first. The rest follow the To do column: a position set on the board, then `created_at`, then `sort_order` (file order), then id. Dependencies must all be `done`. It starts the Grok Build agent in `REPO_PATH`. If the agent fails to start, that row becomes `need_help`.
 
 Report, used by the agent:
 
@@ -231,7 +231,7 @@ A blocked card can be moved back to to-do. An optional answer is appended to the
 
 Each ticket's agent is started with `--output-format stream-json`, and that output is appended to `data/agents/{key}.log`. A line is written when the run starts and when Stop is used, so the conversation stays in that file. A ticket with a log has a Chat button that opens that conversation. When that ticket is picked up again, the prompt includes that conversation and tells the agent to continue it. The prompt the runner sent is left out, so a later pickup does not nest the same chat inside itself. A conversation longer than 16000 characters keeps the latest part and names the log file.
 
-## Cursor agent invocation
+## Grok Build agent invocation
 
 Working directory is `REPO_PATH`. Before the process starts, the runner writes `.cursor/rules/skills.mdc` into that checkout when the file is missing or out of date. The rule is `alwaysApply`, so the agent has it as soon as the workspace opens. It names the project skill (`.cursor/skills/project/SKILL.md`), the ticket skill (`docs/skill.md` in the ticket-runner root), and the workflow skills in `~/.cursor/skills/` and `~/.agents/skills/` (`using-agent-skills` first).
 
@@ -279,7 +279,7 @@ The claim uses `BEGIN IMMEDIATE` so two overlapping run scripts cannot both pass
 
 ## Testing strategy
 
-`php tests/run.php` uses an in-memory SQLite database. It does not call GitHub or start the Cursor agent.
+`php tests/run.php` uses an in-memory SQLite database. It does not call GitHub or start the Grok Build agent.
 
 - Creating a ticket stores `todo` and numbers the keys.
 - An empty title stores nothing.
@@ -409,7 +409,7 @@ A ready draft shows its summary, links and proposed tickets.
 
 ## Browser check (added)
 
-The Cursor agent CLI has no browser of its own. It drives Chrome through the `chrome-devtools` MCP server (package `chrome-devtools-mcp`), set up once per machine in `~/.cursor/mcp.json`:
+The Grok Build CLI has no browser of its own. It drives Chrome through the `chrome-devtools` MCP server (package `chrome-devtools-mcp`), set up once per machine in `~/.cursor/mcp.json`:
 
 ```json
 "chrome-devtools": { "command": "npx", "args": ["-y", "chrome-devtools-mcp@latest", "--headless", "--isolated"] }
@@ -425,7 +425,7 @@ The Cursor agent CLI has no browser of its own. It drives Chrome through the `ch
 
 A project skill can contain lines such as ``Required build command: `cd web_backend && npm run build` ``. The prompt lists them and tells the agent to run them and fix every error before it pushes. After the test command passes, `report.php` runs each one in the ticket checkout with the same timeout, and refuses done when one fails. The build output is added to the ticket's evidence under "Build check". While a test or build command runs, `report.php` touches the agent log every 30 seconds, so the quiet checker does not stop the agent.
 
-## Quiet checker and the Cursor chat (added)
+## Quiet checker and the Grok Build chat (added)
 
 The checker reads the last `session_id` in `data/agents/{key}.log` and finds that chat under `~/.cursor/chats/*/{session_id}/` (or `CURSOR_CHATS_DIR`). Neither changes while a long command such as a test suite runs, so the checker also samples the CPU time of the agent and every process under it (`ps -o time`) on each check and keeps the sample in `data/agents/{key}.cpu`. A rise of 5 CPU seconds or more since the last check counts as activity. An agent counts as quiet only when the log, the chat folder and the CPU have all been still for `AGENT_QUIET_SECONDS` (default 300). A ticket sent back for being quiet keeps its place in the queue.
 

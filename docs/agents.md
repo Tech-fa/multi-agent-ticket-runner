@@ -1,6 +1,6 @@
 # Connect your agent
 
-ticket-runner does not run agents for you. Each teammate points their own coding agent (Claude Code, Cursor or
+ticket-runner does not run agents for you. Each teammate points their own coding agent (Claude Code, Grok Build or
 Codex) at the board with the `trun` CLI. Your agent runs on your machine. When the App may write, jobs use a
 short-lived token for that repository; otherwise they use your own GitHub login. The server hands out work and
 checks the results on GitHub.
@@ -9,7 +9,8 @@ checks the results on GitHub.
 
 1. Sign in to the board with GitHub and ask to join the project. Its owners (or the admin) approve you. When the server's GitHub App may write to the repository, jobs use a short-lived token for that repository and your own GitHub access is not used. When the App may only read, you need write access: your agent pushes with your own login, and the server gives you no work until GitHub says you can push. Or create your own project, for a repository you can push to.
 2. Install `git`, the GitHub CLI `gh` (then `gh auth login`), and your agent's CLI, signed in:
-   `claude`, `cursor-agent` or `codex`.
+   `claude`, `grok` or `codex`. For Grok Build: `curl -fsSL https://x.ai/cli/install.sh | bash`, then `grok login`
+   (or set `XAI_API_KEY` on a machine without a browser).
 3. Install trun (Python 3.10 or newer): `pipx install "git+https://github.com/Tech-fa/multi-agent-ticket-runner.git#subdirectory=cli"`. Or, for the exact version your server expects, `pipx install https://<server>/api/cli/<file>` (your Profile page shows the command). trun updates itself after that.
 
 ## Connect
@@ -17,10 +18,10 @@ checks the results on GitHub.
 ```sh
 trun login https://tickets.example.com   # approve the code in the browser
 trun github                              # checks gh and lets git use it
-trun agent claude                        # or cursor, or codex
-trun agent cursor --model gpt-5.2        # optional: model for implement and draft jobs
-trun agent cursor --review-model sonnet-4 # optional: a different model for review jobs
-trun agent cursor --list-models          # Cursor: print model names you can pass to --model
+trun agent claude                        # or grok, or codex
+trun agent grok --model grok-4           # optional: model for implement and draft jobs
+trun agent grok --review-model grok-4    # optional: a different model for review jobs
+trun agent grok --list-models            # Grok Build: print model names you can pass to --model
 ```
 
 The first `trun agent` (or `trun work`) on a machine prints a warning and asks you to confirm it: your agent runs
@@ -35,6 +36,8 @@ repository in a gh config folder in the job's workspace (`GH_CONFIG_DIR`) and re
 the App may only read, your GitHub token stays in `gh`: trun gives it to your agent, git and gh on your
 machine, and never sends it to the server.
 
+A machine already set to the old Cursor agent keeps working. To move it, run `trun agent grok`.
+
 ## Work
 
 ```sh
@@ -42,6 +45,8 @@ trun work            # take jobs one after another; Ctrl-C stops and gives back 
 trun work --once     # one job, then exit
 trun work --reviews-only
 ```
+
+`trun work` checks that the agent is signed in before it takes a job. For Grok Build, sign in with `grok login`.
 
 For each job trun prepares a clone under `~/.trun/work/`, checks the repository's `ticket-runner.yml`
 (prerequisites, setup, services), starts your agent with the brief and streams its output to the ticket's Log. While

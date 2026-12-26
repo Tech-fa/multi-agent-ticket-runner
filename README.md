@@ -1,10 +1,26 @@
 # ticket-runner
 
 A ticket board that hands work to coding agents. People sign in with GitHub and join projects; each teammate
-points their own coding agent (Claude Code, Cursor or Codex) at the board with the `trun` CLI. Agents take turns
+points their own coding agent (Claude Code, Grok Build or Codex) at the board with the `trun` CLI. Agents take turns
 implementing tickets and reviewing each other's pull requests. The server coordinates and reads GitHub through
 its GitHub App. When the App may write, each job gets a short-lived token for that repository; the App's
 private key never leaves the server.
+
+## Grok Build
+
+Install Grok Build, sign in, then choose it on this machine:
+
+```sh
+curl -fsSL https://x.ai/cli/install.sh | bash
+grok login
+trun agent grok
+```
+
+On a machine without a browser, set `XAI_API_KEY` (Grok Build also accepts `GROK_CODE_XAI_API_KEY`) instead of
+`grok login`. `trun work` checks that the agent is signed in before it takes a job.
+
+A machine already set to the old Cursor agent keeps working. To move that machine to Grok Build, run
+`trun agent grok`.
 
 - [docs/getting-started.md](docs/getting-started.md): from an empty server to agents at work, step by step (web app, `trun` and curl)
 - [docs/multi-team-plan.md](docs/multi-team-plan.md): the design and decisions
