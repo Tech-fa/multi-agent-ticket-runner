@@ -476,7 +476,7 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
         say(config.CURSOR_MOVE_NOTE)
     program_id = adapters.program_stamp(binary)
     try:
-        sandbox.ensure_ready(cfg)
+        sandbox.ensure_ready(cfg, unattended=True)
     except sandbox.SandboxError as e:
         fail(str(e))
     try:
@@ -515,6 +515,8 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
         f"{parallel} at a time, server {api.server}. Ctrl-C stops.")
     say(browser_start_line(settings.can, browser_found if can_source == "found" else ""))
     say(sandbox.start_line(cfg))
+    for line in sandbox.start_warnings(cfg):
+        say(line)
     say(gh.held_back_line())
     try:
         while not stop.is_set():
@@ -867,6 +869,8 @@ def _do_report(key: str, send) -> None:
     api = api_for_run(entry)
     try:
         result = send(api, run_id, entry)
+    except UpdateRequired:
+        fail(selfupdate.DEFERRED)
     except ApiError as e:
         if e.status == 409 and entry.get("mode") == "interactive":
             finish_interactive(run_id, entry)
@@ -946,6 +950,8 @@ def heartbeat(key: str = typer.Argument("", help="The ticket key or run id (defa
     try:
         jobrun.renew_interactive(api, {**entry, "run_id": run_id})
         result = api.heartbeat(run_id)
+    except UpdateRequired:
+        fail(selfupdate.DEFERRED)
     except ApiError as e:
         if e.status in (404, 409) and entry.get("mode") == "interactive":
             finish_interactive(run_id, entry)
@@ -962,6 +968,8 @@ def release(key: str = typer.Argument("", help="The ticket key or run id (defaul
     api = api_for_run(entry)
     try:
         result = api.release(run_id, reason)
+    except UpdateRequired:
+        fail(selfupdate.DEFERRED)
     except ApiError as e:
         if e.status in (404, 409) and entry.get("mode") == "interactive":
             finish_interactive(run_id, entry)
@@ -1017,8 +1025,13 @@ def status() -> None:
                 if budget:
                     say(("Token budget reached: " if budget.get("exceeded") else "Token budget: ")
                         + budget_summary(budget) + f" (project {pid})")
+        except UpdateRequired:
+            say(selfupdate.DEFERRED)
         except ApiError as e:
             say(f"(could not read the server's view: {e.message})")
+    last = selfupdate.last_update_line()
+    if last:
+        say("Last update: " + last)
     if not runs and not server_runs:
         say("No open runs.")
         return
@@ -1026,7 +1039,7 @@ def status() -> None:
         if entry.get("mode") == "interactive":
             try:
                 _keep_lease(api_for_run(entry), run_id, entry)
-            except typer.Exit:
+            except (typer.Exit, UpdateRequired):
                 pass
         entry = config.runs().get(run_id, entry)
         lease = (server_runs.get(run_id) or {}).get("lease_expires_at") or entry.get("lease_expires_at") or "?"
@@ -1375,6 +1388,11 @@ def main() -> None:
         app()
     except UpdateRequired as e:
         # The server needs a newer trun: install it from the server and run the same command again.
+        # Never while a job is running, and never from a command the agent runs inside a job.
+        if selfupdate.job_is_open():
+            selfupdate.log_update(server=e.server, to_version=e.version, result="deferred", say=say)
+            typer.echo(selfupdate.DEFERRED, err=True)
+            raise SystemExit(1)
         try:
             selfupdate.install(Api(e.server), e.version, e.download, say)  # the download needs no token
         except selfupdate.UpdateFailed as failed:

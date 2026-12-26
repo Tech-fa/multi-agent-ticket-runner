@@ -27,8 +27,13 @@ Or install the exact trun your server expects, straight from it:
 The server's image carries the trun built from the same commit, and every response says that version in the
 `X-Trun-Version` header. A trun older than that is refused with 426 before it can take new work. trun then
 downloads the new version from the server (`/api/cli/…`), installs it into the Python it runs on, and starts the
-same command again: `trun work` finishes the jobs it is running first, then updates and goes on. A job already
-running can always report, beat and release on the old version, so nothing in flight is lost.
+same command again. While any job of this trun is running, a 426 does not install: `trun work` stops taking new
+jobs, lets the running ones finish and report, then updates and starts again. `trun report` and the other
+commands an agent runs inside a job never update; when the server refuses them they answer
+`trun is updating after this job`. A job already running can always report, beat, upload logs, renew its GitHub
+token and download ticket files on the old version, so nothing in flight is lost. Every update attempt is
+written to `~/.trun/updates.log` (mode 0600): time, server, from version, to version, SHA-256, what was
+verified, and the result. `trun status` shows the last one, and the session prints the same line.
 
 trun does not update itself when it runs from a source checkout (pull and `pip install -e ./cli` instead), or with
 `TRUN_NO_AUTO_UPDATE=1` or `auto_update = "off"` in `config.toml`, where it prints the command to run.
@@ -226,7 +231,8 @@ max_minutes = 60
 accepted_unattended = true  # you confirmed the unattended-permissions warning (or ran with --yes)
 # can = ["browser"]         # missing: find a browser at start. Set by `trun can`; `--none` writes []; `--auto` removes it.
 # env_keep = ["NAME", "PREFIX_*"]  # extra variables jobs may inherit; `trun config-show` lists this
-sandbox = "auto"            # auto | required | off. auto (default): use the sandbox when the tool is there
+sandbox = "auto"            # auto | required | off. auto (default): use the sandbox when the tool is there.
+                            # trun work refuses to start without a working sandbox unless this is "off"
 # sandbox_deny = ["/path"]  # extra paths the sandbox may not read
 # sandbox_write = ["/path"] # extra paths the sandbox may write
 auto_update = "ask"         # ask | on | off. Whether this server may replace trun on this machine
@@ -308,7 +314,9 @@ answer. Tool results stay in the local `agent.log`.
   browser profiles (Chrome, Firefox, Safari, Edge, Brave), password-manager folders, or shell history files.
   `sandbox_deny = ["…"]` in `config.toml` adds paths. Writes are allowed only in the job's workspace, its
   `TMPDIR`, the repository's mirror, the agent's own state folders (`~/.claude`, `~/.grok`, `~/.codex`; Grok Build may write its state but not `~/.grok/bin` or `~/.grok/downloads`) and
-  package caches (`~/.npm`, `~/.cache`, `~/Library/Caches`). `sandbox_write = ["…"]` adds paths.
+  package caches (`~/.npm`, `~/.cache`, `~/Library/Caches`). `sandbox_write = ["…"]` adds paths, except
+  trun's install folder, `~/.trun/config.toml`, `~/.trun/updates.log`, the pipx folders and the shell start
+  files (`~/.zshrc`, `~/.bashrc`, `~/.profile`, `~/.zprofile`), which a job cannot write.
   On macOS the Keychain files stay unreadable to the job. `/usr/bin/security` may still use the Keychain, so
   Claude Code and Grok Build can sign in with the login already stored there.
 - **What it does not protect.** When the App may write, the short-lived token is in `<workspace>/gh/hosts.yml`.
@@ -327,11 +335,15 @@ answer. Tool results stay in the local `agent.log`.
   `CLAUDE_*`, Grok Build `XAI_API_KEY`, `GROK_CODE_XAI_API_KEY` and `GROK_*`, Codex `OPENAI_API_KEY` and `CODEX_*`.
 - `env_keep = ["NAME", "PREFIX_*"]` in `config.toml` adds more names or prefixes. `trun config-show` lists it.
   At start, `trun work` prints how many variables were held back and how to keep one.
-- `sandbox = "auto"` (default) uses the sandbox when the tool is there, and otherwise prints a warning at
-  start that says how to install it. `"required"` refuses to work without it. `"off"` is unsandboxed, with
-  that warning. `trun work` prints one line at start: `Sandbox: on (bwrap)`, `Sandbox: on (sandbox-exec)`,
-  or why it is off. When a job fails because the sandbox blocked a path, the release reason names the path
-  and how to allow it (`sandbox_write` or `sandbox_deny`).
+- `sandbox = "auto"` (default) uses the sandbox when the tool is there. `trun work` (unattended) refuses to
+  start without a working sandbox, and says how to install the tool, or how to accept the risk:
+  `sandbox = "off"` set by hand. `"required"` refuses to work without it. `"off"` is unsandboxed: each
+  `trun work` start prints a warning that a job can then change the installed trun, `~/.trun/config.toml`
+  (server address, `auto_update`, `trusted_builds`), `~/.trun/updates.log`, the pipx folders and the shell
+  start files. `trun work` prints one line at start: `Sandbox: on (bwrap)`, `Sandbox: on (sandbox-exec)`,
+  or why it is off. At start it also checks that those files are not writable by a job in a way the sandbox
+  does not cover, and says so if they are. When a job fails because the sandbox blocked a path, the release
+  reason names the path and how to allow it (`sandbox_write` or `sandbox_deny`).
 - A project's `setup`, `services` and `cleanup` commands run on your machine as you, inside the sandbox.
   Before they run the first time, trun shows them and asks. The answer is kept in `~/.trun/approved.json` as a
   hash of `requires`, `setup`, `services.up`, `services.down` and `cleanup`, per server and project.

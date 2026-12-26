@@ -244,6 +244,8 @@ def review_snapshot_from_github(view: dict, inline: list) -> dict:
     return {
         "state": gh_normalize_state(to_str(view.get("state") if view.get("state") is not None else "")),
         "review_decision": upper(to_str(view.get("reviewDecision") if view.get("reviewDecision") is not None else "")),
+        "mergeable_state": to_str(view.get("mergeable_state") if view.get("mergeable_state") is not None
+                                  else view.get("mergeStateStatus") if view.get("mergeStateStatus") is not None else ""),
         "comments": merge_pr_comments([], comments),
     }
 
@@ -286,7 +288,8 @@ def gh_review_snapshot(gh: str, cwd: str, url: str) -> dict | None:
     if inline_command is None:
         return None
     try:
-        view = gh_run(cwd, [gh, "pr", "view", url, "--json", "state,reviewDecision,comments,reviews"])
+        view = gh_run(cwd, [gh, "pr", "view", url, "--json",
+                            "state,reviewDecision,mergeable,mergeStateStatus,comments,reviews"])
         inline = gh_run(cwd, inline_command)
     except RuntimeError:
         return None

@@ -370,6 +370,7 @@ def ticket_columns() -> dict[str, str]:
         "in_progress": "In progress",
         "ready_for_review": "Ready for review",
         "in_review": "In review",
+        "waiting_for_owner": "Waiting for a person",
         "human_approval": "Human approval",
         "need_help": "Blocked / need help",
         "done": "Done",
@@ -381,6 +382,8 @@ def board_column_key(ticket: dict) -> str:
     status = trim(to_str(ticket.get("status")))
     if status != "in_review":
         return status
+    if trim(to_str(ticket.get("owner_wait_note") or "")) != "":
+        return "waiting_for_owner"
     return "in_review" if ticket.get("reviewer_user_id") is not None else "ready_for_review"
 
 
