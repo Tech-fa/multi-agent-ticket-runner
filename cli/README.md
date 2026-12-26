@@ -17,7 +17,7 @@ pipx install "git+https://github.com/Tech-fa/multi-agent-ticket-runner.git#subdi
 trun --help
 ```
 
-Dependencies: httpx, typer, tomli-w, PyYAML and keyring. trun does not import the backend package.
+Dependencies: httpx, typer, tomli-w, PyYAML, keyring and sigstore. trun does not import the backend package.
 
 Or install the exact trun your server expects, straight from it:
 `pipx install https://tickets.example.com/api/cli/trun-<version>-py3-none-any.whl` (`GET /api/cli` names the file).
@@ -47,16 +47,17 @@ first time a server asks for an update, trun says "This server can replace trun 
 server you trust.", shows the version and the file's SHA-256, and asks. Answering yes sets `on` for that server.
 With no terminal attached and `ask`, trun stops and prints the command to run by hand.
 
-When that version exists as a release of the upstream repository, trun compares the file's SHA-256 with the checksum
-published there and prints "matches the published release" or, when there is no such release, "this server runs its
-own build". A mismatch for a published version is refused. The refusal names both SHA-256 values and the
-`pipx install --force` command.
+trun then fetches the GitHub release `cli-v<version>` of the repository in `trusted_builds` (`config.toml`, default
+`Tech-fa/multi-agent-ticket-runner`). It compares the file's SHA-256 with `SHA256SUMS`, refuses a release that has a
+`YANKED` file, and verifies the attestation bundle `attestation.sigstore.json`: the bundle must be valid, name this
+file's SHA-256, and have been made by `.github/workflows/cli-release.yml` of that repository on `main`. A version
+with no such release is refused: `trun <version> from <server> is not a release of <repository>. Not installed.`
+The refusal names what was expected and what was found.
 
-The upstream repository is `UPSTREAM_REPO` in `trun_cli/selfupdate.py` (`Tech-fa/multi-agent-ticket-runner`). A
-self-hosted fork that builds its own image has no release under that repository for its version, unless the version
-number is the same as an upstream one, in which case the checksums differ and the update is refused. Such a server
-sets its own `UPSTREAM_REPO` (in that file, or as the environment variable `TRUN_UPSTREAM_REPO` on each machine that
-runs trun) and publishes `cli-v<version>` with `SHA256SUMS`, or uses a version number that upstream does not release.
+A self-hosted fork that publishes its own signed releases is trusted only after the person on that machine runs
+`trun trust <owner>/<repo>`. That command says "releases built by <owner>/<repo> will be installed on this machine
+without asking" and asks to confirm. The server cannot set or suggest `trusted_builds`; its message may name the
+repository, and the person types the command.
 
 ## Getting started
 
@@ -97,6 +98,7 @@ trun can                                 # optional: show what it found, or set 
 | `trun export --project ID` | A token cannot export. Download the files in the browser, on the project's Settings page, then add them to the repository. |
 | `trun export-requirements --project ID [--backlog] [-o FILE]` | Members: downloads the project's requirements (`--backlog`: epics, requirements and every work item) as a work items JSON file another ticket-runner imports. Statuses are not included. Without `-o` it prints the file. Not the same as `trun export`, which writes repository files. |
 | `trun import-requirements --project ID FILE [--check] [--reason …]` | Imports a requirements file or a backlog file. `--check` shows what would change. In a project with more than one member the import is a proposal until an owner approves it in the browser. |
+| `trun trust <owner>/<repo>` | Trust signed CLI releases built by that GitHub repository. Prints that those releases will be installed on this machine without asking, and asks to confirm. Writes `trusted_builds` in `config.toml`. The server cannot set this value. |
 | `trun config-show` | Prints config.toml, including `env_keep`. |
 
 The report commands find the job from the folder you are in (any folder inside its workspace), from
@@ -236,6 +238,7 @@ sandbox = "auto"            # auto | required | off. auto (default): use the san
 # sandbox_deny = ["/path"]  # extra paths the sandbox may not read
 # sandbox_write = ["/path"] # extra paths the sandbox may write
 auto_update = "ask"         # ask | on | off. Whether this server may replace trun on this machine
+trusted_builds = "Tech-fa/multi-agent-ticket-runner"  # GitHub owner/repo whose signed CLI releases this machine installs
 
 [agents.claude]
 bin = "/opt/homebrew/bin/claude"   # default: found on PATH
@@ -286,8 +289,10 @@ answer. Tool results stay in the local `agent.log`.
 - `trun login` and every request refuse an `http://` server unless the host is `localhost`, `127.0.0.1` or `::1`.
   An `http://` server already in `config.toml` is refused with a message to log in again with `https://`.
 - A self-update only installs `/api/cli/trun-<version>-py3-none-any.whl` from that same server, at most 20 MB, and
-  only after the path, version, size and (when the version is a published release) SHA-256 check. The first update
-  from a server asks; `auto_update` in `config.toml` remembers the answer.
+  only after the path, version, size, SHA-256, yank and build-attestation checks against the GitHub release of
+  `trusted_builds`. A version that is not a signed release of that repository is refused. The first update from a
+  server asks; `auto_update` in `config.toml` remembers the answer. `trusted_builds` is set only by `trun trust` on
+  this machine.
 - A token cannot approve join requests, change roles, change project settings (repository, base branch, budgets,
   sharing, the public board), edit skills, knowledge documents or the design, list or mint tokens, or use admin
   routes. Those answer 403 "Do this in the browser." `trun project create`, `trun design` and `trun export` say

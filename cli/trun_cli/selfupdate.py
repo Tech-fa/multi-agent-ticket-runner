@@ -5,8 +5,10 @@ with 426 (client.UpdateRequired), main() calls install(): download that wheel, p
 runs on (a pipx venv or any other), and start the same command again on the new code.
 
 The download in the 426 answer must be exactly /api/cli/trun-<version>-py3-none-any.whl, with that version equal to
-the answer's version and higher than the running one. The file is refused above 20 MB, and a published upstream
-release must match the wheel's SHA-256.
+the answer's version and higher than the running one. The file is refused above 20 MB. trun then fetches the
+matching GitHub release of the repository named by `trusted_builds` (default Tech-fa/multi-agent-ticket-runner):
+SHA-256 must match, the release must not be yanked, and the attestation bundle must prove the wheel was built by
+`.github/workflows/cli-release.yml` on that repository's `main` branch. A version with no such release is refused.
 
 Updating is a choice per server (`auto_update` in config.toml: ask | on | off, default ask). The first time, trun
 asks. TRUN_NO_AUTO_UPDATE means off.
@@ -23,6 +25,7 @@ Every attempt is appended to ~/.trun/updates.log (mode 0600).
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -44,24 +47,35 @@ NO_AUTO_UPDATE = "TRUN_NO_AUTO_UPDATE"
 # retried in a loop. A later update to another version goes ahead.
 JUST_UPDATED = "TRUN_JUST_UPDATED"
 MAX_WHEEL_BYTES = MAX_DOWNLOAD_BYTES
+MAX_RELEASE_FILE_BYTES = 2 * 1024 * 1024
 WHEEL_PATH = re.compile(r"^/api/cli/trun-(\d+(?:\.\d+)*)-py3-none-any\.whl$")
-UPSTREAM_REPO = "Tech-fa/multi-agent-ticket-runner"
-
-
-def upstream_repo() -> str:
-    """The GitHub repository whose cli-v* releases publish the wheel checksums.
-
-    A self-hosted fork sets UPSTREAM_REPO (or TRUN_UPSTREAM_REPO) to its own owner/name.
-    """
-    return (os.environ.get("TRUN_UPSTREAM_REPO") or os.environ.get("UPSTREAM_REPO") or UPSTREAM_REPO).strip()
-
+REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+IDENTITY_RE = re.compile(
+    r"^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(\.github/workflows/[^@]+)@(.+)$"
+)
+DEFAULT_TRUSTED_BUILDS = "Tech-fa/multi-agent-ticket-runner"
+RELEASE_WORKFLOW = ".github/workflows/cli-release.yml"
+RELEASE_REF = "refs/heads/main"
+BUNDLE_NAME = "attestation.sigstore.json"
+GITHUB_ISSUER = "https://token.actions.githubusercontent.com"
+IN_TOTO_JSON = "application/vnd.in-toto+json"
 
 ASK_WARNING = "This server can replace trun on this machine. Only allow it for a server you trust."
 DEFERRED = "trun is updating after this job"
 
+_VERIFIER: Any = None
+
 
 class UpdateFailed(Exception):
     pass
+
+
+def trusted_builds() -> str:
+    """The GitHub repository whose signed cli-v* releases this machine will install."""
+    value = str(config.load().get("trusted_builds") or DEFAULT_TRUSTED_BUILDS).strip()
+    if not REPO_RE.fullmatch(value):
+        raise UpdateFailed(f"trusted_builds {value!r} is not owner/repo. Set it with `trun trust owner/repo`.")
+    return value
 
 
 def updates_log_path() -> Path:
@@ -186,34 +200,301 @@ def confirm_update(prompt: str) -> bool:
         return False
 
 
+def confirm_trust(prompt: str) -> bool:
+    return confirm_update(prompt)
+
+
+def set_trusted_builds(repository: str, say: Callable[[str], None]) -> None:
+    """Record trusted_builds after the person confirms. The server never calls this."""
+    repo = (repository or "").strip()
+    if not REPO_RE.fullmatch(repo):
+        raise UpdateFailed(f"{repository!r} is not a GitHub owner/repo.")
+    say(f"releases built by {repo} will be installed on this machine without asking")
+    if not has_terminal():
+        raise UpdateFailed("Not changed: confirming trusted_builds needs a terminal. Run `trun trust` from a terminal.")
+    if not confirm_trust(f"Trust releases built by {repo}?"):
+        raise UpdateFailed("trusted_builds was not changed.")
+    config.update(trusted_builds=repo)
+    say(f"trusted_builds is now {repo}.")
+
+
 def _github_host_ok(url: str) -> bool:
     host = (urlparse(url).hostname or "").lower()
     return host == "github.com" or host.endswith(".githubusercontent.com")
 
 
-def published_wheel_sha256(version: str) -> str | None:
-    """The SHA-256 of the wheel on the upstream GitHub release, or None when that version is not a release."""
-    url = f"https://github.com/{upstream_repo()}/releases/download/cli-v{version}/SHA256SUMS"
+def github_get(url: str) -> tuple[int, bytes, str]:
+    """GET a GitHub release file. Returns status, body and final URL. Redirects must stay on GitHub hosts."""
     try:
         with httpx.Client(timeout=15.0, follow_redirects=True) as http:
             response = http.get(url, headers={"User-Agent": "trun/" + __version__})
     except httpx.HTTPError as e:
-        raise UpdateFailed(f"Could not check the published release of trun {version}: {e}") from None
-    if not _github_host_ok(str(response.url)):
-        raise UpdateFailed("The published checksum was not served by GitHub. Refusing to install.")
-    if response.status_code == 404:
+        raise UpdateFailed(f"Could not fetch {url}: {e}") from None
+    final = str(response.url)
+    if not _github_host_ok(final):
+        raise UpdateFailed("A release file was not served by GitHub. Refusing to install.")
+    if len(response.content) > MAX_RELEASE_FILE_BYTES:
+        raise UpdateFailed("A release file from GitHub is larger than 2 MB. Refusing to install.")
+    return response.status_code, response.content, final
+
+
+def release_url(version: str, name: str) -> str:
+    return f"https://github.com/{trusted_builds()}/releases/download/cli-v{version}/{name}"
+
+
+def not_a_release(server: str, version: str) -> UpdateFailed:
+    return UpdateFailed(f"trun {version} from {server} is not a release of {trusted_builds()}. Not installed.")
+
+
+def published_wheel_sha256(version: str) -> str | None:
+    """The SHA-256 of the wheel on the trusted GitHub release, or None when that version is not a release."""
+    status, body, _ = github_get(release_url(version, "SHA256SUMS"))
+    if status == 404:
         return None
-    if response.status_code >= 400:
-        raise UpdateFailed(f"Could not check the published release of trun {version} "
-                           f"({response.status_code}).")
+    if status >= 400:
+        raise UpdateFailed(f"Could not check the published release of trun {version} ({status}).")
     wheel = f"trun-{version}-py3-none-any.whl"
-    for line in response.text.splitlines():
+    text = body.decode("utf-8", "replace")
+    for line in text.splitlines():
         parts = line.split()
         if len(parts) >= 2 and parts[-1].endswith(wheel) and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
             return parts[0].lower()
         if len(parts) == 1 and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
             return parts[0].lower()
     raise UpdateFailed(f"The published release of trun {version} has no SHA-256 for {wheel}. Refusing to install.")
+
+
+def _bundle_json_candidates(raw: bytes) -> list[str]:
+    """JSON objects in a Sigstore bundle file: one object, a JSON list, or JSONL."""
+    text = raw.decode("utf-8", "replace").strip()
+    if not text:
+        return []
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict):
+        return [text]
+    if isinstance(parsed, list):
+        return [json.dumps(item) for item in parsed if isinstance(item, dict)]
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def _load_bundle(raw: str) -> Any:
+    from sigstore.models import Bundle
+    from sigstore.errors import Error as SigstoreError
+
+    try:
+        return Bundle.from_json(raw)
+    except (SigstoreError, ValueError) as e:
+        raise UpdateFailed(f"The attestation bundle is not valid: {e}.") from None
+
+
+def _ext_text(cert: Any, oid: str) -> str:
+    from cryptography import x509
+    from cryptography.x509 import ExtensionNotFound
+
+    try:
+        ext = cert.extensions.get_extension_for_oid(x509.ObjectIdentifier(oid)).value
+    except ExtensionNotFound:
+        return ""
+    raw = getattr(ext, "value", b"")
+    if isinstance(raw, str):
+        return raw
+    if isinstance(raw, bytes):
+        try:
+            return raw.decode()
+        except UnicodeDecodeError:
+            pass
+        try:
+            from pyasn1.codec.der.decoder import decode as der_decode
+            from pyasn1.type.char import UTF8String
+
+            return str(der_decode(raw, asn1Spec=UTF8String())[0])
+        except Exception:  # noqa: BLE001 - unreadable extension is treated as missing
+            return ""
+    return ""
+
+
+def claims_from_certificate(cert: Any) -> dict[str, str]:
+    """Repository, workflow path, ref and SAN identity from a verified signing certificate."""
+    from cryptography import x509
+
+    identity = ""
+    try:
+        sans = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        for uri in sans.get_values_for_type(x509.UniformResourceIdentifier):
+            if IDENTITY_RE.fullmatch(uri):
+                identity = uri
+                break
+        if not identity:
+            uris = sans.get_values_for_type(x509.UniformResourceIdentifier)
+            identity = uris[0] if uris else ""
+    except x509.ExtensionNotFound:
+        identity = ""
+    match = IDENTITY_RE.fullmatch(identity)
+    repository = (match.group(1) if match else "") or _ext_text(cert, "1.3.6.1.4.1.57264.1.5")
+    if not repository:
+        uri = _ext_text(cert, "1.3.6.1.4.1.57264.1.12")
+        if uri.startswith("https://github.com/"):
+            repository = uri[len("https://github.com/"):]
+    workflow = match.group(2) if match else ""
+    ref = (match.group(3) if match else "") or _ext_text(cert, "1.3.6.1.4.1.57264.1.6") or _ext_text(
+        cert, "1.3.6.1.4.1.57264.1.14")
+    return {"identity": identity, "repository": repository, "workflow": workflow, "ref": ref}
+
+
+def _prepare_sigstore_home() -> None:
+    """Keep Sigstore TUF metadata under TRUN_HOME so verification does not need another writable cache."""
+    root = config.ensure_home() / "sigstore"
+    data, cache = root / "data", root / "cache"
+    data.mkdir(parents=True, exist_ok=True)
+    cache.mkdir(parents=True, exist_ok=True)
+    os.environ.setdefault("XDG_DATA_HOME", str(data))
+    os.environ.setdefault("XDG_CACHE_HOME", str(cache))
+
+
+def _verifier() -> Any:
+    global _VERIFIER
+    if _VERIFIER is None:
+        from sigstore.errors import Error as SigstoreError
+        from sigstore.verify import Verifier
+
+        _prepare_sigstore_home()
+        try:
+            _VERIFIER = Verifier.production()
+        except SigstoreError as e:
+            raise UpdateFailed(f"Could not load Sigstore trust roots: {e}") from None
+    return _VERIFIER
+
+
+def _verify_one_bundle(raw: str) -> tuple[dict, dict]:
+    from sigstore.errors import VerificationError
+    from sigstore.verify.policy import AnyOf, OIDCIssuer, OIDCIssuerV2
+
+    bundle = _load_bundle(raw)
+    policy = AnyOf([OIDCIssuer(GITHUB_ISSUER), OIDCIssuerV2(GITHUB_ISSUER)])
+    try:
+        payload_type, payload = _verifier().verify_dsse(bundle, policy)
+    except VerificationError as e:
+        raise UpdateFailed(f"The attestation bundle is not valid: {e}") from None
+    if payload_type.split(";")[0].strip() != IN_TOTO_JSON:
+        raise UpdateFailed(f"The attestation payload type is {payload_type!r}, expected {IN_TOTO_JSON}.")
+    try:
+        statement = json.loads(payload)
+    except ValueError:
+        raise UpdateFailed("The attestation payload is not JSON.") from None
+    if not isinstance(statement, dict):
+        raise UpdateFailed("The attestation payload is not an in-toto statement.")
+    return statement, claims_from_certificate(bundle.signing_certificate)
+
+
+def verify_bundle_crypto(bundle_bytes: bytes) -> tuple[dict, dict]:
+    """Verify the Sigstore bundle and return the in-toto statement and the certificate claims."""
+    verified = list(iter_verified_attestations(bundle_bytes))
+    return verified[0]
+
+
+def iter_verified_attestations(bundle_bytes: bytes) -> list[tuple[dict, dict]]:
+    """Every cryptographically valid in-toto statement in the bundle file."""
+    candidates = _bundle_json_candidates(bundle_bytes)
+    if not candidates:
+        raise UpdateFailed("The attestation bundle is not valid: empty file.")
+    verified: list[tuple[dict, dict]] = []
+    last: UpdateFailed | None = None
+    for item in candidates:
+        try:
+            verified.append(_verify_one_bundle(item))
+        except UpdateFailed as e:
+            last = e
+    if not verified:
+        raise last or UpdateFailed("The attestation bundle is not valid.")
+    return verified
+
+
+def statement_sha256s(statement: dict) -> list[str]:
+    found: list[str] = []
+    for subject in statement.get("subject") or []:
+        if not isinstance(subject, dict):
+            continue
+        digest = str((subject.get("digest") or {}).get("sha256") or "").lower()
+        if re.fullmatch(r"[0-9a-f]{64}", digest):
+            found.append(digest)
+    return found
+
+
+def check_attestation(statement: dict, claims: dict, digest: str, repo: str) -> None:
+    """Refuse unless the verified attestation is for this digest, repository, workflow and main."""
+    found = statement_sha256s(statement)
+    if digest not in found:
+        raise UpdateFailed(
+            "The attestation is not for this file's SHA-256. "
+            f"Expected SHA-256: {digest}. Found: {', '.join(found) or 'none'}."
+        )
+    expected_identity = f"https://github.com/{repo}/{RELEASE_WORKFLOW}@{RELEASE_REF}"
+    got_repo = str(claims.get("repository") or "")
+    got_workflow = str(claims.get("workflow") or "")
+    got_ref = str(claims.get("ref") or "")
+    got_identity = str(claims.get("identity") or "")
+    if got_repo != repo:
+        raise UpdateFailed(
+            f"The attestation was made by repository {got_repo or 'unknown'}, expected {repo}."
+        )
+    if got_workflow != RELEASE_WORKFLOW:
+        raise UpdateFailed(
+            f"The attestation was made by workflow {got_workflow or 'unknown'}, "
+            f"expected {RELEASE_WORKFLOW} of {repo}."
+        )
+    if got_ref != RELEASE_REF:
+        raise UpdateFailed(
+            f"The attestation was made on {got_ref or 'unknown'}, expected {RELEASE_REF} of {repo}."
+        )
+    if got_identity and got_identity != expected_identity:
+        raise UpdateFailed(
+            f"The attestation identity is {got_identity}, expected {expected_identity}."
+        )
+
+
+def verify_release(server: str, version: str, digest: str, say: Callable[[str], None]) -> None:
+    """Refuse unless this digest is a signed, unyanked release of the trusted repository."""
+    repo = trusted_builds()
+    published = published_wheel_sha256(version)
+    if published is None:
+        raise not_a_release(server, version)
+    if published != digest:
+        raise UpdateFailed(
+            f"The download does not match the published release of trun {version}. "
+            f"Downloaded SHA-256: {digest}. Published SHA-256: {published}. "
+            "Refusing to install it."
+        )
+    say("matches the published release")
+
+    status, bundle, _ = github_get(release_url(version, BUNDLE_NAME))
+    if status == 404:
+        raise UpdateFailed(
+            f"The release of trun {version} from {repo} has no attestation bundle. "
+            f"Expected {BUNDLE_NAME} beside SHA256SUMS. Not installed."
+        )
+    if status >= 400:
+        raise UpdateFailed(f"Could not fetch the attestation bundle of trun {version} ({status}).")
+    last_check: UpdateFailed | None = None
+    matched = False
+    for statement, claims in iter_verified_attestations(bundle):
+        try:
+            check_attestation(statement, claims, digest, repo)
+            matched = True
+            break
+        except UpdateFailed as e:
+            last_check = e
+    if not matched:
+        raise last_check or UpdateFailed("The attestation bundle is not valid.")
+    say(f"verified the build attestation of {repo}")
+
+    status, _, _ = github_get(release_url(version, "YANKED"))
+    if status == 200:
+        raise UpdateFailed(f"The release of trun {version} from {repo} is yanked. Not installed.")
+    if status != 404:
+        raise UpdateFailed(f"Could not check whether trun {version} is yanked ({status}). Refusing to install.")
 
 
 def pip_install(wheel: Path) -> None:
@@ -273,24 +554,12 @@ def install(api: Any, version: str, download: str, say: Callable[[str], None],
                 raise UpdateFailed(f"Could not download trun {version}: {e}. Update by hand: {by_hand}") from None
             digest = hashlib.sha256(data).hexdigest()
             say(f"SHA-256: {digest}")
-            published = published_wheel_sha256(version)
-            if published is None:
-                verified = "own-build"
-                say("this server runs its own build")
-            elif published != digest:
-                verified = "published-mismatch"
-                raise UpdateFailed(
-                    f"The download does not match the published release of trun {version}. "
-                    f"Downloaded SHA-256: {digest}. Published SHA-256: {published}. "
-                    "Refusing to install it. "
-                    f"Update by hand: {by_hand}. "
-                    "If this server is a self-hosted fork, set UPSTREAM_REPO to the GitHub repository "
-                    f"that publishes cli-v{version}, or use a version number that "
-                    f"{UPSTREAM_REPO} does not release."
-                )
-            else:
-                verified = "published-release"
-                say("matches the published release")
+            try:
+                verify_release(api.server, version, digest, say)
+            except UpdateFailed as e:
+                extra = "" if "Not installed." in str(e) or "Update by hand:" in str(e) else f" Update by hand: {by_hand}."
+                raise UpdateFailed(f"{e}{extra}") from None
+            verified = "attested-release"
             if mode == "ask":
                 say(ASK_WARNING)
                 say(f"The server wants to install trun {version}.")
@@ -313,7 +582,8 @@ def install(api: Any, version: str, download: str, say: Callable[[str], None],
             done("deferred")
         elif "refus" in text or "not updated" in text or "update with:" in text or "update by hand" in text \
                 or "source checkout" in text or "not a higher version" in text or "not /api/cli/" in text \
-                or "did not say where" in text or "still refuses" in text:
+                or "did not say where" in text or "still refuses" in text or "not installed" in text \
+                or "not a release" in text or "yanked" in text or "attestation" in text:
             done("refused")
         else:
             done("failed")
