@@ -1,5 +1,7 @@
 # The job protocol (for `trun` and other CLI authors)
 
+How tickets, leases, budgets and GitHub tokens behave is in [docs/knowledge/](knowledge/README.md). This page is the protocol `trun` speaks.
+
 How an agent on someone's machine takes work from ticket-runner, keeps it, and reports it. The endpoint
 reference is in `backend/API.md` (section "Jobs"). This page is the lifecycle and examples.
 

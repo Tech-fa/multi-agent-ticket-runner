@@ -1,5 +1,7 @@
 # Ticket runner JSON API
 
+How the board behaves (tickets, permissions, jobs) is in [docs/knowledge/](../docs/knowledge/README.md). This file is the JSON API.
+
 **Start here:**
 
 - **`/api/docs`** on your server: every endpoint with its request and response schema, the auth and role it

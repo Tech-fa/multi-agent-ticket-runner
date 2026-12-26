@@ -1,5 +1,7 @@
 # Deploying ticket-runner
 
+Every environment variable, with its default and effect, is in [docs/knowledge/settings.md](../docs/knowledge/settings.md). What the worker does on a timer is in [docs/knowledge/schedule.md](../docs/knowledge/schedule.md).
+
 One image, `techfa22/ticket-runner`, runs both processes:
 
 - `web`: `ticket-runner serve`, the JSON API and the built SPA on port 8000;
@@ -14,7 +16,7 @@ owner of the database is, on Postgres 13 and later). Only one worker runs per da
 The other runtime data (attachments, logs, `secret.key`, the worker's beat file) lives in `DATA_DIR`: `/data` in
 the image, a named volume in compose.
 
-Every variable the app reads is listed in the repo root's `.env.example`. GitHub setup (the OAuth app for
+Every variable the app reads, with its default and effect, is in [docs/knowledge/settings.md](../docs/knowledge/settings.md). GitHub setup (the OAuth app for
 sign-in, the GitHub App) is in `docs/github-app.md`.
 
 **The image has no server-run agent.** In the multi-team setup each teammate runs their own agent with `trun`, so
