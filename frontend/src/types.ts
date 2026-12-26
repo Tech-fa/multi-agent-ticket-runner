@@ -1,8 +1,8 @@
 // Shapes of the JSON API (backend/API.md).
 
 export type Status = 'todo' | 'in_progress' | 'in_review' | 'human_approval' | 'need_help' | 'done'
-/** Board column ids: ready_for_review and in_review both hold tickets whose status is in_review. */
-export type ColumnStatus = Status | 'ready_for_review'
+/** Board column ids: ready_for_review, in_review and waiting_for_owner hold tickets whose status is in_review. */
+export type ColumnStatus = Status | 'ready_for_review' | 'waiting_for_owner'
 export type RunnerState = 'on' | 'stopping' | 'off'
 
 export type Role = 'admin' | 'owner' | 'member'
@@ -305,6 +305,8 @@ export interface Card {
   /** Approved, not merged yet: a merge job merges it (merging while one runs). */
   approved_by?: Person | null
   merging?: boolean
+  /** Approved, but GitHub still needs a person (CODEOWNERS or a required review). */
+  owner_wait_note?: string
   ci_state?: '' | 'pending' | 'passed' | 'failed' | 'none'
   review_rounds?: number
   usage_total?: UsageTotal | null

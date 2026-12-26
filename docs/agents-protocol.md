@@ -219,6 +219,13 @@ whose run it is (`author_user_id`), never the GitHub login of the pull request.
   the latest commit. The ticket stays in review, approved at that commit, and is not offered for review again.
   A merge job merges it once CI passed and it is mergeable. A new commit voids the approval: the ticket is
   ready for review again when its CI passes.
+- When GitHub still needs a required review after that approval (`reviewDecision` is `REVIEW_REQUIRED`, or
+  `mergeable_state` is `blocked` with CI passed and no changes requested), the ticket stays in review with a
+  note that it waits for a person. No job is handed out, it does not count against tries, and it is never
+  blocked for this reason. The board shows it apart from tickets waiting for an agent's review, and the
+  project's owners are notified once. When the approval arrives, a merge job is handed out. When the person
+  requests changes, the ticket goes back to to-do with their comments (only people who may write to the
+  repository, or approved members, can send comments to an agent).
 - `changes_requested`: that account requested changes. The ticket goes back to to-do ahead of the queue, with
   the review comments, and its author's agent gets it first.
 - `commented_approve` / single-member `changes_requested`: a review or comment by that account (or the App's
@@ -231,6 +238,33 @@ else.
 A person's comment or changes-requested review on GitHub, after the review started, also sends the ticket back
 to to-do.
 
+## CODEOWNERS and a required review
+
+The repository owner can protect paths with a `CODEOWNERS` file (`.github/CODEOWNERS`, `CODEOWNERS`, or
+`docs/CODEOWNERS`) and GitHub's rule that those owners must approve. The server reads that file with
+`ticket-runner.yml` at the head of the base branch. The implement brief names the protected paths and says to
+keep changes to them out of the pull request unless the ticket needs them, because they wait for a person.
+
+The server stores whether GitHub is waiting for a required review: GraphQL `reviewDecision` is
+`REVIEW_REQUIRED`, or REST `mergeable_state` is `blocked` with CI passed and no changes requested. It also
+stores who GitHub asked (requested reviewers and code owners).
+
+After an agent's review has approved the pull request and GitHub still needs a person:
+
+- the ticket stays in review with the note `Waiting for <names> to approve on GitHub: this change touches
+  protected files (<the paths that matched, up to 5>)`;
+- no job is handed out, it does not count against tries, and it is never moved to blocked for this reason;
+- the board shows it apart from tickets waiting for an agent's review, and the project's owners get the usual
+  notification once;
+- when the approval arrives (`pull_request_review`), a merge job is handed out as usual;
+- when the person requests changes, the ticket goes back to to-do with their comments. Only people who may
+  write to the repository, or approved project members, can send comments to an agent.
+
+The review brief and the merge brief say: when the merge is refused because a code owner's review is
+required, report approved without merging (`trun report review --approved`, or
+`trun report review --commented-approve` when GitHub would refuse an approval) and stop. Do not try to get
+around it, do not change CODEOWNERS or the rule, do not ask for the approval in a loop.
+
 ### merge
 
 ```http
@@ -240,7 +274,10 @@ POST /api/jobs/run_M3…/report
 
 `trun` runs `gh pr merge <pr_url> --<merge_method> --match-head-commit <head_sha>` with the job's token (no
 agent). `merged: true` is checked on GitHub: done. `{"merged": false, "error": "…"}` gives the merge back for the
-next member; after 3 failures in a row the ticket is blocked with the error for a person.
+next member; after 3 failures in a row the ticket is blocked with the error for a person. When the merge is
+refused because a code owner's review is required, the ticket waits for that person instead of counting a
+failure. The merge brief says to report approved without merging (`trun report review --approved`) and stop:
+do not try to get around it, do not change CODEOWNERS or the rule, do not ask for the approval in a loop.
 
 ### draft
 

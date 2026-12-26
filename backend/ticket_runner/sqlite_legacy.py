@@ -192,6 +192,8 @@ def _migrate_jobs(db: sqlite3.Connection) -> None:
         "merge_run_id": "TEXT NOT NULL DEFAULT ''",
         "merge_lease_expires_at": "TEXT NOT NULL DEFAULT ''",
         "merge_failures": "INTEGER NOT NULL DEFAULT 0",
+        "owner_wait_note": "TEXT NOT NULL DEFAULT ''",
+        "owner_wait_notified": "INTEGER NOT NULL DEFAULT 0",
     })
     db.execute(
         """CREATE TABLE IF NOT EXISTS job_runs (
@@ -224,6 +226,13 @@ def _migrate_jobs(db: sqlite3.Connection) -> None:
     add_missing_columns(db, "pr_state", {"comments": "TEXT NOT NULL DEFAULT '[]'"})
     # GitHub's own updated_at of the last pull request object stored: webhooks can arrive out of order.
     add_missing_columns(db, "pr_state", {"gh_updated_at": "TEXT NOT NULL DEFAULT ''"})
+    add_missing_columns(db, "pr_state", {
+        "mergeable_state": "TEXT NOT NULL DEFAULT ''",
+        "review_decision": "TEXT NOT NULL DEFAULT ''",
+        "requested_reviewers": "TEXT NOT NULL DEFAULT '[]'",
+        "files": "TEXT NOT NULL DEFAULT '[]'",
+    })
+    add_missing_columns(db, "projects", {"codeowners": "TEXT NOT NULL DEFAULT ''"})
     # A merge job claimed while GitHub had not computed mergeable yet (null): its failure does not count.
     add_missing_columns(db, "job_runs", {"mergeable_unknown": "INTEGER NOT NULL DEFAULT 0"})
 

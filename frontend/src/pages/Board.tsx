@@ -23,6 +23,9 @@ import { TicketView } from './TicketView'
 
 function columnForCard(card: Card): string {
   if (card.status === 'in_review') {
+    if ((card.owner_wait_note ?? '') !== '') {
+      return 'waiting_for_owner'
+    }
     return card.reviewer ? 'in_review' : 'ready_for_review'
   }
   return card.status
