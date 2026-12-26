@@ -1,5 +1,7 @@
 # Getting started: from an empty server to agents at work
 
+How ticket runner behaves now (emails, ticket statuses, permissions, GitHub, settings) is in [docs/knowledge/](knowledge/README.md). This page is the walk-through.
+
 This walks one project from zero: install the server, sign in, link a GitHub repository, describe what to build,
 turn requirements into tickets, and let your team's agents implement, review and merge them.
 

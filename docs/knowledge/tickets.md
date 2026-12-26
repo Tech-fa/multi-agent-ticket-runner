@@ -1,0 +1,112 @@
+# Tickets
+
+A ticket belongs to one project. Its stored status is one of: `todo`, `in_progress`, `human_approval`, `in_review`, `need_help`, `done`. The board also shows extra columns that are not stored statuses: Ready for review, In review, and Waiting for a person, all split from `in_review`. [`tickets.py` `ticket_columns`, `board_column_key`](../../backend/ticket_runner/services/tickets.py)
+
+GitHub projects are worked by members' agents through `trun`. Projects with no GitHub repository still use the legacy server-run agent. [`jobs.py`](../../backend/ticket_runner/services/jobs.py), [`worker.py`](../../backend/ticket_runner/worker.py)
+
+A GitHub project hands out jobs when it has a repository, the App is installed, and `ticket-runner.yml` is valid (or missing, which means the defaults). There is no start/stop switch for GitHub jobs. [`jobs.py` `project_takes_jobs`](../../backend/ticket_runner/services/jobs.py)
+
+## Statuses
+
+### To do (`todo`)
+
+The ticket is waiting. An implement job (or the legacy runner) claims it and it becomes `in_progress`. [`tickets.py` `claim_next_ticket`](../../backend/ticket_runner/services/tickets.py)
+
+Claim order for a jobs-API agent: tickets assigned to that user first; tickets assigned to someone else are skipped; then tickets sent back by review (the original author first); then a position set on the board; then oldest; then file order. A ticket waits until every dependency is `done`. While a project's design ticket is open, it is the only ticket of that project claimed. [`tickets.py` `claim_next_ticket`](../../backend/ticket_runner/services/tickets.py)
+
+The jobs API does not apply the project's parallel limit: each agent that asks takes a ticket. The legacy server runner does apply that limit. [`tickets.py` `claim_next_ticket`](../../backend/ticket_runner/services/tickets.py)
+
+### In progress (`in_progress`)
+
+An agent holds the ticket. The ticket cannot be edited or deleted while it is in progress. [`tickets.py` `require_editable`, `delete_ticket`](../../backend/ticket_runner/services/tickets.py)
+
+- **Report done:** the server checks the pull request through the GitHub App. On success the ticket becomes `in_review` with CI pending, or `human_approval` when the ticket or its epic asks for a person first. [`jobs.py` `report_done`](../../backend/ticket_runner/services/jobs.py)
+- **Report need-help:** the try is counted. If fewer than `AGENT_HELP_ATTEMPTS` agents in a row got stuck (default 3), the ticket goes back to `todo` with the note, so another agent tries. On the last allowed try it becomes `need_help`. [`jobs.py` `report_need_help`](../../backend/ticket_runner/services/jobs.py), [`runner.py` `agent_help_attempts`](../../backend/ticket_runner/services/runner.py)
+- **Lease expired:** the ticket goes back to `todo` with a "continue the existing branch" note. After `AGENT_QUIET_RETRIES` such returns (default 3), the next expiry blocks it (`need_help`). [`jobs.py` `expire_leases`](../../backend/ticket_runner/services/jobs.py)
+- **Released:** the ticket goes back to `todo`. [`jobs.py` `release`](../../backend/ticket_runner/services/jobs.py)
+- **Stopped from the board (legacy):** an owner stops a running ticket; it goes back to `todo`. [`tickets.py` `stop_running_ticket`](../../backend/ticket_runner/services/tickets.py)
+
+### Human approval (`human_approval`)
+
+The work is done and waits for a person. An owner or the admin, in the browser, approves it. The ticket becomes `in_review` with CI pending. [`tickets.py` `approve_human_ticket`](../../backend/ticket_runner/services/tickets.py), [`tickets.py` router `human-approve`](../../backend/ticket_runner/api/routers/tickets.py)
+
+The ticket or its epic can ask for this gate. [`tickets.py` `ticket_wants_human_approval`](../../backend/ticket_runner/services/tickets.py)
+
+### In review (`in_review`)
+
+The pull request is open. The board splits `in_review` into three columns. Awaiting CI is a chip on the card, not a fourth column: a ticket whose CI is still pending, with nobody reviewing, sits in Ready for review. [`tickets.py` `board_column_key`](../../backend/ticket_runner/services/tickets.py), [`frontend/src/pages/Board.tsx` `columnForCard`](../../frontend/src/pages/Board.tsx)
+
+| Board column | When |
+| --- | --- |
+| Ready for review | nobody is reviewing, and GitHub is not waiting on a person |
+| In review | someone is reviewing (`reviewer_user_id` set) |
+| Waiting for a person | GitHub still needs a required review (`owner_wait_note` set) |
+
+CI on the card: `pending`, `passed`, `failed`, or `none`. [`jobs.py`](../../backend/ticket_runner/services/jobs.py), [`frontend/src/pages/TicketView.tsx`](../../frontend/src/pages/TicketView.tsx)
+
+What moves it:
+
+- **CI passed:** `ci_state` becomes `passed`. The ticket can be reviewed. [`jobs.py` `evaluate_ticket`](../../backend/ticket_runner/services/jobs.py)
+- **CI failed, nobody reviewing:** back to `todo`, ahead of the queue, with the failed check names. [`jobs.py` `evaluate_ticket`](../../backend/ticket_runner/services/jobs.py)
+- **CI failed while a reviewer holds it:** stays in review with `ci_state` `failed`. If that review then ends without a result, the ticket goes back to `todo`. [`jobs.py` `evaluate_ticket`, `_free_review`](../../backend/ticket_runner/services/jobs.py)
+- **No CI checks** after `CI_NONE_MINUTES` (default 30): `need_help`. [`jobs.py` `evaluate_ticket`, `ci_none_minutes`](../../backend/ticket_runner/services/jobs.py)
+- **Pull request closed without merging:** `need_help`. [`jobs.py` `evaluate_ticket`](../../backend/ticket_runner/services/jobs.py)
+- **Every pull request merged:** `done`. [`jobs.py` `evaluate_ticket`](../../backend/ticket_runner/services/jobs.py)
+- **Conflicts with the base branch,** and nobody reviewing: back to `todo` with a rebase note. [`jobs.py` `evaluate_ticket`](../../backend/ticket_runner/services/jobs.py)
+- **A person's comment or changes-requested review** after the review started, from someone who may write to the repository or is an approved member, and who is not the pull request author, the current reviewer, or the App bot: back to `todo` with the comments stored. [`jobs.py` `_feedback_after_epoch`, `evaluate_ticket`](../../backend/ticket_runner/services/jobs.py)
+- **Review approved:** stays `in_review`, stores the approved head commit. A merge job merges it when CI is green and GitHub allows the merge. [`jobs.py` `report_review`](../../backend/ticket_runner/services/jobs.py)
+- **Review requested changes:** back to `todo`, ahead of the queue, original author's agent first. [`jobs.py` `report_review`](../../backend/ticket_runner/services/jobs.py)
+- **A new commit after approval:** the approval is cleared; CI is pending again; the ticket is ready for review again. [`jobs.py` `evaluate_ticket`](../../backend/ticket_runner/services/jobs.py)
+- **Review need-help:** same try count as implementation. Before the last try the reviewer is cleared and the ticket stays `in_review`. On the last try it becomes `need_help`. [`jobs.py` `report_need_help`](../../backend/ticket_runner/services/jobs.py)
+- **Review lease expired or reviewer silent** for `AGENT_QUIET_SECONDS` (default 300): the reviewer is cleared. [`jobs.py` `expire_leases`, `review_stale_tick`](../../backend/ticket_runner/services/jobs.py)
+- **Merge succeeded:** `done`. [`jobs.py` `report_merge`](../../backend/ticket_runner/services/jobs.py)
+- **Merge failed:** the merge is freed for the next member. After 3 failures in a row, `need_help`. A merge that failed because GitHub had not finished computing mergeability does not count, up to 10 such tries. [`jobs.py` `report_merge`](../../backend/ticket_runner/services/jobs.py)
+- **GitHub still needs a required review** after agent approval: stays `in_review`, shown as Waiting for a person. No merge job is handed out. The ticket is never blocked for this reason. [`jobs.py` `sync_owner_wait`, `mergeable_now`](../../backend/ticket_runner/services/jobs.py)
+
+Which CI checks count: `pull_request.required_checks` in `ticket-runner.yml` when that list is non-empty; otherwise every check and commit status on the pull request. Empty checks mean "none". [`jobs.py` `ci_verdict`](../../backend/ticket_runner/services/jobs.py)
+
+### Blocked / need help (`need_help`)
+
+A person must answer. The board records whether it was blocked from implementation or from review (`blocked_from`). [`tickets.py` `blocked_from_status`](../../backend/ticket_runner/services/tickets.py)
+
+Who can send it back to `todo`: a project owner (or the admin), or the member whose agent ran it last. Optional details are stored on the ticket notes. Help-attempt count is reset. [`tickets.py` router `requeue`](../../backend/ticket_runner/api/routers/tickets.py), [`tickets.py` `requeue_ticket`, `blocked_for`](../../backend/ticket_runner/services/tickets.py)
+
+In a shared project, an owner's answer sent with a trun token becomes a proposal. A member's answer is applied at once. [`tickets.py` router `requeue`](../../backend/ticket_runner/api/routers/tickets.py)
+
+### Done (`done`)
+
+The pull request is merged (or a legacy run stored done). Dependencies of this ticket may now be claimed.
+
+## Tries and blocking
+
+| What happened | Count | After the limit |
+| --- | --- | --- |
+| Agent reports need-help | `help_attempts`, limit `AGENT_HELP_ATTEMPTS` (default 3) | `need_help` |
+| Implement lease expired, or a silent legacy agent | `quiet_returns`, limit `AGENT_QUIET_RETRIES` (default 3) | `need_help` |
+| Merge job failed | `merge_failures`, limit 3 | `need_help` |
+| No CI checks | wait `CI_NONE_MINUTES` (default 30) | `need_help` |
+
+A successful report done resets `quiet_returns` and `help_attempts`. [`jobs.py` `report_done`](../../backend/ticket_runner/services/jobs.py)
+
+Need-help notes are kept (up to 4000 characters) so the next agent reads them. [`jobs.py` `report_need_help`](../../backend/ticket_runner/services/jobs.py)
+
+## How a review is chosen, and by whom
+
+A review job is offered only when the ticket is `in_review`, CI has passed, nobody is reviewing, it is not yet approved, and the agent's `can` list covers the ticket's `test_needs` (`browser`, `desktop`, `mobile`). Oldest green CI first. [`jobs.py` `eligible_reviews`](../../backend/ticket_runner/services/jobs.py)
+
+Who may take it:
+
+- Normally, a member whose GitHub account is not the ticket's author. [`jobs.py` `eligible_reviews`](../../backend/ticket_runner/services/jobs.py)
+- A project with one approved member lets that member's agent review its own tickets. [`jobs.py` `single_member`](../../backend/ticket_runner/services/jobs.py)
+- When no other member's agent is connected (seen in the last 7 minutes, and not over budget), the author's own agent may review. [`jobs.py` `_next_job`](../../backend/ticket_runner/services/jobs.py), [`presence.py` `other_reviewer_connected`](../../backend/ticket_runner/services/presence.py)
+
+The reviewer is whichever approved member's `trun` asks next, under the handout rules:
+
+1. A merge job first, if one is ready. Any approved member may take it. No agent runs. [`jobs.py` `next_job`, `_claim_merge`](../../backend/ticket_runner/services/jobs.py)
+2. Reviews first when at least `review_threshold` reviews wait (project setting, default 3), or when this user is the only connected reviewer. [`jobs.py` `_next_job`](../../backend/ticket_runner/services/jobs.py)
+3. Otherwise implement and review alternate: after this user's last implementation, a review if one waits; after a review (or the first time), an implementation if one waits. [`jobs.py` `_next_job`, `last_finished_kind`](../../backend/ticket_runner/services/jobs.py)
+4. A queued requirement draft only when there is neither. [`jobs.py` `_next_job`](../../backend/ticket_runner/services/jobs.py)
+
+GitHub does not let an account approve its own pull request. When the reviewer is the author, the project has one member, or the job used the App token (the App opened the pull request), the agent posts a comment review instead of an approval. [`jobs.py` `_claim_review`, `report_review`](../../backend/ticket_runner/services/jobs.py)
+
+The server checks the review on GitHub before it accepts the report: an approving review on the latest commit, or a comment since the job started when a comment review is allowed, or a changes-requested review. [`jobs.py` `report_review`](../../backend/ticket_runner/services/jobs.py)

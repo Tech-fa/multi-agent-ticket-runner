@@ -1,3 +1,5 @@
+This page is history. The current description of how ticket runner behaves is in [docs/knowledge/](knowledge/README.md).
+
 # Spec: ticket-runner
 
 A PHP app that keeps a ticket board, starts the Cursor agent on one ticket at a time, and records a GitHub pull request plus the test output this app captured.

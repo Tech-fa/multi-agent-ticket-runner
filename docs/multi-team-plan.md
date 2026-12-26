@@ -1,3 +1,5 @@
+This page is history. The current description of how ticket runner behaves is in [docs/knowledge/](knowledge/README.md).
+
 # Phase 2 plan: multi-team ticket-runner
 
 Status: agreed 2026-12-16. Builds on the Python port (phase 1, `backend/` + `frontend/`). The CLI is called

@@ -1,5 +1,7 @@
 # The ticket-runner GitHub App
 
+What the App reads and writes, and which token a job uses, is in [docs/knowledge/github.md](knowledge/github.md). This page is how to create and install the App.
+
 The server reads GitHub through its own GitHub App: repository files (`ticket-runner.yml` and the skills),
 pull requests, reviews, checks and commit statuses. When the installation may write, the server also mints a
 short-lived installation token for each job, limited to that job's repository. The App's private key never
