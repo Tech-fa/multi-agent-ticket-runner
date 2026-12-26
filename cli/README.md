@@ -2,7 +2,7 @@
 
 The agent-side CLI of ticket-runner. `trun` signs in to a ticket-runner server, takes jobs (implement a ticket,
 review a pull request, merge an approved one, draft tickets for requirements), runs **your own** coding agent
-(Claude Code, Cursor or Codex) on them in a temporary clone, streams the agent's output to the ticket's Log, measures the token
+(Claude Code, Grok Build or Codex) on them in a temporary clone, streams the agent's output to the ticket's Log, measures the token
 usage, and reports back. A job's GitHub token never goes to the server.
 
 The job protocol it speaks is in `docs/agents-protocol.md`; the short teammate guide is `docs/agents.md`.
@@ -63,7 +63,7 @@ runs trun) and publishes `cli-v<version>` with `SHA256SUMS`, or uses a version n
 ```sh
 trun login https://tickets.example.com   # shows a code; approve it in the browser
 trun github                              # checks gh; offers `gh auth setup-git`
-trun agent claude                        # or cursor, or codex
+trun agent claude                        # or grok, or codex
 trun work                                # take jobs until Ctrl-C; finds a browser tool by itself
 trun can                                 # optional: show what it found, or set desktop/mobile by hand
 ```
@@ -76,7 +76,7 @@ trun can                                 # optional: show what it found, or set 
 | `trun logout` | Revokes this machine's token on the server when it can, and forgets it locally. |
 | `trun github [--yes]` | Checks that `gh` is installed and `gh auth status` is OK, shows the GitHub login, and offers `gh auth setup-git` so plain git over https uses gh's login. |
 | `trun can [browser] [desktop] [mobile] \| --none \| --auto` | What the agent on this machine can do for a hands-on review test. A ticket can need a browser, a desktop app or a mobile simulator to be tested; its review is offered only to a machine that can. With no `can` in config.toml, `trun work` and `trun next` ask the agent which MCP servers it has (about 15 s, no prompt) and add `browser` when a connected server can open a page and click, or is a known browser server such as `chrome-devtools` or `playwright` when the actions cannot be listed. A person's `can` always wins. `--none`: none of them. `--auto`: remove `can` and find a browser again. No arguments: show the current answer and whether it was found by itself or set here. Desktop and mobile stay manual: set the whole list. |
-| `trun agent claude\|cursor\|codex [--bin PATH] [--model NAME] [--review-model NAME] [--show] [--list-models] [--yes]` | Sets the default agent and checks its binary. `--model` is used for implement and draft jobs; `--review-model` for reviews (falls back to `--model`). Pass an empty value (`--model ""`) to clear. `--show` prints the command line trun uses (and a separate line for reviews when the model differs). `trun agent cursor --list-models` lists Cursor model names. The first time on a machine it shows the unattended-permissions warning (below) and asks you to confirm. |
+| `trun agent claude\|grok\|codex [--bin PATH] [--model NAME] [--review-model NAME] [--show] [--list-models] [--yes]` | Sets the default agent and checks its binary. `--model` is used for implement and draft jobs; `--review-model` for reviews (falls back to `--model`). Pass an empty value (`--model ""`) to clear. `--show` prints the command line trun uses (and a separate line for reviews when the model differs). `trun agent grok --list-models` lists Grok Build model names. The first time on a machine it shows the unattended-permissions warning (below) and asks you to confirm. A machine already set to the old Cursor agent keeps working; run `trun agent grok` to move it. |
 | `trun work [--project ID\|slug\|name] [--tickets-only\|--reviews-only] [--at-a-time N] [--once] [--keep] [--yes]` | The loop (below). Without `--project`, trun asks which project this session is for (or picks the only one). `--tickets-only` takes implementations, drafts and merges; `--reviews-only` reviews and merges. `--keep` gives each job a workspace of its own and keeps it, for debugging. `--yes` accepts the unattended-permissions warning without asking (for a service). |
 | `trun approve <project> [--yes]` / `trun approve --list` | Show a project's `requires`, `setup`, `services` and `cleanup` (and the difference from the commands already approved) and ask before they may run on this machine. `--yes` records the approval without asking, for a service setup. `--list` shows what is approved. |
 | `trun next [--project ID\|slug\|name]` | Interactive: claims one job, prepares the workspace exactly like `work`, prints the brief and the workspace path, and exits. Your own agent session does the work. When the App may write, it prints `export GH_CONFIG_DIR=…` for that job's token folder. Exit code 3 when your token budget is reached (below). |
@@ -86,7 +86,7 @@ trun can                                 # optional: show what it found, or set 
 | `trun report draft --answer-file F` | A requirement draft's JSON answer. |
 | `trun heartbeat [KEY]` | Extends the lease of an interactive job. |
 | `trun release [KEY] --reason "…"` | Gives a job back: the ticket returns to the queue with its branch and pull request. |
-| `trun status` | Your token budget for this period, then the open runs on this machine: lease, workspace, the last log lines. |
+| `trun status` | The agent on this machine (program, version, signed in or not), then your token budget for this period and the open runs: lease, workspace, the last log lines. |
 | `trun propose ticket --title … [--body-file F] [--bug-of KEY] [--reason …]` | A new ticket. |
 | `trun propose edit KEY --field value … [--field-file F]` | Changes fields of a ticket. trun reads the ticket's form (`GET /api/tickets/KEY`), merges your fields over it, and sends it. `--description-file notes.md` reads a field from a file. |
 | `trun propose requirement --text … [--kind …] [--priority …] [--id …] [--edit ID]` | A new requirement, or a change to one. |
@@ -224,7 +224,7 @@ reads the counts from that session's transcript in `~/.claude/projects/` (only t
 
 ```toml
 server = "https://tickets.example.com"
-agent = "claude"          # claude | cursor | codex
+agent = "claude"          # claude | grok | codex
 at_a_time = 1
 quiet_seconds = 300
 max_minutes = 60
@@ -258,11 +258,12 @@ commands), `approved.json` (the hash of each project's approved commands, per se
 | Agent | Command | Usage read from |
 |---|---|---|
 | Claude Code | `claude -p <brief> --output-format stream-json --verbose --permission-mode bypassPermissions` | each assistant message's `usage` (one count per message id), replaced by the final `result` event's `modelUsage` (every model, subagents too) or `usage`; `total_cost_usd` as the cost |
-| Cursor | `cursor-agent -p --force --trust --output-format stream-json <brief>` (also installed as `agent`) | the final `result` event's `usage` `{inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens}`; none: "usage unavailable" |
+| Grok Build | `grok -p <brief> --always-approve --trust --output-format stream-json` | the final `result` event's `usage` `{inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens}`; a failed run writes no `result` line |
 | Codex | `codex exec --json --dangerously-bypass-approvals-and-sandbox <brief>` | `turn.completed` `usage` (summed per turn), or the older `token_count` running totals. Cached tokens are counted apart: input = `input_tokens - cached_input_tokens` |
 
-The flags were checked against `--help` of Claude Code 2.1.349, cursor-agent 2026.12.14 and codex-cli 0.44.0. The
-Cursor output format, usage included, comes from real recordings. The Claude Code and Codex output formats come
+The flags were checked against `--help` of Claude Code 2.1.349 and codex-cli 0.44.0, and against Grok Build's
+headless guide (`stream-json`, `--always-approve`, `--trust`). The Grok Build and earlier Cursor-shaped output
+formats, usage included, come from recordings and that guide. The Claude Code and Codex output formats come
 from their documentation (their recordings here show only a signed-out failure). See `tests/test_adapters.py`
 for which fixtures are real. Each agent's own sign-in is its own: trun never reads it.
 
@@ -312,12 +313,12 @@ answer. Tool results stay in the local `agent.log`.
   `~/.trun/credentials`, `~/.trun/config.toml`, other jobs' workspaces, keychain files (`~/Library/Keychains`),
   browser profiles (Chrome, Firefox, Safari, Edge, Brave), password-manager folders, or shell history files.
   `sandbox_deny = ["…"]` in `config.toml` adds paths. Writes are allowed only in the job's workspace, its
-  `TMPDIR`, the repository's mirror, the agent's own state folders (`~/.claude`, `~/.cursor`, `~/.codex`) and
+  `TMPDIR`, the repository's mirror, the agent's own state folders (`~/.claude`, `~/.grok`, `~/.codex`; Grok Build may write its state but not `~/.grok/bin` or `~/.grok/downloads`) and
   package caches (`~/.npm`, `~/.cache`, `~/Library/Caches`). `sandbox_write = ["…"]` adds paths, except
   trun's install folder, `~/.trun/config.toml`, `~/.trun/updates.log`, the pipx folders and the shell start
   files (`~/.zshrc`, `~/.bashrc`, `~/.profile`, `~/.zprofile`), which a job cannot write.
   On macOS the Keychain files stay unreadable to the job. `/usr/bin/security` may still use the Keychain, so
-  Claude Code and Cursor can sign in with the login already stored there.
+  Claude Code and Grok Build can sign in with the login already stored there.
 - **What it does not protect.** When the App may write, the short-lived token is in `<workspace>/gh/hosts.yml`.
   When the App may only read, the person's GitHub token is in the job's environment, because the agent pushes
   and opens pull requests as that account. The agent can still read any file that is not on the deny list,
@@ -331,7 +332,7 @@ answer. Tool results stay in the local `agent.log`.
   `GIT_TERMINAL_PROMPT`). Cloud keys, database URLs and other tokens stay out. `TRUN_TOKEN` is never passed
   into a job.
 - The chosen agent's sign-in variables go only to that agent, not to setup: Claude `ANTHROPIC_API_KEY` and
-  `CLAUDE_*`, Cursor `CURSOR_API_KEY`, Codex `OPENAI_API_KEY` and `CODEX_*`.
+  `CLAUDE_*`, Grok Build `XAI_API_KEY`, `GROK_CODE_XAI_API_KEY` and `GROK_*`, Codex `OPENAI_API_KEY` and `CODEX_*`.
 - `env_keep = ["NAME", "PREFIX_*"]` in `config.toml` adds more names or prefixes. `trun config-show` lists it.
   At start, `trun work` prints how many variables were held back and how to keep one.
 - `sandbox = "auto"` (default) uses the sandbox when the tool is there. `trun work` (unattended) refuses to

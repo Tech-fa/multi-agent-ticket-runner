@@ -30,6 +30,8 @@ def test_scrub_host_paths():
     assert scrub_host_paths("/Users/alice/Downloads/file.zip") == "[home]/Downloads/file.zip"
     assert scrub_host_paths("~/.trun/mirrors/demo.git") == "[trun]"
     assert "alice" not in scrub_host_paths("/Users/alice/.cursor/skills-cursor/foo/SKILL.md")
+    assert "alice" not in scrub_host_paths("/Users/alice/.grok/sessions/x.json")
+    assert scrub_host_paths("/Users/alice/.grok/sessions/x.json") == "[grok]"
 
 
 def test_scrub_github_tokens_by_shape():

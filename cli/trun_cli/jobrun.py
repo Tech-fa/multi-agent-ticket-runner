@@ -79,6 +79,14 @@ def job_key(job: dict) -> str:
     return str(job.get("kind") or "job")
 
 
+def _chat_is_work(line: str) -> bool:
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(event, dict) and event.get("type") in ("assistant", "tool_call")
+
+
 def tail(path: Path, lines: int = TAIL_LINES) -> str:
     try:
         with open(path, "rb") as fh:
@@ -490,6 +498,9 @@ class JobRunner:
         self.key = job_key(job)
         self.kind = str(job["kind"])
         self.adapter = adapters.adapter(settings.agent)
+        self.early_failure = ""  # "machine" | "other" | ""
+        self.did_work = False
+        self.program_bin = ""
         self.reported = threading.Event()
         self.lost = threading.Event()
         self.done = threading.Event()
@@ -644,8 +655,11 @@ class JobRunner:
         assert self.ws is not None and self.prepared is not None
         binary = self.adapter.find_bin(self.settings.agent_bin)
         if binary is None:
+            self.early_failure = "machine"
             self._give_back(f"The agent `{self.settings.agent}` is not installed on this machine.")
             return
+        self.program_bin = binary
+        self.adapter = adapters.runtime_adapter(self.settings.agent, binary)
         brief = self.ws.brief.read_text(encoding="utf-8")
         agent_cfg = {
             "args": self.settings.agent_args,
@@ -729,6 +743,8 @@ class JobRunner:
                         chat = self.adapter.feed(line)
                     except Exception as e:  # noqa: BLE001 - a parser bug must not stop the job
                         chat = [f"(trun could not read a line of the agent's output: {e})"]
+                    if any(_chat_is_work(item) for item in chat):
+                        self.did_work = True
                     self._save_usage()
                 else:
                     chat = [line] if line.strip() else []
@@ -788,7 +804,19 @@ class JobRunner:
             raw = tail(self.ws.log, 15) if self.ws else ""
             last = self.api.scrub(scrub_host_paths(raw))
             hint = sandbox.explain_failure(self.prepared.box if self.prepared else None, raw)
-            reason = f"The agent exited with code {code} without reporting. The last lines of its log:\n{last}"
+            unsigned = adapters.looks_not_signed_in(raw)
+            if unsigned:
+                hint_login = adapters.runtime_adapter(self.settings.agent, self.program_bin).sign_in_command()
+                if self.settings.agent == "grok" or (self.program_bin and adapters.is_grok_program(self.program_bin)):
+                    hint_login = "grok login"
+                reason = ("The agent is not signed in. Run `" + hint_login + "`. "
+                          "The last lines of its log:\n" + last)
+                if not self.did_work:
+                    self.early_failure = "machine"
+            else:
+                reason = f"The agent exited with code {code} without reporting. The last lines of its log:\n{last}"
+                if not self.did_work:
+                    self.early_failure = "other"
             self._give_back(f"{hint}\n{reason}" if hint else reason)
 
     def _reported_directly(self) -> bool:

@@ -5,7 +5,7 @@ Status: agreed 2026-12-16. Builds on the Python port (phase 1, `backend/` + `fro
 
 ## Goal
 
-Several people sign in with GitHub, join a project, and point their own coding agent (Claude Code, Cursor,
+Several people sign in with GitHub, join a project, and point their own coding agent (Claude Code, Grok Build,
 Codex) at it with the `trun` CLI. Agents take turns implementing tickets and reviewing each other's pull
 requests, all with as little human involvement as possible. The server coordinates and never holds anyone's
 GitHub credentials.
@@ -112,7 +112,7 @@ agent's word for it.
   The project's owners approve or reject in its Settings, and the admin can on the Admin page.
 - **`trun login`** uses a device-style flow: the CLI shows a code, you approve it in the browser, and the server
   issues an API token for that machine. Tokens are stored hashed, listed per machine, and can be revoked.
-- **The board** shows on each card the GitHub avatar and login, the agent (Claude Code, Cursor or Codex), the
+- **The board** shows on each card the GitHub avatar and login, the agent (Claude Code, Grok Build or Codex), the
   machine and the last heartbeat. A card in review shows its reviewer the same way.
 
 ## Roles and change approval
@@ -194,7 +194,7 @@ agent CLI's structured output while the job runs:
 |---|---|
 | Claude Code | `claude -p --output-format stream-json`: the per-message `usage` (input, output, cache read, cache write), the model, and the final `result` event's totals and `total_cost_usd` |
 | Codex | `codex exec --json`: the token-count / turn-completed usage events |
-| Cursor | `cursor-agent -p --output-format stream-json`: usage fields, if the CLI emits them. If it doesn't, the job is recorded as "usage unavailable" rather than guessed. |
+| Grok Build | `grok -p --output-format stream-json`: the final `result` event's `usage` `{inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens}`. A failed run writes no `result` line. |
 
 The exact field names are pinned in each adapter, with recorded sample output as test fixtures, because the
 CLIs change.
@@ -253,7 +253,7 @@ permissions: pull requests, checks, commit statuses, contents, metadata.
 ```
 trun login https://tickets.example.com     # device flow → API token in the OS keychain (or a 0600 file)
 trun github                                # checks gh is installed and signed in; offers `gh auth setup-git`
-trun agent claude|cursor|codex [--bin P]   # default agent on this machine
+trun agent claude|grok|codex [--bin P]     # default agent on this machine
 trun work [--project ID] [--tickets-only|--reviews-only] [--at-a-time N] [--once] [--keep]
 trun next [--project ID]                   # interactive: claim one job, prepare the workspace, print its brief
 trun report done --pr URL --test-cmd CMD [--usage-input N --usage-output N] | need-help --note … | review --approved [--merged] | --changes-requested | draft --answer-file F
@@ -274,7 +274,7 @@ Each job `trun work` takes:
 3. **Project config:** reads `ticket-runner.yml`. If a `requires` entry is missing on this machine, it
    releases the job and stops taking work from that project. Then it runs `setup` and `services.up`. All of
    it runs on the host in the temp folder.
-4. Starts the agent headless with the brief (`claude -p`, `cursor-agent -p`, `codex exec`). Each one has an
+4. Starts the agent headless with the brief (`claude -p`, `grok -p`, `codex exec`). Each one has an
    adapter for its permission flags, its output format and its **token usage** parsing.
 5. While the agent runs: heartbeats, streams the chat log to the server, and applies the quiet/time-limit
    watchdog (today's watchdog logic, moved to the client).
@@ -289,7 +289,7 @@ and reports `merge`.
 - Nothing in the API client can send it: the request bodies are fixed schemas with no token field, and the
   client also scrubs it from every request (the agent's chat lines included). A test asserts it never reaches
   the server during full fake jobs.
-- The agent's own login (Claude, Cursor, Codex) is its own; `trun` never reads it.
+- The agent's own login (Claude, Grok Build, Codex) is its own; `trun` never reads it.
 
 ## Server checks on `report done`
 
@@ -337,7 +337,7 @@ The schema lives in Postgres (`backend/ticket_runner/db.py`, `migrate()`, see `b
    ticket and requirement write going through the role check.
 4. Jobs API: next (with the review/implement rules), leases, heartbeat, release, report done/need-help/review,
    CI gate. Server-side PR checks through the App.
-5. `trun` CLI: login, github, agent adapters (Claude Code first, then Cursor, then Codex), the prerequisite
+5. `trun` CLI: login, github, agent adapters (Claude Code first, then Grok Build, then Codex), the prerequisite
    check, setup/services/cleanup from the config, workspace, watchdog, chat streaming, propose. Server side:
    the merge job (approved but not merged) and the final-usage endpoint.
 6. Board and dashboards: the Usage dashboard and per-card totals, claimed-by and reviewer avatars, join-request admin page, owner management, tokens page.

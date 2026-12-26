@@ -65,6 +65,8 @@ def test_scrub_host_paths_masks_other_home_and_tooling_paths():
     assert scrub_host_paths("/Users/alice/projects/myapp/src/main.py") == "[home]/projects/myapp/src/main.py"
     assert scrub_host_paths("~/.trun/mirrors/Tech-fa__repo.git") == "[trun]"
     assert "alice" not in scrub_host_paths("/Users/alice/.cursor/projects/Users-alice-code/agent-transcripts/x.jsonl")
+    assert "alice" not in scrub_host_paths("/Users/alice/.grok/sessions/x.json")
+    assert scrub_host_paths("/Users/alice/.grok/sessions/x.json") == "[grok]"
     assert scrub_host_paths("listed /home/dev/Downloads/pkg.tar and ~/secrets/key.pem") == (
         "listed [home]/Downloads/pkg.tar and [home]"
     )

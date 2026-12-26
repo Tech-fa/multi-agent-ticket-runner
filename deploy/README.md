@@ -19,7 +19,7 @@ sign-in, the GitHub App) is in `docs/github-app.md`.
 
 **The image has no server-run agent.** In the multi-team setup each teammate runs their own agent with `trun`, so
 the server needs none. A project that is *not* linked to a GitHub repo still relies on the legacy server-run
-agent (`AGENT_BIN`, the Cursor `agent` CLI, signed in on the server). Use the systemd install below for that.
+agent (`AGENT_BIN`, a signed-in coding-agent CLI on the server). Use the systemd install below for that.
 
 ## Docker compose (recommended for self-hosters)
 

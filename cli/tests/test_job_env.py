@@ -113,11 +113,16 @@ def test_held_back_counts_variables_not_passed_to_the_job():
 
 def test_each_adapter_names_only_its_own_sign_in_variables():
     source = {"ANTHROPIC_API_KEY": "a", "CLAUDE_CODE_OAUTH_TOKEN": "c", "CURSOR_API_KEY": "u",
-              "OPENAI_API_KEY": "o", "CODEX_HOME": "/codex", "AWS_SECRET_ACCESS_KEY": "aws"}
+              "OPENAI_API_KEY": "o", "CODEX_HOME": "/codex", "AWS_SECRET_ACCESS_KEY": "aws",
+              "XAI_API_KEY": "x", "GROK_CODE_XAI_API_KEY": "g", "GROK_HOME": "/grok"}
     assert adapters.adapter("claude").env(source) == {
         "ANTHROPIC_API_KEY": "a", "CLAUDE_CODE_OAUTH_TOKEN": "c"}
     assert adapters.adapter("cursor").env(source) == {"CURSOR_API_KEY": "u"}
     assert adapters.adapter("codex").env(source) == {"OPENAI_API_KEY": "o", "CODEX_HOME": "/codex"}
+    grok_env = adapters.adapter("grok").env(source)
+    assert grok_env["XAI_API_KEY"] == "x" and grok_env["GROK_CODE_XAI_API_KEY"] == "g"
+    assert grok_env["GROK_HOME"] == "/grok" and grok_env["CURSOR_API_KEY"] == "u"
+    assert "AWS_SECRET_ACCESS_KEY" not in grok_env
 
 
 def test_a_job_hides_secrets_from_setup_and_the_agent_except_its_own_sign_in(tmp_path, monkeypatch):

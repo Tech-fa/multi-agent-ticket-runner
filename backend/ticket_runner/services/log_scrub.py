@@ -40,6 +40,10 @@ _CURSOR = re.compile(
     re.IGNORECASE,
 )
 _CURSOR_PROJECT_USER = re.compile(r"\.cursor/projects/Users-[^/\s\"'`,:]+", re.IGNORECASE)
+_GROK = re.compile(
+    r"(?:~(?:/[^\s\"'`,:]+)?|/(?:Users|home)/[^\s\"'`,:]+)/\.grok/[^\s\"'`,:]*",
+    re.IGNORECASE,
+)
 _TILDE_PATH = re.compile(r"~(?:/[^\s\"'`,:<>|]+)+")
 
 _BOARD_LOG_SEPARATORS = (
@@ -58,6 +62,7 @@ def scrub_host_paths(text: str) -> str:
     text = _TRUN_NOT_WORK.sub("[trun]", text)
     text = _CURSOR.sub("[cursor]", text)
     text = _CURSOR_PROJECT_USER.sub(".cursor/projects/[home]", text)
+    text = _GROK.sub("[grok]", text)
     text = _HOME_SEGMENT.sub("[home]", text)
     text = _WIN_HOME_SEGMENT.sub("Users\\[home]", text)
     text = _TILDE_PATH.sub("[home]", text)

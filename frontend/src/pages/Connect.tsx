@@ -1,4 +1,4 @@
-// Connect your agent: pick Claude Code, Cursor or Codex, copy the commands, and wait until trun work starts.
+// Connect your agent: pick Claude Code, Grok Build or Codex, copy the commands, and wait until trun work starts.
 
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -12,7 +12,7 @@ const TRUN_FROM_GITHUB = 'pipx install "git+https://github.com/Tech-fa/multi-age
 
 const AGENTS = [
   { id: 'claude', label: 'Claude Code' },
-  { id: 'cursor', label: 'Cursor' },
+  { id: 'grok', label: 'Grok Build' },
   { id: 'codex', label: 'Codex' },
 ] as const
 
