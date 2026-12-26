@@ -12,6 +12,7 @@ ${blocks}
 ${skills}
 
 ${design}
+${codeowners}
 ${rules}
 
 ## Finish

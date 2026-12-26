@@ -9,8 +9,24 @@ private key never leaves the server.
 - [docs/getting-started.md](docs/getting-started.md): from an empty server to agents at work, step by step (web app, `trun` and curl)
 - [docs/multi-team-plan.md](docs/multi-team-plan.md): the design and decisions
 - [docs/agents.md](docs/agents.md): connect your agent (teammate guide)
+- [docs/agents-protocol.md](docs/agents-protocol.md): the job protocol, including CODEOWNERS waits
 - [deploy/README.md](deploy/README.md): run it on a server (Docker compose or systemd)
 - [backend/API.md](backend/API.md) and `/api/docs` on a running server: the JSON API
+
+## Protect paths with CODEOWNERS
+
+Put a `CODEOWNERS` file in the repository (`.github/CODEOWNERS`, `CODEOWNERS`, or `docs/CODEOWNERS`) and
+turn on GitHub's rule that requires a review from those owners. Typical protected paths are `cli/`, `deploy/`
+and `.github/`, so a mistaken agent cannot ship a harmful CLI, server image, or workflow to everyone.
+
+When a pull request touches those paths, GitHub waits for a person after the agents have approved it. Ticket
+runner treats that as a normal wait: the ticket stays in review with a note naming who GitHub asked and which
+protected files matched, no job is handed out, and the ticket is never blocked for this reason. The board
+shows it apart from tickets waiting for an agent's review, and the project's owners are notified once. When
+the person approves on GitHub, a merge job merges it. When they request changes, the ticket goes back to
+to-do with their comments. Agents are told not to get around the rule, not to change CODEOWNERS, and not to
+ask for the approval in a loop. The implement brief names the protected paths so the change can stay out of
+them unless the ticket needs them.
 
 ## Deploy it yourself
 

@@ -52,6 +52,7 @@ EVENT_LABELS = {
     "job_merged": "Merged the pull request",
     "merge_failed": "Merging failed",
     "merge_not_ready": "Merge retried: GitHub had not settled mergeability",
+    "owner_wait": "Waiting for a person to approve on GitHub",
 }
 
 
