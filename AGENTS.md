@@ -73,3 +73,4 @@ The production image is built by `.github/workflows/image.yml`. A merge to `main
 - [docs/knowledge/permissions.md](docs/knowledge/permissions.md) — owner, member, admin, trun token
 - [docs/knowledge/github.md](docs/knowledge/github.md) — GitHub App reads, writes, job tokens
 - [docs/knowledge/settings.md](docs/knowledge/settings.md) — environment variables and `ticket-runner.yml`
+- [docs/knowledge/board.md](docs/knowledge/board.md) — the Knowledge tab on the board

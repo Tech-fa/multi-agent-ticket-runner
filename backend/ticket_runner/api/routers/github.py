@@ -119,6 +119,35 @@ def project_github(project_id: int, request: Request, db: Connection = Db):
     return ok(github_view(db, project))
 
 
+@router.get("/{project_id}/knowledge", summary="List a project's knowledge pages",
+            description=describe(MEMBER, "Markdown pages under ticket-runner.yml knowledge: (default docs/knowledge/), read from the base branch."))
+def project_knowledge_list(project_id: int, request: Request, db: Connection = Db):
+    from ...services.knowledge import knowledge_view
+
+    project, _ = require_project_member(db, request, project_id)
+    return ok(knowledge_view(db, project))
+
+
+@router.get("/{project_id}/knowledge/{path:path}", summary="Read one knowledge page",
+            description=describe(MEMBER, "The cached Markdown of one page. A path outside the knowledge folder is refused."))
+def project_knowledge_get(project_id: int, path: str, request: Request, db: Connection = Db):
+    from ...services.knowledge import cached_page, folder_of, knowledge_view, resolve_page_path
+    from ...services.project_config import default_config
+
+    project, _ = require_project_member(db, request, project_id)
+    view = knowledge_view(db, project)
+    folder = folder_of(str(view.get("folder") or default_config().knowledge))
+    resolved = resolve_page_path(path, folder)
+    if resolved is None:
+        raise ApiError(400, "That path is outside the knowledge folder.")
+    page = cached_page(db, project_id, resolved)
+    if page is None:
+        raise ApiError(404, "That knowledge page is not in the cache.")
+    return ok({"path": page["path"], "title": page["title"], "size": int(page["size"]), "sha": page["sha"],
+               "content": page["content"], "fetched_at": page["fetched_at"],
+               "commit": str(project.get("knowledge_commit") or "")})
+
+
 @router.get("/{project_id}/skills/{path:path}", summary="Read a skill file from the repository", description=describe(MEMBER))
 def project_skill_get(project_id: int, path: str, request: Request, db: Connection = Db):
     from ...services.project_config import project_skill

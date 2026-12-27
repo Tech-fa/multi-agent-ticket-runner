@@ -151,6 +151,7 @@ This repository has no `ticket-runner.yml`. The defaults apply: read `AGENTS.md`
 | `requires` | `[]` | Tools `trun` checks (`git`, or `node >= 20`). A missing tool: the job is released and the project skipped. [`cli/trun_cli/projconf.py`](../../cli/trun_cli/projconf.py) |
 | `skills.always` | `["AGENTS.md"]` | Files the agent always reads. A path ending in `/` is every `.md` file under it. Named in the brief. [`briefs.py` `skills_block`](../../backend/ticket_runner/services/briefs.py) |
 | `skills.when_relevant` | `[]` | Files the agent reads when the work touches them. Named in the brief. |
+| `knowledge` | `docs/knowledge/` | Folder of Markdown pages the board shows on the Knowledge tab. Only `.md` files inside it. At most 50 files of 200 KB each. [`knowledge.py`](../../backend/ticket_runner/services/knowledge.py), [board.md](board.md) |
 | `setup` | `[]` | Commands `trun` runs before the agent. [`cli/trun_cli/jobrun.py`](../../cli/trun_cli/jobrun.py) |
 | `test` | unset | Test command named in the brief. Unset: the brief says the agent names its own. [`briefs.py`](../../backend/ticket_runner/services/briefs.py) |
 | `build` | `[]` | Stored. `trun` reads the list and does not run it. [`cli/trun_cli/projconf.py`](../../cli/trun_cli/projconf.py) |
@@ -167,4 +168,4 @@ This repository has no `ticket-runner.yml`. The defaults apply: read `AGENTS.md`
 
 [`project_config.py` `ProjectConfig`](../../backend/ticket_runner/services/project_config.py)
 
-Skill files larger than 512 KB are skipped. At most 50 skill files are shown. The design page is skipped above 1 MB. [`project_config.py`](../../backend/ticket_runner/services/project_config.py)
+Skill files larger than 512 KB are skipped. At most 50 skill files are shown. The design page is skipped above 1 MB. Knowledge pages larger than 200 KB are skipped, and at most 50 are shown. [`project_config.py`](../../backend/ticket_runner/services/project_config.py), [`knowledge.py`](../../backend/ticket_runner/services/knowledge.py)

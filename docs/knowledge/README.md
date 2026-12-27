@@ -4,6 +4,8 @@ These pages describe what the running code does. They are written so a person wh
 
 Plans and older designs are history: [docs/spec.md](../spec.md), [docs/multi-team-plan.md](../multi-team-plan.md). How to install and connect an agent: [docs/getting-started.md](../getting-started.md), [docs/agents.md](../agents.md).
 
+Members read these pages on the board's Knowledge tab without opening GitHub. See [board.md](board.md).
+
 | Page | Subject |
 | --- | --- |
 | [notifications.md](notifications.md) | every email: when it is sent, to whom, the subject, and what must be set |
@@ -12,3 +14,4 @@ Plans and older designs are history: [docs/spec.md](../spec.md), [docs/multi-tea
 | [permissions.md](permissions.md) | what an owner, a member, an admin and a trun token may do |
 | [github.md](github.md) | what the GitHub App reads and writes, and which token a job uses |
 | [settings.md](settings.md) | every environment variable and `ticket-runner.yml` key, with its default and effect |
+| [board.md](board.md) | the Knowledge tab: where the pages come from, who may read them, and how they are shown |

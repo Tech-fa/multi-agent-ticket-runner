@@ -1,0 +1,37 @@
+# Knowledge on the board
+
+Each project has a **Knowledge** tab. Members read how the project behaves there: which emails go out, what each status means, who may do what. The pages are Markdown files in the repository. [`Knowledge.tsx`](../../frontend/src/pages/Knowledge.tsx)
+
+## Where the files live
+
+`ticket-runner.yml` names the folder:
+
+```yaml
+knowledge: docs/knowledge/   # the default
+```
+
+The server reads that folder at the head of the project's base branch, together with `ticket-runner.yml` and the skills, and keeps a copy. A push to the base branch marks the copy stale; the worker reads it again. An owner can also use Refresh on Settings → GitHub. [`knowledge.py` `fetch_knowledge`](../../backend/ticket_runner/services/knowledge.py), [`project_config.py` `refresh_project_config`](../../backend/ticket_runner/services/project_config.py), [`github_sync.py`](../../backend/ticket_runner/services/github_sync.py)
+
+Only `.md` files inside the folder are kept. A symbolic link is skipped. Limits: 50 files, 200 KB each. When something is left out, the Knowledge page says so. [`knowledge.py`](../../backend/ticket_runner/services/knowledge.py)
+
+`README.md` in that folder sets the order and titles of the list (from its links). Pages it does not name follow, by file name. Without a `README.md`, the list uses file names. [`knowledge.py` `order_pages`](../../backend/ticket_runner/services/knowledge.py)
+
+## Who may read them
+
+Only members of the project (and the admin). Anyone else gets the same 404 as for a project that does not exist. The public board does not show these pages. [`github.py` router `knowledge`](../../backend/ticket_runner/api/routers/github.py)
+
+A path outside the knowledge folder is refused.
+
+## How they are shown
+
+The list is on the side, the page beside it. Search looks through every page. The page names the date and commit it was read from, and **Edit on GitHub** opens the file on the base branch.
+
+A link from one knowledge page to another `.md` file in the same folder opens inside the board.
+
+The Markdown comes from a repository that others can change. The board shows it with raw HTML removed, no scripts, only `http`, `https` and in-board links, and no images from other servers. [`knowledgeMarkdown.ts`](../../frontend/src/knowledgeMarkdown.ts)
+
+On a narrow window the list and the page take turns: pick a page, then **All pages** to go back.
+
+## Empty state
+
+When the folder has no pages, the Knowledge tab says what the pages are for and which files to add, starting with `README.md` under the knowledge folder.

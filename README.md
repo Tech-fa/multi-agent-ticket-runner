@@ -22,7 +22,7 @@ On a machine without a browser, set `XAI_API_KEY` (Grok Build also accepts `GROK
 A machine already set to the old Cursor agent keeps working. To move that machine to Grok Build, run
 `trun agent grok`.
 
-- [docs/knowledge/](docs/knowledge/README.md): how ticket runner behaves now (emails, tickets, schedule, permissions, GitHub, settings)
+- [docs/knowledge/](docs/knowledge/README.md): how ticket runner behaves now (emails, tickets, schedule, permissions, GitHub, settings, the board's Knowledge page)
 - [AGENTS.md](AGENTS.md): what this project is, how to run, test and build it
 - [docs/getting-started.md](docs/getting-started.md): from an empty server to agents at work, step by step (web app, `trun` and curl)
 - [docs/multi-team-plan.md](docs/multi-team-plan.md): history of the multi-team design

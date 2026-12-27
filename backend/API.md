@@ -69,7 +69,7 @@ Project-scoped responses carry the caller's `role` (`admin`|`owner`|`member`), `
 | anyone | `GET /api/session`, `POST /api/session/login\|logout`, `GET /api/auth/github/*`, `POST /api/device/start\|token`, `POST /api/github/webhook` (HMAC), `GET /api/public/projects`, `GET /api/public/projects/{id}/board`, `GET /api/share/{code}`, `GET /api/share/{code}/tickets/{key}` |
 | signed in | `GET /api/projects` (only visible ones), `GET /api/projects/directory`, `POST /api/projects/{id}/join\|leave`, `/api/tokens*`, `GET /api/device`, `POST /api/device/approve`, `GET /api/jobs/mine`, the caller's own runs under `/api/jobs/{run_id}/*` |
 | member+ (jobs) | `POST /api/jobs/next` for their approved project (the admin: any project) |
-| member+ | `GET` board, ticket-form, ticket, ticket history, chat, map, requirements, project detail, style, style-page, members, file download, github, skills, proposals (members: their own); propose ticket create/edit/delete/requeue, requirement writes, import, drafts queue; `GET export/requirements`, `export/backlog`; withdraw their own proposal; `GET /api/me/proposals` |
+| member+ | `GET` board, ticket-form, ticket, ticket history, chat, map, requirements, project detail, style, style-page, members, file download, github, skills, knowledge, proposals (members: their own); propose ticket create/edit/delete/requeue, requirement writes, import, drafts queue; `GET export/requirements`, `export/backlog`; withdraw their own proposal; `GET /api/me/proposals` |
 | owner+ | `PUT /api/projects/{id}` and parallel/auto-approve/cypress-directory, start/stop, documents, style writes, `POST github/refresh`, `GET export`, ticket create/edit/delete/move/requeue/stop/assignee directly, file upload/delete, import, requirement writes, drafts queue/accept/discard/retry, approve/reject proposals, public board and share-link switches |
 | admin | `POST /api/projects`, `DELETE /api/projects/{id}`, `/api/admin/requests*`, `PUT\|DELETE /api/projects/{id}/members/{user_id}` |
 
@@ -195,6 +195,8 @@ projects the server runs itself.
 |---|---|---|---|
 | GET | `/api/projects/{id}/github` | | `GitHubView` (below). Members+ |
 | GET | `/api/projects/{id}/skills/{path}` | | `{path, kind: "always"\|"when_relevant", size, sha, content, fetched_at}`, the cached text. 404 when it is not cached. Members+ |
+| GET | `/api/projects/{id}/knowledge` | | `{folder, commit, fetched_at, github_repo, base_branch, warnings, pages: [{path, title, size, sha}]}`. Members+ |
+| GET | `/api/projects/{id}/knowledge/{path}` | | `{path, title, size, sha, content, fetched_at, commit}`. 400 when the path is outside the knowledge folder. Members+ |
 | POST | `/api/projects/{id}/github/refresh` | | `GitHubView + {notice}`. Reads ticket-runner.yml and the skills again. Owner+. 400 without a repo, 503 when the App is not configured |
 | GET | `/api/projects/{id}/export` | | `{files: [{path, content}]}`. Owner+ |
 | GET | `/api/projects/{id}/export?format=zip` | | the same files as `application/zip` (attachment) |
@@ -219,6 +221,7 @@ version: 1                       # must be 1
 base_branch: main
 requires: [git, node >= 20]      # "tool" or "tool OP version"; OP is one of >= <= == != > <
 skills: {always: [AGENTS.md], when_relevant: [docs/skills/]}   # default always: [AGENTS.md]; "dir/" = every .md under it
+knowledge: docs/knowledge/       # folder of Markdown pages the board shows; default docs/knowledge/
 setup: [npm ci]                  # a string is a one-item list
 test: npm test                   # default unset: the agent names its own
 build: [npm run build]           # must pass before push (was "Required build command:" in a skill)
@@ -236,6 +239,7 @@ review: {merge_method: merge|squash|rebase,     # default merge
 - Unknown fields are refused.
 - Errors give the line and the field.
 - Skills are capped at 50 files of at most 512 KB each.
+- Knowledge pages are capped at 50 `.md` files of at most 200 KB each. The Knowledge page lists anything left out.
 - An invalid file clears `config.json` and keeps the skills from the last good read.
 
 **Export** files:

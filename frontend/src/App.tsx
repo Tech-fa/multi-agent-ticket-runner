@@ -14,6 +14,7 @@ import { LoginPage } from './pages/Login'
 import { ConnectPage } from './pages/Connect'
 import { ProfilePage } from './pages/Profile'
 import { MyProposalsPage, ProposalsPage } from './pages/Proposals'
+import { KnowledgePage } from './pages/Knowledge'
 import { RequirementsPage } from './pages/Requirements'
 import { SettingsPage } from './pages/Settings'
 import { UsagePage } from './pages/Usage'
@@ -68,6 +69,8 @@ export default function App() {
             <Route path="/share/:code" element={<ShareBoardPage />} />
             <Route path="/projects/:id/settings" element={<SettingsPage />} />
             <Route path="/projects/:id/settings/:section" element={<SettingsPage />} />
+            <Route path="/projects/:id/knowledge" element={<KnowledgePage />} />
+            <Route path="/projects/:id/knowledge/*" element={<KnowledgePage />} />
             <Route path="/projects/:id/requirements" element={<RequirementsPage />} />
             <Route path="/projects/:id/proposals" element={<ProposalsPage />} />
             <Route path="/tickets/:key/log" element={<LogPage />} />

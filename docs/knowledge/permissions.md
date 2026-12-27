@@ -58,7 +58,7 @@ An owner answers a blocked ticket. [`tickets.py` router `requeue`](../../backend
 
 An approved member of a project:
 
-- sees the board, tickets, members, skills, GitHub panel, usage of projects they can see;
+- sees the board, tickets, members, skills, knowledge pages, GitHub panel, usage of projects they can see;
 - asks to join any project, and may leave;
 - takes jobs with `trun` for projects they belong to;
 - proposes ticket and requirement changes, imports, drafts and design changes; an owner approves them;
