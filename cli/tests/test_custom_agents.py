@@ -73,6 +73,8 @@ def test_name_and_field_errors():
         custom.validate("my-agent", {"command": ["x", "{prompt}"], "comand": ["x"]})
     with pytest.raises(custom.CustomError, match="output"):
         custom.validate("my-agent", {"command": ["x", "{prompt}"], "output": "yaml"})
+    with pytest.raises(custom.CustomError, match="too long"):
+        custom.validate("a" * 41, {"command": ["x", "{prompt}"]})
 
 
 def test_model_placeholder_dropped_without_shell():
@@ -83,6 +85,9 @@ def test_model_placeholder_dropped_without_shell():
     nasty = 'quotes "x" spaces\nand $(touch /tmp/pwned) `id`'
     argv = custom.build_argv(["agent", "{prompt}"], nasty, "")
     assert argv == ["agent", nasty]
+    kept = "ticket text that mentions {model} and {prompt}"
+    argv = custom.build_argv(["agent", "--model", "{model}", "{prompt}"], kept, "m1")
+    assert argv == ["agent", "--model", "m1", kept]
 
 
 def test_prompt_and_model_reach_the_agent_unchanged(tmp_path, monkeypatch):
@@ -90,7 +95,7 @@ def test_prompt_and_model_reach_the_agent_unchanged(tmp_path, monkeypatch):
     record = tmp_path / "argv.json"
     monkeypatch.setenv("STANDIN_MODE", "argv")
     monkeypatch.setenv("STANDIN_ARGV", str(record))
-    prompt = 'say "hi"\n$(touch pwned) `id` and spaces'
+    prompt = 'say "hi"\n$(touch pwned) `id` and spaces; keep {model}'
     model = 'mod "el"\n$(uname)'
     config.update(agent="stand-in", agents={"stand-in": {
         "command": [str(dest), "--model", "{model}", "{prompt}"],
@@ -110,7 +115,8 @@ def test_prompt_and_model_reach_the_agent_unchanged(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("folder", ["/", str(Path.home()), str(Path.home().parent),
-                                    str(config.home()), str(Path.home() / ".trun"),
+                                    str(config.home()), str(config.home() / "work"),
+                                    str(Path.home() / ".trun"),
                                     str(Path.home() / ".ssh"), str(Path.home() / ".aws")])
 def test_forbidden_state_folders(folder, tmp_path):
     why = custom.state_problem(folder, program=str(tmp_path / "bin" / "standin-agent"))

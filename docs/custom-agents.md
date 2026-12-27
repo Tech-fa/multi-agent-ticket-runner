@@ -99,7 +99,7 @@ These live only in `~/.trun/config.toml` (or `$TRUN_HOME/config.toml`), under `[
 | `pass_env` | Environment variable **names** to pass to the agent. Never values. | no | none | `["MY_AGENT_API_KEY"]` |
 | `output` | `text`, or a JSON format trun already reads: `claude`, `grok`, `cursor`, `codex`. | no | `text` | `"text"` |
 
-Names: lowercase letters, digits and dashes, not a built-in name (`claude`, `grok`, `codex`, `cursor`).
+Names: lowercase letters, digits and dashes, at most 40 characters, not a built-in name (`claude`, `grok`, `codex`, `cursor`).
 A config mistake names the field.
 
 `state` refuses `/`, the home folder or a parent of it, trun's own folder, anything on the sandbox deny

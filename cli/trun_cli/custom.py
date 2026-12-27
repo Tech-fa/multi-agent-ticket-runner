@@ -60,6 +60,8 @@ def name_problem(name: str) -> str:
     if not NAME_RE.match(name):
         return (f"The agent name {name!r} is not allowed. Use lowercase letters, digits and dashes, "
                 "and do not use a built-in name.")
+    if len(name) > 40:
+        return f"The agent name {name!r} is too long. Use 40 characters or fewer."
     return ""
 
 
@@ -176,12 +178,14 @@ def build_argv(command: list[str], prompt: str, model: str = "") -> list[str]:
             elif out and str(out[-1]).startswith("-"):
                 out.pop()
             continue
-        text = part.replace("{prompt}", prompt)
+        # Replace {model} in the template first so a prompt that contains "{model}" stays unchanged.
+        text = part
         if "{model}" in text:
             if model:
                 text = text.replace("{model}", model)
             else:
                 text = text.replace("{model}", "")
+        text = text.replace("{prompt}", prompt)
         out.append(text)
     return out
 
@@ -210,13 +214,8 @@ def state_problem(folder: str, program: str = "") -> str:
     if _is_parent(resolved, home):
         return f"{raw} is a parent of the home folder."
     for trun_home in trun_homes:
-        if resolved == trun_home or _is_parent(resolved, trun_home):
+        if resolved == trun_home or _under(resolved, trun_home) or _is_parent(resolved, trun_home):
             return f"{raw} is trun's own folder ({trun_home})."
-        if _under(trun_home, resolved) and resolved != trun_home:
-            # A folder inside TRUN_HOME that is not the job workspace is still trun's.
-            work = Path(sandbox.real(trun_home / "work"))
-            if not (_under(resolved, work) or resolved == work):
-                return f"{raw} is inside trun's own folder ({trun_home})."
     for denied in sandbox.deny_paths():
         target = Path(sandbox.real(denied))
         if resolved == target or _under(resolved, target):
