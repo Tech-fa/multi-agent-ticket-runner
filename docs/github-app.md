@@ -64,14 +64,15 @@ shows this link when the App is missing on a project's repository. A project can
 repository where the App is installed. The server then:
 
 - stores the installation;
-- reads `ticket-runner.yml`, the skills it names and its design page (`design:`, default `docs/design.html`, see
-  [design.md](design.md)) at the head of the base branch;
+- reads `ticket-runner.yml`, the skills it names, the knowledge pages (`knowledge:`, default `docs/knowledge/`)
+  and its design page (`design:`, default `docs/design.html`, see [design.md](design.md)) at the head of the
+  base branch;
 - shows both on the project's GitHub panel.
 
 Webhooks keep that copy up to date:
 
 - **installation and installation_repositories:** the App was added to or removed from a repository;
-- **push** to the base branch: the config and skills are read again on the worker's next tick;
+- **push** to the base branch: the config, skills and knowledge pages are read again on the worker's next tick;
 - **pull_request, pull_request_review, pull_request_review_comment, issue_comment, check_suite, check_run and
   status:** the pull request cache, which drives the CI gate and the review rules of the jobs API
   (docs/agents-protocol.md).

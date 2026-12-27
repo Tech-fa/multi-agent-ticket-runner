@@ -36,7 +36,7 @@ from .config import env_value
 Row = dict[str, Any]
 
 # The schema version migrate() leaves in schema_version. Raise it with a schema change.
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 # --- types: make Postgres values look like the SQLite ones the services were written for ----------------
@@ -516,6 +516,8 @@ TABLES: dict[str, str] = {
         config_error TEXT NOT NULL DEFAULT '',
         config_warnings TEXT NOT NULL DEFAULT '',
         config_checked_at TEXT NOT NULL DEFAULT '',
+        knowledge_commit TEXT NOT NULL DEFAULT '',
+        knowledge_warnings TEXT NOT NULL DEFAULT '',
         design_skipped INTEGER NOT NULL DEFAULT 0,
         design_request TEXT NOT NULL DEFAULT '',
         human_interview INTEGER NOT NULL DEFAULT 0,
@@ -620,6 +622,19 @@ TABLES: dict[str, str] = {
     )""",
     # The design page ticket-runner.yml names (design:, default docs/design.html), read from the base branch like the
     # skills. No row: the repository has no such file (or it was never read).
+    # Knowledge pages under ticket-runner.yml knowledge: (default docs/knowledge/), read from the base branch
+    # like the skills. README.md sets the list order and titles when it is there.
+    "project_knowledge_cache": f"""(
+        id {ID},
+        project_id BIGINT NOT NULL,
+        path TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        sha TEXT NOT NULL DEFAULT '',
+        size BIGINT NOT NULL DEFAULT 0,
+        content TEXT NOT NULL DEFAULT '',
+        fetched_at TEXT NOT NULL,
+        UNIQUE (project_id, path)
+    )""",
     "project_design_cache": """(
         project_id BIGINT PRIMARY KEY,
         path TEXT NOT NULL,

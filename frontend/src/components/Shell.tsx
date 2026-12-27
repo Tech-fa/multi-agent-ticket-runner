@@ -19,10 +19,11 @@ interface SideProject {
   initials: string
 }
 
-type Section = 'board' | 'requirements' | 'proposals' | 'settings' | 'new' | 'join' | 'profile' | 'connect' | 'my-proposals' | 'admin' | 'device' | 'usage' | ''
+type Section = 'board' | 'knowledge' | 'requirements' | 'proposals' | 'settings' | 'new' | 'join' | 'profile' | 'connect' | 'my-proposals' | 'admin' | 'device' | 'usage' | ''
 
 const PAGE_TITLES: Record<Section, string> = {
   board: '',
+  knowledge: '',
   requirements: '',
   proposals: '',
   settings: '',
@@ -114,6 +115,7 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
   const tabs: [Section, string, string][] = member
     ? [
         ['board', 'Board', `/projects/${projectId}/board`],
+        ['knowledge', 'Knowledge', `/projects/${projectId}/knowledge`],
         ['requirements', 'Requirements', `/projects/${projectId}/requirements`],
         ...(member.can_edit ? [['proposals', 'Proposals', `/projects/${projectId}/proposals`] as [Section, string, string]] : []),
         ['settings', 'Settings', `/projects/${projectId}/settings`],

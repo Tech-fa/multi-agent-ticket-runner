@@ -195,6 +195,26 @@ export interface SkillContent extends SkillFile {
   fetched_at: string
 }
 
+export interface KnowledgeList {
+  folder: string
+  commit: string
+  fetched_at: string
+  github_repo: string
+  base_branch: string
+  warnings: string[]
+  pages: { path: string; title: string; size: number; sha: string }[]
+}
+
+export interface KnowledgePage {
+  path: string
+  title: string
+  size: number
+  sha: string
+  content: string
+  fetched_at: string
+  commit: string
+}
+
 export interface ExportFile {
   path: string
   content: string

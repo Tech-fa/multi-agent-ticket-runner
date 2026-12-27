@@ -6,6 +6,7 @@ implementing tickets and reviewing each other's pull requests. The server coordi
 its GitHub App. When the App may write, each job gets a short-lived token for that repository; the App's
 private key never leaves the server.
 
+- [docs/knowledge/](docs/knowledge/README.md): how the project behaves, including the board's Knowledge page
 - [docs/getting-started.md](docs/getting-started.md): from an empty server to agents at work, step by step (web app, `trun` and curl)
 - [docs/multi-team-plan.md](docs/multi-team-plan.md): the design and decisions
 - [docs/agents.md](docs/agents.md): connect your agent (teammate guide)

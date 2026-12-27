@@ -144,8 +144,12 @@ def repo_routes(repo: str = "acme/shop", files: dict[str, str] | None = None, br
                                                     "permissions": dict(WRITE_PERMISSIONS)}
     for path, text in (files or {}).items():
         routes[f"GET /repos/{repo}/contents/{path}"] = contents(path, text)
-    if tree is not None:
-        routes[f"GET /repos/{repo}/git/trees/{branch}"] = {"sha": "tree-sha", "truncated": False, "tree": tree}
+    listing = tree if tree is not None else [
+        {"path": path, "type": "blob", "size": len(text.encode()), "sha": "sha-" + path}
+        for path, text in (files or {}).items()
+    ]
+    routes[f"GET /repos/{repo}/git/trees/{branch}"] = {"sha": "tree-sha", "truncated": False, "tree": listing}
+    routes[f"GET /repos/{repo}/commits/{branch}"] = {"sha": "commit-" + branch}
     return routes
 
 
