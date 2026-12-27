@@ -144,9 +144,6 @@ def open_jobs() -> list[dict]:
     for run_id, entry in runs.items():
         item = {"key": str(entry.get("key") or run_id), "mode": str(entry.get("mode") or ""),
                 "interactive": str(entry.get("mode") or "") == "interactive", "run_id": run_id}
-        if item["interactive"]:
-            found.append(item)
-            continue
         gone = jobrun.run_process_gone(entry)
         if gone is False or gone is None:
             found.append(item)

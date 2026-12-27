@@ -40,6 +40,7 @@ class FakeApi(Api):
         self.refuse_heartbeat = False
         self.refuse_log = False
         self.refuse_usage = False
+        self.refuse_session_after_report = False
         self.reported = False
 
     def _later(self) -> None:
@@ -92,7 +93,7 @@ class FakeApi(Api):
     def session(self):
         self.calls.append(("session",))
         self._later()
-        if self.refuse_after_report and self.reported:
+        if (self.refuse_after_report or self.refuse_session_after_report) and self.reported:
             raise UPDATE
         return {"signed_in": True, "user": {"login": "tester"}}
 
@@ -430,9 +431,10 @@ def test_an_agent_command_inside_a_job_never_waits(machine, monkeypatch):
                         ["trun", "report", "done", "--pr", "https://github.com/acme/shop/pull/5",
                          "--test-cmd", "npm test"])
     started = time.time()
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as caught:
         trun_main.main()
     assert time.time() - started < 5
+    assert caught.value.code == 1
 
 
 def test_two_waiting_sessions_install_once(machine, monkeypatch):
@@ -482,3 +484,135 @@ def test_two_waiting_sessions_install_once(machine, monkeypatch):
     assert not t1.is_alive() and not t2.is_alive()
     assert installs == ["trun-9.0.0-py3-none-any.whl"]
     assert restarts == ["9.0.0", "9.0.0"]
+
+
+def test_review_session_update_first_is_remembered_after_cleanup(machine, monkeypatch):
+    """Production 426: report and usage still work; GET /api/session does not."""
+    remotes = machine["tmp"] / "remotes"
+    git("--git-dir", str(remotes / "acme" / "shop.git"), "update-ref", "refs/pull/5/head", "refs/heads/main")
+    monkeypatch.setenv("FAKE_GH_PR_AUTHOR", "someone")
+    api = FakeApi()
+    api.refuse_session_after_report = True
+    pool = warm.Pool(jobrun.close_kept)
+    r = runner(api, job(kind="review", ticket={"key": "S-1", "pr_urls": ["https://github.com/acme/shop/pull/5"],
+                                               "files": []}), REPORT_REVIEW, machine)
+    r.pool = pool
+    r.run()
+    assert r.outcome == "reported review"
+    assert r.update_required is not None
+    _assert_cleaned(r.run_id)
+    pool.close()
+
+
+def test_work_once_updates_after_a_review_whose_session_call_says_update_first(machine, monkeypatch):
+    _work_ready(machine, monkeypatch)
+    remotes = machine["tmp"] / "remotes"
+    git("--git-dir", str(remotes / "acme" / "shop.git"), "update-ref", "refs/pull/5/head", "refs/heads/main")
+    monkeypatch.setenv("FAKE_GH_PR_AUTHOR", "someone")
+    fake_agent(machine["bin"], "claude", REPORT_REVIEW)
+    state = {"next": 0, "installs": []}
+
+    def next_job(self, *a, **k):
+        state["next"] += 1
+        if state["next"] == 1:
+            return job(kind="review", ticket={"key": "S-1", "pr_urls": ["https://github.com/acme/shop/pull/5"],
+                                              "files": []})
+        return None
+
+    def session(self):
+        if state["next"]:
+            raise UPDATE
+        return {"signed_in": True, "user": {"login": "tester"}}
+
+    def report_review(self, run_id, outcome, merged=False, note="", usage=None):
+        return {"run_id": run_id, "notice": "Reviewed."}
+
+    def heartbeat(self, run_id, usage=None):
+        return {"run_id": run_id, "lease_expires_at": "later"}
+
+    def log(self, run_id, lines):
+        return {"run_id": run_id}
+
+    def final_usage(self, run_id, usage):
+        return None
+
+    def github_token(self, run_id):
+        exp = datetime.now(timezone.utc) + timedelta(hours=1)
+        return {"token": "ghs_APPTOKENsentinel0123456789abcdefSECRET",
+                "expires_at": exp.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+    def file_bytes(self, url):
+        return b""
+
+    monkeypatch.setattr(Api, "next_job", next_job)
+    monkeypatch.setattr(Api, "session", session)
+    monkeypatch.setattr(Api, "report_review", report_review)
+    monkeypatch.setattr(Api, "heartbeat", heartbeat)
+    monkeypatch.setattr(Api, "log", log)
+    monkeypatch.setattr(Api, "final_usage", final_usage)
+    monkeypatch.setattr(Api, "github_token", github_token)
+    monkeypatch.setattr(Api, "file_bytes", file_bytes)
+    monkeypatch.setattr(selfupdate, "install", lambda *a, **k: state["installs"].append("9.0.0"))
+    monkeypatch.setattr(sys_module(), "argv",
+                        ["trun", "work", "--yes", "--once", "--reviews-only", "--project", "3"])
+    try:
+        trun_main.main()
+    except SystemExit:
+        pass
+    assert state["installs"] == ["9.0.0"]
+    assert config.runs() == {}
+
+
+def test_unpushed_warm_workspace_is_kept_at_start(machine):
+    ws = Workspace.create("S-crash")
+    ws.clone("acme/shop")
+    (ws.repo / "scratch.txt").write_text("wip\n")
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    (ws.root / warm.MARKER).write_text(str(dead.pid))
+    config.put_run("run_crash", {"mode": "work", "pid": dead.pid, "pid_started": "gone",
+                                 "key": "RUN-94", "workspace": str(ws.root), "lease_expires_at": _past()})
+    lines: list[str] = []
+    jobrun.clear_dead_runs(lines.append)
+    warm.remove_abandoned()
+    assert ws.root.is_dir()
+    assert "run_crash" in config.runs()
+    assert any(str(ws.root) in line for line in lines)
+
+
+def test_crashed_run_whose_lease_has_not_ended_is_left_at_start(machine):
+    ws = Workspace.create("S-lease")
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    (ws.root / warm.MARKER).write_text(str(dead.pid))
+    config.put_run("run_lease", {"mode": "work", "pid": dead.pid, "pid_started": "gone",
+                                 "key": "RUN-55", "workspace": str(ws.root), "lease_expires_at": _future()})
+    jobrun.clear_dead_runs(lambda _t: None)
+    warm.remove_abandoned()
+    assert ws.root.is_dir()
+    assert "run_lease" in config.runs()
+
+
+def test_expired_interactive_run_does_not_block_an_update(machine):
+    config.put_run("run_next", {"mode": "interactive", "key": "RUN-77", "workspace": "",
+                                "lease_expires_at": _past()})
+    assert selfupdate.open_jobs() == []
+    assert selfupdate.job_is_open() is False
+
+
+def test_other_commands_name_the_open_job_and_do_not_wait(machine, monkeypatch):
+    _work_ready(machine, monkeypatch)
+    config.put_run("run_other", {"mode": "work", "pid": os.getpid(),
+                                 "pid_started": procs.process_started(os.getpid()) or "live",
+                                 "key": "RUN-99", "workspace": "", "lease_expires_at": _future()})
+    monkeypatch.setattr(Api, "projects", lambda self: (_ for _ in ()).throw(UPDATE))
+    monkeypatch.setattr(selfupdate, "install", lambda *a, **k: (_ for _ in ()).throw(AssertionError("installed")))
+    monkeypatch.setattr(selfupdate, "wait_while_jobs_open",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("waited")))
+    monkeypatch.setattr(sys_module(), "argv", ["trun", "next", "--project", "3"])
+    started = time.time()
+    with pytest.raises(SystemExit) as caught:
+        trun_main.main()
+    assert time.time() - started < 5
+    assert caught.value.code == 1
+    assert "run_other" in config.runs()

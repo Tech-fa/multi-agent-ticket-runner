@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import threading
+from pathlib import Path
 from typing import Callable
 
 from . import config, procs
@@ -51,17 +52,49 @@ class Pool:
             self._close_one(ws)
 
 
+def _listed_workspaces() -> set[str]:
+    try:
+        runs = config.runs()
+    except OSError:
+        return set()
+    found: set[str] = set()
+    for entry in runs.values():
+        raw = str(entry.get("workspace") or "")
+        if not raw:
+            continue
+        found.add(raw)
+        try:
+            found.add(str(Path(raw).resolve()))
+        except OSError:
+            pass
+    return found
+
+
 def remove_abandoned() -> int:
     """Remove kept workspaces whose trun died without cleaning up (a crash, a power cut). Folders without the
-    marker (`--keep`, `trun next`) are never touched."""
+    marker (`--keep`, `trun next`) are never touched. A folder still named in runs.json is left for
+    clear_dead_runs, which keeps unpushed work and waits until the lease has ended."""
+    from . import jobrun
+
     count = 0
+    listed = _listed_workspaces()
     for marker in config.work_dir().glob("*/" + MARKER):
         try:
             pid = int(marker.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if pid > 1 and not _running(pid):
-            ws = Workspace(marker.parent)
+            root = marker.parent
+            try:
+                resolved = str(root.resolve())
+            except OSError:
+                resolved = str(root)
+            if str(root) in listed or resolved in listed:
+                continue
+            if root.is_dir() and jobrun.workspace_has_unpushed_work(root):
+                print(f"Kept leftover workspace with unpushed work: {root}")
+                continue
+            ws = Workspace(root)
             procs.stop_leftovers(ws.root)
             procs.remove_containers(ws.root)
             ws.remove()

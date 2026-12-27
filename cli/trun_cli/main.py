@@ -480,8 +480,8 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
         sandbox.ensure_ready(cfg, unattended=True)
     except sandbox.SandboxError as e:
         fail(str(e))
-    warm.remove_abandoned()
     jobrun.clear_dead_runs(say)
+    warm.remove_abandoned()
     try:
         projects = api.projects()
     except ApiError as e:
@@ -878,8 +878,8 @@ def _do_report(key: str, send) -> None:
     api = api_for_run(entry)
     try:
         result = send(api, run_id, entry)
-    except UpdateRequired:
-        fail(selfupdate.DEFERRED)
+    except UpdateRequired as e:
+        fail(selfupdate.deferred_message(selfupdate.open_jobs(), e.version))
     except ApiError as e:
         if e.status == 409 and entry.get("mode") == "interactive":
             finish_interactive(run_id, entry)
@@ -959,8 +959,8 @@ def heartbeat(key: str = typer.Argument("", help="The ticket key or run id (defa
     try:
         jobrun.renew_interactive(api, {**entry, "run_id": run_id})
         result = api.heartbeat(run_id)
-    except UpdateRequired:
-        fail(selfupdate.DEFERRED)
+    except UpdateRequired as e:
+        fail(selfupdate.deferred_message(selfupdate.open_jobs(), e.version))
     except ApiError as e:
         if e.status in (404, 409) and entry.get("mode") == "interactive":
             finish_interactive(run_id, entry)
@@ -977,8 +977,8 @@ def release(key: str = typer.Argument("", help="The ticket key or run id (defaul
     api = api_for_run(entry)
     try:
         result = api.release(run_id, reason)
-    except UpdateRequired:
-        fail(selfupdate.DEFERRED)
+    except UpdateRequired as e:
+        fail(selfupdate.deferred_message(selfupdate.open_jobs(), e.version))
     except ApiError as e:
         if e.status in (404, 409) and entry.get("mode") == "interactive":
             finish_interactive(run_id, entry)
@@ -1034,8 +1034,8 @@ def status() -> None:
                 if budget:
                     say(("Token budget reached: " if budget.get("exceeded") else "Token budget: ")
                         + budget_summary(budget) + f" (project {pid})")
-        except UpdateRequired:
-            say(selfupdate.DEFERRED)
+        except UpdateRequired as e:
+            say(selfupdate.deferred_message(selfupdate.open_jobs(), e.version))
         except ApiError as e:
             say(f"(could not read the server's view: {e.message})")
     last = selfupdate.last_update_line()

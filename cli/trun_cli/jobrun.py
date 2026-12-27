@@ -335,7 +335,9 @@ def download_files(api: Api, ws: Workspace, job: dict) -> list[Path]:
     for f in (job.get("ticket") or {}).get("files") or []:
         try:
             data = api.file_bytes(str(f.get("url") or ""))
-        except (ApiError, UpdateRequired):
+        except UpdateRequired:
+            raise
+        except ApiError:
             continue
         path = ws.files / (str(int(f.get("id") or 0)) + "-" + safe_filename(str(f.get("filename") or "file")))
         path.write_bytes(data)
@@ -438,7 +440,9 @@ def _command_failed(kind: str, command: str, code: int, out: str, box: sandbox.S
 def _release(api: Api, job: dict, reason: str) -> Released:
     try:
         api.release(str(job["run_id"]), reason)
-    except (ApiError, UpdateRequired):
+    except UpdateRequired:
+        raise
+    except ApiError:
         pass
     return Released(reason)
 
@@ -1039,7 +1043,7 @@ def _own_pull_request(job: dict, env: dict | None, api: Api) -> bool:
 def _session_login(api: Api) -> str:
     try:
         data = api.session()
-    except (ApiError, OSError, UpdateRequired):
+    except (ApiError, OSError):
         return ""
     user = data.get("user") if isinstance(data, dict) else None
     return str(user.get("login") or "") if isinstance(user, dict) else ""
