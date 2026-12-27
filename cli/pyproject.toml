@@ -12,6 +12,8 @@ dependencies = [
     "PyYAML>=6.0",
     # The OS keychain for the API token. trun falls back to a 0600 file when it is missing or fails.
     "keyring>=24",
+    # Verify GitHub build attestations of CLI releases. 4.6 dropped Python 3.10, which trun still supports.
+    "sigstore>=4.2,<4.6",
 ]
 
 [project.optional-dependencies]

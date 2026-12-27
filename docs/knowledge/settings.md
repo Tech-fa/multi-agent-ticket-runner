@@ -128,13 +128,14 @@ These are read by the image and release scripts, not by the running server.
 | `TRUN_TOKEN` | empty | API token, instead of the keychain. [`config.py`](../../cli/trun_cli/config.py) |
 | `TRUN_NO_KEYRING` | empty | Non-empty and not `0`: do not use the OS keychain. [`config.py`](../../cli/trun_cli/config.py) |
 | `TRUN_NO_AUTO_UPDATE` | empty | Set: do not update trun from the server. [`selfupdate.py`](../../cli/trun_cli/selfupdate.py) |
-| `TRUN_UPSTREAM_REPO` or `UPSTREAM_REPO` | `Tech-fa/multi-agent-ticket-runner` | GitHub repository whose `cli-v*` releases publish wheel checksums. [`selfupdate.py`](../../cli/trun_cli/selfupdate.py) |
 | `TRUN_MACHINE` | hostname | Machine name sent with jobs. [`cli/trun_cli/main.py`](../../cli/trun_cli/main.py) |
 | `TRUN_GIT_URL_TEMPLATE` | `https://github.com/{repo}.git` | Clone URL. Tests use a `file://` template. [`workspace.py`](../../cli/trun_cli/workspace.py) |
 | `TRUN_RUN_ID`, `TRUN_WORKSPACE` | set by trun during a job | Marks a process as inside a job; blocks self-update. [`selfupdate.py`](../../cli/trun_cli/selfupdate.py) |
 | `TRUN_JUST_UPDATED` | set by trun after an update | The version just installed. A second 426 for that same version is not retried in a loop. [`selfupdate.py`](../../cli/trun_cli/selfupdate.py) |
 | `GH_CONFIG_DIR` | set by trun for an App token | Folder of the job's short-lived GitHub token. trun never copies a leftover from the person's environment. [`cli/trun_cli/gh.py`](../../cli/trun_cli/gh.py) |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Where trun reads Claude transcripts. [`transcript.py`](../../cli/trun_cli/transcript.py) |
+
+`trusted_builds` is not an environment variable. It lives in `~/.trun/config.toml` (default `Tech-fa/multi-agent-ticket-runner`) and is set only by `trun trust`. [`selfupdate.py`](../../cli/trun_cli/selfupdate.py)
 
 `HOME`, `PATH`, `DOCKER_HOST`, `PIPX_HOME`, `PIPX_BIN_DIR` and `PIPX_LOCAL_VENVS` are the machine's own; the sandbox uses them to know what a job must not write. [`sandbox.py`](../../cli/trun_cli/sandbox.py)
 

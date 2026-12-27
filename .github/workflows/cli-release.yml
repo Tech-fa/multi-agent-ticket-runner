@@ -1,7 +1,8 @@
 name: CLI release
 
-# Publishes the trun wheel and its SHA-256 when main gets a new CLI version. trun compares a self-update against
-# that checksum when the version exists as a GitHub Release.
+# Publishes the trun wheel, its SHA-256 and a signed proof of where it was built when main gets a new CLI version.
+# trun installs a self-update only when the checksum matches and attestation.sigstore.json proves that this
+# workflow built the wheel on main. Without the proof nothing is published.
 on:
   push:
     branches: [main]
@@ -13,6 +14,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write # lets GitHub's signing service confirm which workflow is asking
+  attestations: write # saves the signed proof on GitHub
 
 jobs:
   release:
@@ -35,6 +38,17 @@ jobs:
           python3 -m pip wheel --no-deps --no-cache-dir --wheel-dir dist ./cli
           (cd dist && sha256sum trun-*-py3-none-any.whl > SHA256SUMS)
           test -f "dist/trun-${{ steps.version.outputs.cli }}-py3-none-any.whl"
+      - name: Sign where the wheel was built
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/trun-*-py3-none-any.whl
+      - name: Keep the signed proof for the release
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" dist/attestation.sigstore.json
+          test -s dist/attestation.sigstore.json
       - name: Publish the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -42,11 +56,12 @@ jobs:
         run: |
           tag="cli-v${VERSION}"
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/trun-*-py3-none-any.whl dist/SHA256SUMS --clobber
+            gh release upload "$tag" dist/trun-*-py3-none-any.whl dist/SHA256SUMS \
+              dist/attestation.sigstore.json --clobber
           else
-            gh release create "$tag" dist/trun-*-py3-none-any.whl dist/SHA256SUMS \
+            gh release create "$tag" dist/trun-*-py3-none-any.whl dist/SHA256SUMS dist/attestation.sigstore.json \
               --target "$GITHUB_SHA" \
               --latest=false \
               --title "trun ${VERSION}" \
-              --notes "SHA-256 of the wheel is in SHA256SUMS."
+              --notes "SHA-256 of the wheel is in SHA256SUMS. attestation.sigstore.json proves where it was built."
           fi
