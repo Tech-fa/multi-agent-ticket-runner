@@ -154,8 +154,8 @@ This repository has no `ticket-runner.yml`. The defaults apply: read `AGENTS.md`
 | `skills.when_relevant` | `[]` | Files the agent reads when the work touches them. Named in the brief. |
 | `knowledge` | unset | Folder or file of Markdown pages. Unset: `docs/knowledge/` when that folder is on the base branch, otherwise off. `false` turns it off. A path already saved in a file stays valid. Only `.md` files. At most 50 files of 200 KB each. [`project_config.py` `resolve_knowledge`](../../backend/ticket_runner/services/project_config.py), [`knowledge.py`](../../backend/ticket_runner/services/knowledge.py), [board.md](board.md) |
 | `setup` | `[]` | Commands `trun` runs before the agent. [`cli/trun_cli/jobrun.py`](../../cli/trun_cli/jobrun.py) |
-| `test` | unset | Test command named in the brief. Unset: the brief says the agent names its own. [`briefs.py`](../../backend/ticket_runner/services/briefs.py) |
-| `build` | `[]` | Stored. `trun` reads the list and does not run it. [`cli/trun_cli/projconf.py`](../../cli/trun_cli/projconf.py) |
+| `test` | unset | Test command named in the brief. Unset: the brief says to take the test command from `AGENTS.md`. [`briefs.py`](../../backend/ticket_runner/services/briefs.py) |
+| `build` | `[]` | Build commands named in the brief. Empty: the brief says to take the build commands from `AGENTS.md`. `trun` reads the list and does not run it. [`briefs.py`](../../backend/ticket_runner/services/briefs.py), [`cli/trun_cli/projconf.py`](../../cli/trun_cli/projconf.py) |
 | `services.up` | unset | Command to start services before the agent. [`jobrun.py`](../../cli/trun_cli/jobrun.py) |
 | `services.down` | unset | Command to stop them when `trun work` stops. |
 | `cleanup` | `[]` | Commands after the agent. [`jobrun.py`](../../cli/trun_cli/jobrun.py) |

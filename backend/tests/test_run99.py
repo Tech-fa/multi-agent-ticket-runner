@@ -223,8 +223,28 @@ def test_new_project_has_no_documents_and_export_moves_only_changed_ones(client)
     assert "docs/knowledge/cart.md" in files
     assert "docs/hours.md" in files
     assert "docs/hours.md" in files["AGENTS.md"]
+    assert "[cart.md](cart.md)" in files["docs/knowledge/README.md"]
+    assert "[hours.md](hours.md)" not in files["docs/knowledge/README.md"]
     assert "Ticket skill" not in "".join(files)
     assert not any("big-picture" in p for p in files)
+
+
+def test_old_ticket_skill_copy_is_still_the_default(client):
+    from pathlib import Path
+
+    h = sign_in(client)
+    r = client.post("/api/projects", json={"name": "Old", "key_prefix": "O"}, headers=h)
+    assert r.status_code == 201, r.text
+    pid = r.json()["project"]["id"]
+    old = Path(__file__).with_name("fixtures").joinpath("old_ticket_skill.md").read_text()
+    db = open_database()
+    save_project_document(db, pid, 0, "skill", "Ticket skill", old)
+    db.close()
+    listed = client.get(f"/api/projects/{pid}").json()["documents"]
+    assert listed[0]["default"] is True and listed[0]["can_move"] is False
+    files = {f["path"]: f["content"] for f in client.get(f"/api/projects/{pid}/export").json()["files"]}
+    assert "docs/ticket-skill.md" not in files
+    assert "Standing instructions for one ticket" not in "".join(files.values())
 
 
 def test_no_file_gives_the_defaults_in_the_job_and_the_brief(client, app_env):
@@ -252,6 +272,7 @@ def test_no_file_gives_the_defaults_in_the_job_and_the_brief(client, app_env):
     assert "Always read" in job["brief"] and "`AGENTS.md`" in job["brief"]
     assert "docs/knowledge/README.md" in job["brief"]
     assert "Take the test command from `AGENTS.md`" in job["brief"]
+    assert "Take the build commands from `AGENTS.md`" in job["brief"]
     assert cfg["knowledge"] == "docs/knowledge/"
 
 

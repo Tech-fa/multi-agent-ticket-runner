@@ -5,6 +5,7 @@ differ from the defaults. The server never writes to GitHub, so it only hands th
 
 from __future__ import annotations
 
+import hashlib
 import io
 import os
 import re
@@ -57,13 +58,21 @@ def default_big_picture() -> str:
     return "What this project is, how it is built, and the words it uses.\n".strip()
 
 
+# SHA-256 of the stripped docs/skill.md that older servers copied into "Ticket skill".
+# The file is gone; existing projects still hold that copy.
+OLD_DEFAULT_TICKET_SKILL_SHA256 = "a16f47f5df44129a72884fcbe238d6b107b6ad6d0edc8b4e4ab01c8333eaf5b0"
+
+
 def is_default_document(doc: dict) -> bool:
     """True for the two documents the server used to create: the Ticket skill and the one-line Big picture."""
     title = str(doc.get("title") or "")
     body = str(doc.get("body") or "").replace("\r\n", "\n").strip()
     role = str(doc.get("role") or "")
-    if role == "skill" and title == "Ticket skill" and body in {default_ticket_skill(), "Branch name is the ticket key. Open one pull request and report with the report command."}:
-        return True
+    if role == "skill" and title == "Ticket skill":
+        if body in {default_ticket_skill(), "Branch name is the ticket key. Open one pull request and report with the report command."}:
+            return True
+        if hashlib.sha256(body.encode("utf-8")).hexdigest() == OLD_DEFAULT_TICKET_SKILL_SHA256:
+            return True
     if role == "knowledge" and title == "Big picture" and body == default_big_picture():
         return True
     return False
@@ -160,9 +169,9 @@ def export_files(db: Connection, project: dict) -> list[dict[str, str]]:
             else:
                 agents["content"] = agents["content"].rstrip() + "\n\n## Knowledge\n\n" + links
         readme = next((f for f in files if f["path"] == "docs/knowledge/README.md"), None)
-        if readme is not None:
+        if readme is not None and moved_knowledge:
             listing = "".join("| [" + p.rsplit("/", 1)[-1] + "](" + p.rsplit("/", 1)[-1] + ") | moved from saved documents |\n"
-                              for p in extra)
+                              for p in moved_knowledge)
             readme["content"] = readme["content"].rstrip() + "\n" + listing
 
     differing = _differing_config(project, skill_bodies)

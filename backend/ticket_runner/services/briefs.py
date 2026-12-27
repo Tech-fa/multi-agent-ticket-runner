@@ -173,6 +173,8 @@ def rules_block(key: str, base: str, config: dict, ticket: dict | None = None) -
     build = [str(c) for c in config.get("build") or []]
     if build:
         skill_rule += "- The project must build. Run " + "; ".join("`" + c + "`" for c in build) + " and fix every error before you push.\n"
+    else:
+        skill_rule += "- Take the build commands from `AGENTS.md`. Run them and fix every error before you push.\n"
     test_rule = ("- Run the project's tests: `" + test + "`. Put it under `## Testing` and pass it as `--test-cmd`."
                  if test else
                  "- Take the test command from `AGENTS.md`. Use the project's real test suite (not `true` or `echo`), "
