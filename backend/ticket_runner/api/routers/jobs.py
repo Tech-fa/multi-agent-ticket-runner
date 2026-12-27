@@ -63,9 +63,10 @@ lease you keep with heartbeats: a merge first (no agent needed), then reviews an
 same job. 204 when there is nothing to do. When your token budget is reached only merges are handed out (else
 429). See docs/agents-protocol.md."""))
 async def jobs_next(request: Request, db: Connection = Db):
-    """{machine, agent, kinds?, project_id?, interactive?, can?, model?, review_model?} -> 200 job, or 204 when there
-    is nothing to do, or 429 {error, reason: "budget", budget} (with Retry-After) when the user's token budget is
-    reached and there is no merge job (merges use no tokens)."""
+    """{machine, agent, kinds?, project_id?, interactive?, can?, model?, review_model?, usage_limit_until?} -> 200 job,
+    or 204 when there is nothing to do, or 429 {error, reason: "budget", budget} (with Retry-After) when the user's
+    token budget is reached and there is no merge job (merges use no tokens). usage_limit_until is the local reset
+    time of this agent's own usage limit; the board shows the machine as waiting until then."""
     from ...services.jobs import KINDS, BudgetExceeded, next_job
 
     body, _ = await read_body(request)
@@ -84,7 +85,7 @@ async def jobs_next(request: Request, db: Connection = Db):
     try:
         job = _call(next_job, db, user_of(request), text(body, "machine"), text(body, "agent"),
                     kinds if kinds is not None else KINDS, project_id, None, interactive, can,
-                    text(body, "model"), text(body, "review_model"))
+                    text(body, "model"), text(body, "review_model"), text(body, "usage_limit_until"))
     except BudgetExceeded as e:
         return _budget_reached(e)
     if job is None:
@@ -147,7 +148,10 @@ async def jobs_release(run_id: str, request: Request, db: Connection = Db):
     from ...services.jobs import release
 
     body, _ = await read_body(request)
-    return ok(_call(release, db, user_of(request), run_id, text(body, "reason"), _usage(body)))
+    usage_limit = body.get("usage_limit", False)
+    if not isinstance(usage_limit, bool):
+        raise ValueError("usage_limit must be true or false.")
+    return ok(_call(release, db, user_of(request), run_id, text(body, "reason"), _usage(body), None, usage_limit))
 
 
 @router.post("/jobs/{run_id}/report", summary="Report a job's result", response_model=s.ReportOut,

@@ -1541,6 +1541,7 @@ button.link:hover { background: none; color: var(--accent-text); }
 .agents-count { color: var(--muted); }
 .agents-active { color: var(--ok); font-weight: 650; }
 .agents-limited { color: var(--danger); }
+.agents-waiting, .agents-usage_limit { color: var(--danger); }
 .review-wait { margin: 0; color: var(--muted); font-size: 0.9375rem; }
 
 /* After later font: inherit rules, so phone fields stay at 16px and iPhones do not zoom. */

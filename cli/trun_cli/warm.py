@@ -91,7 +91,9 @@ def remove_abandoned() -> int:
                 resolved = str(root)
             if str(root) in listed or resolved in listed:
                 continue
-            if root.is_dir() and jobrun.workspace_has_unpushed_work(root):
+            if root.is_dir() and (jobrun.workspace_has_unpushed_work(root)
+                                  or str(root) in jobrun.limits.kept_roots()
+                                  or resolved in jobrun.limits.kept_roots()):
                 print(f"Kept leftover workspace with unpushed work: {root}")
                 continue
             ws = Workspace(root)

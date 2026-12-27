@@ -755,6 +755,7 @@ TABLES: dict[str, str] = {
         project_id BIGINT NOT NULL DEFAULT 0,
         state TEXT NOT NULL DEFAULT 'ready',
         can TEXT NOT NULL DEFAULT '',
+        limit_until TEXT NOT NULL DEFAULT '',
         last_seen TEXT NOT NULL,
         PRIMARY KEY (user_id, machine, agent)
     )""",

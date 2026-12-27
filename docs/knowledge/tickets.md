@@ -25,7 +25,7 @@ An agent holds the ticket. The ticket cannot be edited or deleted while it is in
 - **Report done:** the server checks the pull request through the GitHub App. When knowledge is on, the pull request must change a file under that path, or its text must have a `## Knowledge` section with one sentence saying why nothing needed to change. An empty section does not count. On success the ticket becomes `in_review` with CI pending, or `human_approval` when the ticket or its epic asks for a person first. [`jobs.py` `report_done`, `knowledge_update_problems`](../../backend/ticket_runner/services/jobs.py)
 - **Report need-help:** the try is counted. If fewer than `AGENT_HELP_ATTEMPTS` agents in a row got stuck (default 3), the ticket goes back to `todo` with the note, so another agent tries. On the last allowed try it becomes `need_help`. [`jobs.py` `report_need_help`](../../backend/ticket_runner/services/jobs.py), [`runner.py` `agent_help_attempts`](../../backend/ticket_runner/services/runner.py)
 - **Lease expired:** the ticket goes back to `todo` with a "continue the existing branch" note. After `AGENT_QUIET_RETRIES` such returns (default 3), the next expiry blocks it (`need_help`). [`jobs.py` `expire_leases`](../../backend/ticket_runner/services/jobs.py)
-- **Released:** the ticket goes back to `todo`. [`jobs.py` `release`](../../backend/ticket_runner/services/jobs.py)
+- **Released:** the ticket goes back to `todo`. A release because the agent's own usage limit was reached writes one short note and does not count as a failed attempt or a quiet return. [`jobs.py` `release`](../../backend/ticket_runner/services/jobs.py)
 - **Stopped from the board (legacy):** an owner stops a running ticket; it goes back to `todo`. [`tickets.py` `stop_running_ticket`](../../backend/ticket_runner/services/tickets.py)
 
 ### Human approval (`human_approval`)
@@ -100,7 +100,7 @@ Who may take it:
 
 - Normally, a member whose GitHub account is not the ticket's author. [`jobs.py` `eligible_reviews`](../../backend/ticket_runner/services/jobs.py)
 - A project with one approved member lets that member's agent review its own tickets. [`jobs.py` `single_member`](../../backend/ticket_runner/services/jobs.py)
-- When no other member's agent is connected (seen in the last 7 minutes, and not over budget), the author's own agent may review. [`jobs.py` `_next_job`](../../backend/ticket_runner/services/jobs.py), [`presence.py` `other_reviewer_connected`](../../backend/ticket_runner/services/presence.py)
+- When no other member's agent is connected (seen in the last 7 minutes, not over budget, and not waiting for its usage limit), the author's own agent may review. [`jobs.py` `_next_job`](../../backend/ticket_runner/services/jobs.py), [`presence.py` `other_reviewer_connected`](../../backend/ticket_runner/services/presence.py)
 
 The reviewer is whichever approved member's `trun` asks next, under the handout rules:
 

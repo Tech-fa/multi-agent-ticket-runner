@@ -216,8 +216,8 @@ class FakeApi:
         self.lines += list(lines)
         return {"run_id": run_id}
 
-    def release(self, run_id, reason, usage=None):
-        self.calls.append(("release", run_id, reason, usage))
+    def release(self, run_id, reason, usage=None, usage_limit=False):
+        self.calls.append(("release", run_id, reason, usage, usage_limit))
         return {"run_id": run_id}
 
     def report_need_help(self, run_id, note, usage=None):

@@ -589,6 +589,8 @@ class JobsNextIn(BaseModel):
         "The model this agent will use for implement and draft jobs. Shown on the ticket while the job runs."))
     review_model: Optional[str] = Field(None, max_length=100, description=(
         "The model this agent will use for review jobs. Falls back to model. Shown on the ticket while reviewing."))
+    usage_limit_until: Optional[str] = Field(None, max_length=40, description=(
+        "When this agent's own usage limit resets (ISO local time). The board shows the machine as waiting until then."))
 
 
 class JobOut(_Doc):
@@ -639,6 +641,8 @@ class UsageOut(BaseModel):
 class ReleaseIn(BaseModel):
     reason: Optional[str] = None
     usage: Optional[UsageIn] = None
+    usage_limit: Optional[bool] = Field(False, description=(
+        "True when the agent hit its own usage limit. The ticket note is the short reason, and attempt counts stay."))
 
 
 class RunNotice(BaseModel):

@@ -85,7 +85,7 @@ trun can                                 # optional: show what it found, or set 
 | `trun can [browser] [desktop] [mobile] \| --none \| --auto` | What the agent on this machine can do for a hands-on review test. A ticket can need a browser, a desktop app or a mobile simulator to be tested; its review is offered only to a machine that can. With no `can` in config.toml, `trun work` and `trun next` ask the agent which MCP servers it has (about 15 s, no prompt) and add `browser` when a connected server can open a page and click, or is a known browser server such as `chrome-devtools` or `playwright` when the actions cannot be listed. A person's `can` always wins. `--none`: none of them. `--auto`: remove `can` and find a browser again. No arguments: show the current answer and whether it was found by itself or set here. Desktop and mobile stay manual: set the whole list. |
 | `trun agent claude\|grok\|codex [--bin PATH] [--model NAME] [--review-model NAME] [--show] [--list-models] [--yes]` | Sets the default agent and checks its binary. `--model` is used for implement and draft jobs; `--review-model` for reviews (falls back to `--model`). Pass an empty value (`--model ""`) to clear. `--show` prints the command line trun uses (and a separate line for reviews when the model differs). `trun agent grok --list-models` lists Grok Build model names. The first time on a machine it shows the unattended-permissions warning (below) and asks you to confirm. A machine already set to the old Cursor agent keeps working; run `trun agent grok` to move it. `trun agent NAME` also chooses a custom agent already saved in config.toml. |
 | `trun agent add NAME` / `list` / `remove NAME` / `test [NAME]` | Add, list, remove or test a custom coding agent. Settings come only from this machine's config.toml. See [docs/custom-agents.md](../docs/custom-agents.md). |
-| `trun work [--project ID\|slug\|name] [--tickets-only\|--reviews-only] [--at-a-time N] [--once] [--keep] [--yes]` | The loop (below). Without `--project`, trun asks which project this session is for (or picks the only one). `--tickets-only` takes implementations, drafts and merges; `--reviews-only` reviews and merges. `--keep` gives each job a workspace of its own and keeps it, for debugging. `--yes` accepts the unattended-permissions warning without asking (for a service). |
+| `trun work [--project ID\|slug\|name] [--tickets-only\|--reviews-only] [--at-a-time N] [--once] [--keep] [--yes] [--ignore-limit]` | The loop (below). Without `--project`, trun asks which project this session is for (or picks the only one). `--tickets-only` takes implementations, drafts and merges; `--reviews-only` reviews and merges. `--keep` gives each job a workspace of its own and keeps it, for debugging. `--yes` accepts the unattended-permissions warning without asking (for a service). `--ignore-limit` tries a job now even if this agent's usage limit is paused. |
 | `trun approve <project> [--yes]` / `trun approve --list` | Show a project's `requires`, `setup`, `services` and `cleanup` (and the difference from the commands already approved) and ask before they may run on this machine. `--yes` records the approval without asking, for a service setup. `--list` shows what is approved. |
 | `trun next [--project ID\|slug\|name]` | Interactive: claims one job, prepares the workspace exactly like `work`, prints the brief and the workspace path, and exits. Your own agent session does the work. When the App may write, it prints `export GH_CONFIG_DIR=…` for that job's token folder. Exit code 3 when your token budget is reached (below). |
 | `trun report done --pr URL --test-cmd CMD [--test-output-file F] [--usage-input N --usage-output N]` | The pull request is ready. The server checks it on GitHub. |
@@ -94,7 +94,7 @@ trun can                                 # optional: show what it found, or set 
 | `trun report draft --answer-file F` | A requirement draft's JSON answer. |
 | `trun heartbeat [KEY]` | Extends the lease of an interactive job. |
 | `trun release [KEY] --reason "…"` | Gives a job back: the ticket returns to the queue with its branch and pull request. |
-| `trun status` | The agent on this machine (program, version, signed in or not), then your token budget for this period and the open runs: lease, workspace, the last log lines. |
+| `trun status` | The agent on this machine (program, version, signed in or not), a usage-limit pause if one is on, then your token budget for this period and the open runs: lease, workspace, the last log lines. |
 | `trun propose ticket --title … [--body-file F] [--bug-of KEY] [--reason …]` | A new ticket. |
 | `trun propose edit KEY --field value … [--field-file F]` | Changes fields of a ticket. trun reads the ticket's form (`GET /api/tickets/KEY`), merges your fields over it, and sends it. `--description-file notes.md` reads a field from a file. |
 | `trun propose requirement --text … [--kind …] [--priority …] [--id …] [--edit ID]` | A new requirement, or a change to one. |
@@ -199,7 +199,9 @@ Each job:
    continue the existing branch and pull request"), and stops one running longer than `max_minutes` (default 60,
    or the ticket's own limit) and reports need-help with the last log lines. A lost lease (heartbeat 404/409)
    stops the agent.
-5. **When the agent exits**: if it ran `trun report …`, done. Otherwise exit 0 releases the job ("the agent ended
+5. **When the agent exits**: if it ran `trun report …`, done. If the agent program reported its own usage limit
+   (session, weekly, or another plan limit), trun gives the job back once with a short note, keeps the work, and
+   pauses that agent (see **The agent's usage limit** below). Otherwise exit 0 releases the job ("the agent ended
    without reporting"); another exit code releases it with the tail of the log. After a report, the final usage
    totals are sent (`POST /api/jobs/{run}/usage`), since the agent's last turn comes after its report.
 6. **Cleanup, always**: the config's `cleanup`; then every process left in the agent's
@@ -214,6 +216,35 @@ Each job:
 `trun report …` run by the agent inside a `trun work` job does not call the server itself: it hands the call to
 the running `trun work` through `relay/` in the workspace. That trun adds the usage it measured, sends it, and
 knows the job was reported.
+
+## The agent's usage limit
+
+When Claude Code, Codex or Grok Build reports that **this account** cannot continue (for example Claude's 5-hour
+session limit), `trun work` notices. A short "too many requests" or "overloaded" error is not this limit: the agent
+retries those itself. The same words in a ticket, in code, in a tool result or in a normal answer do not pause trun.
+
+It gives the job back once. Unfinished implement work is committed on the ticket branch with an "unfinished"
+message and pushed. A draft has no ticket branch, so the workspace is kept, and the next run of that draft
+continues there. If the unfinished implement work cannot be pushed, the workspace is kept the same way.
+A review of someone else's pull request is never pushed. The ticket note is one short line, such as "Claude's
+session limit was reached on laptop. The work so far is on the branch." Attempt counts do not change.
+
+`trun work` then takes no job that uses this agent until the reset, and says: "Claude's session limit is reached.
+It resets at 15:00. Continuing then." Times are local, with the date when it is not today. Merge jobs use no
+agent and still run. Every `trun work` on this machine that uses the same agent waits together. Another agent is
+not affected. When the limit is one model only and `review_model` is another model, jobs for the other model may
+continue. After the reset, trun starts again by itself, with a small random delay. If the reset time is unknown,
+it tries again after 15 minutes, then waits longer each time, up to 1 hour. Ctrl-C stops at once. `trun status`
+shows the pause. `trun work --ignore-limit` tries now, for someone who bought more usage.
+
+This is not ticket runner's weekly token budget. That budget is set on the project, counts tokens ticket runner
+has recorded, and already pauses implement, review and draft jobs on that project while merges still run. The
+agent's own usage limit is the coding agent's account limit on this machine.
+
+`when_limited` in `config.toml` is `"wait"` by default. Set it to the name of another agent installed here
+(`claude`, `grok`, `codex`, or a custom agent added with `trun agent add`) to use that agent until the reset.
+trun never switches unless you set this: the other agent can cost money on another account. The board records
+the agent that really ran each job.
 
 ## `trun next` (interactive)
 
@@ -246,6 +277,7 @@ sandbox = "auto"            # auto | required | off. auto (default): use the san
 # sandbox_write = ["/path"] # extra paths the sandbox may write
 auto_update = "ask"         # ask | on | off. Whether this server may replace trun on this machine
 trusted_builds = "Tech-fa/multi-agent-ticket-runner"  # GitHub owner/repo whose signed CLI releases this machine installs
+when_limited = "wait"       # wait, or the name of another agent set up on this machine
 
 [agents.claude]
 bin = "/opt/homebrew/bin/claude"   # default: found on PATH
@@ -268,7 +300,8 @@ The API token is not in this file. It is in the OS keychain (service `trun`, use
 keychain works, in `~/.trun/credentials` with mode 0600. `TRUN_TOKEN` overrides both.
 
 Other files: `runs.json` (open runs), `skips.json` (projects skipped for missing prerequisites or unapproved
-commands), `approved.json` (the hash of each project's approved commands, per server), `work/`, `mirrors/`.
+commands), `approved.json` (the hash of each project's approved commands, per server), `limits.json` (this
+machine's usage-limit pause per agent: kind and reset time only), `work/`, `mirrors/`.
 
 ## How each agent is driven
 

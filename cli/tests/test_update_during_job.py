@@ -78,7 +78,7 @@ emit({"type": "result", "result": "ok"})
         state["reported"].set()
         return {"run_id": run_id, "notice": "In review."}
 
-    def release(self, run_id, reason, usage=None):
+    def release(self, run_id, reason, usage=None, usage_limit=False):
         return {"run_id": run_id, "notice": "Released."}
 
     def github_token(self, run_id):

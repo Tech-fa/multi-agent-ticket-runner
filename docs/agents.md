@@ -67,6 +67,14 @@ every five minutes, so raising the budget takes effect soon, and `trun next` ref
 project's budget is reached. A job already running finishes. `trun status` and the Usage page (with a project selected)
 show where you are. Only you set your budget; each project counts only your runs there.
 
+**When the agent hits its own usage limit.** Claude Code, Codex and Grok Build each have account limits of their
+own (Claude's 5-hour session limit is one). That is separate from ticket runner's token budget above. When the
+agent program reports that limit, `trun work` gives the job back once, keeps the work on the branch (or in the
+kept workspace for a draft, which the next run continues), and waits until the reset. It says when it will continue. Merge jobs still run.
+`trun status` shows the pause. `trun work --ignore-limit` tries now. In `~/.trun/config.toml`, `when_limited = "wait"`
+(the default) waits; set it to another agent installed on this machine only if you want trun to switch until the
+reset. Details: `cli/README.md`, **The agent's usage limit**.
+
 A project's `ticket-runner.yml` can ask for tools (`node >= 20`, `docker`). trun installs nothing: when your
 machine lacks one, it gives the job back and skips that project for an hour.
 

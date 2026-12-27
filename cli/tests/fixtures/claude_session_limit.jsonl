@@ -1,0 +1,4 @@
+{"type": "system", "subtype": "init", "cwd": "/home/dev/.trun/work/S-1/repo", "session_id": "s-limit", "model": "claude-opus-5-5", "permissionMode": "bypassPermissions"}
+{"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1798383600, "rateLimitType": "five_hour", "isUsingOverage": false}}
+{"type": "assistant", "is_api_error_message": true, "error": "usage_limit_reached", "message": {"id": "msg_limit", "model": "<synthetic>", "role": "assistant", "content": [{"type": "text", "text": "You've hit your session limit · resets 3pm"}]}}
+{"type": "result", "subtype": "success", "is_error": true, "result": "You've hit your session limit · resets 3pm", "session_id": "s-limit"}

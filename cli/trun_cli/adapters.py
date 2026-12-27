@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import limits
 from .log_scrub import scrub_host_paths
 
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
@@ -102,6 +103,7 @@ class Adapter:
     def __init__(self) -> None:
         self.usage: dict[str, Any] = {k: 0 for k in USAGE_KEYS}
         self.usage.update({"cost_usd": None, "model": "", "source": "unavailable"})
+        self.limit: limits.UsageLimit | None = None
 
     # --- the command ----------------------------------------------------------------------------------------
 
@@ -223,10 +225,18 @@ class ClaudeAdapter(Adapter):
             return [line.rstrip("\n")] if line.strip() else []
         kind = event.get("type")
         out: list[str] = []
+        found = limits.claude_from_event(event)
+        if found is not None:
+            if self.limit is None:
+                self.limit = found
+            elif self.limit.resets_at is None and found.resets_at is not None:
+                self.limit.resets_at = found.resets_at
         if kind == "system" and event.get("subtype") == "init":
             model = str(event.get("model") or "")
             if model and not self.usage["model"]:
                 self.usage["model"] = model
+            return []
+        if kind == "rate_limit_event" or (kind == "system" and event.get("subtype") == "api_retry"):
             return []
         if kind == "assistant":
             message = event.get("message") if isinstance(event.get("message"), dict) else {}
@@ -239,8 +249,11 @@ class ClaudeAdapter(Adapter):
                     texts.append(str(part["text"]))
                 elif part.get("type") == "tool_use":
                     out.append(tool_line(str(part.get("name") or "Tool"), _short_args(part.get("input"))))
+            program_error = bool(event.get("is_api_error_message") or event.get("error"))
             if texts:
-                out.insert(0, assistant_line("\n".join(texts)))
+                joined = "\n".join(texts)
+                # A message the program wrote for an error is a note, not the model's work.
+                out.insert(0, joined if program_error else assistant_line(joined))
             return out
         if kind == "result":
             self._count_result(event)
@@ -431,7 +444,15 @@ class GrokAdapter(CursorAdapter):
 
     def feed(self, line: str) -> list[str]:
         event = _loads(line)
-        if event is not None and event.get("type") == "tool_call" and event.get("subtype") == "started":
+        if event is None:
+            return [line.rstrip("\n")] if line.strip() else []
+        found = limits.grok_from_event(event)
+        if found is not None:
+            self.limit = found
+        if event.get("type") == "error":
+            text = str(event.get("message") or "").strip()
+            return [text] if text else []
+        if event.get("type") == "tool_call" and event.get("subtype") == "started":
             call = event.get("tool_call") if isinstance(event.get("tool_call"), dict) else {}
             body = call.get("function")
             if isinstance(body, dict):
@@ -529,10 +550,19 @@ class CodexAdapter(Adapter):
             if kind == "item.completed" and itype == "file_change":
                 paths = [scrub_host_paths(str(c.get("path"))) for c in item.get("changes") or [] if isinstance(c, dict)]
                 return [tool_line("edit", {"path": ", ".join(paths)[:500]})] if paths else []
+            if kind == "item.completed" and itype == "error":
+                text = str(item.get("message") or "").strip()
+                found = limits.codex_from_text(text)
+                if found is not None:
+                    self.limit = found
+                return [("Codex error: " + text)] if text else []
             return []
         if kind in ("error", "turn.failed"):
             err = event.get("error") if isinstance(event.get("error"), dict) else {}
             text = str(event.get("message") or err.get("message") or "").strip()
+            found = limits.codex_from_text(text)
+            if found is not None:
+                self.limit = found
             return [("Codex error: " + text)] if text else []
         return []
 
@@ -620,6 +650,8 @@ class CustomAdapter(Adapter):
         if self._inner is not None:
             chat = self._inner.feed(line)
             self.usage = self._inner.usage
+            if self._inner.limit is not None:
+                self.limit = self._inner.limit
             return chat
         text = line.rstrip("\n")
         return [text] if text.strip() else []

@@ -46,7 +46,7 @@ class FakeApi(Api):
         self.calls.append(("log", run_id, lines))
         return {"run_id": run_id}
 
-    def release(self, run_id, reason, usage=None):
+    def release(self, run_id, reason, usage=None, usage_limit=False):
         self.calls.append(("release", run_id, reason, usage))
         return {"run_id": run_id, "notice": "Released."}
 

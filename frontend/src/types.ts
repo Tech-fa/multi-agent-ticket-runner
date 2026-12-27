@@ -403,10 +403,12 @@ export interface ProjectAgent {
   login: string
   machine: string
   agent: string
-  /** active: holds a job here; idle: waiting for work; limited: its owner's token budget is reached. */
-  state: 'active' | 'idle' | 'limited'
+  /** active: holds a job here; idle: waiting for work; limited: its owner's token budget is reached;
+      usage_limit: waiting for the agent's own usage limit. */
+  state: 'active' | 'idle' | 'limited' | 'usage_limit'
   jobs: { kind: string; key: string }[]
   last_seen: string
+  limit_until?: string
 }
 
 export interface ProjectAgents {
@@ -414,6 +416,7 @@ export interface ProjectAgents {
   active: number
   idle: number
   limited: number
+  waiting?: number
   agents: ProjectAgent[]
 }
 

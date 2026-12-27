@@ -60,7 +60,7 @@ class FakeApi(Api):
         self._later()
         return {"run_id": run_id}
 
-    def release(self, run_id, reason, usage=None):
+    def release(self, run_id, reason, usage=None, usage_limit=False):
         self.calls.append(("release", run_id, reason))
         self._later()
         return {"run_id": run_id, "notice": "Released."}
