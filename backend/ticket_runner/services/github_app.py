@@ -331,8 +331,16 @@ class GitHubApp:
         params = {"recursive": "1"} if recursive else None
         data = self._call("GET", f"/repos/{owner}/{repo}/git/trees/{ref}", installation_id, params)
         entries = [{"path": str(e.get("path") or ""), "type": str(e.get("type") or ""), "sha": str(e.get("sha") or ""),
-                    "size": int(e.get("size") or 0)} for e in (data.get("tree") or []) if isinstance(e, dict)]
+                    "size": int(e.get("size") or 0), "mode": str(e.get("mode") or "")}
+                   for e in (data.get("tree") or []) if isinstance(e, dict)]
         return {"sha": str(data.get("sha") or ""), "truncated": bool(data.get("truncated")), "entries": entries}
+
+    def commit_sha(self, installation_id: int, owner: str, repo: str, ref: str) -> str:
+        """The commit sha of a branch or other ref, or '' when GitHub does not have it."""
+        data = self._get_or_none(f"/repos/{owner}/{repo}/commits/{ref}", installation_id)
+        if not isinstance(data, dict):
+            return ""
+        return str(data.get("sha") or "")
 
     def user_permission(self, installation_id: int, owner: str, repo: str, login: str) -> str:
         """The GitHub user's access to the repository: admin, write, read or none. Only needs the Metadata (read)

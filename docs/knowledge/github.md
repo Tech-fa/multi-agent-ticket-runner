@@ -10,7 +10,7 @@ Using an installation token for that repository, the server reads:
 
 - whether the App is installed, and the installation's permissions; [`github_app.py` `find_installation`](../../backend/ticket_runner/services/github_app.py)
 - repository metadata (default branch, private, archived); [`github_app.py` `repo_info`](../../backend/ticket_runner/services/github_app.py)
-- file contents and the git tree, to load `ticket-runner.yml`, the skill files it names, the design page, and CODEOWNERS; [`github_app.py` `file_contents`, `tree`](../../backend/ticket_runner/services/github_app.py), [`project_config.py` `refresh_project_config`](../../backend/ticket_runner/services/project_config.py)
+- file contents and the git tree, to load `ticket-runner.yml`, the skill files it names, the knowledge pages (`knowledge:`, default `docs/knowledge/`), the design page, and CODEOWNERS; [`github_app.py` `file_contents`, `tree`](../../backend/ticket_runner/services/github_app.py), [`project_config.py` `refresh_project_config`](../../backend/ticket_runner/services/project_config.py), [`knowledge.py`](../../backend/ticket_runner/services/knowledge.py)
 - a person's permission on the repository (admin, write, read or none); [`github_app.py` `user_permission`](../../backend/ticket_runner/services/github_app.py)
 - a pull request, its files, reviews, review comments and issue comments; [`github_app.py`](../../backend/ticket_runner/services/github_app.py)
 - review decision and requested reviewers (GraphQL); [`github_app.py` `pull_request_review_decision`](../../backend/ticket_runner/services/github_app.py)
@@ -46,6 +46,6 @@ The server checks every report by reading GitHub through the App. It does not ta
 
 A project can only be linked to a repository where the App is installed. After the link, the server reads `ticket-runner.yml` at the head of the base branch. Webhooks and the worker's poll keep that copy up to date. [`github_sync.py`](../../backend/ticket_runner/services/github_sync.py), [`project_config.py`](../../backend/ticket_runner/services/project_config.py)
 
-The same read of the base branch decides whether to add the first ticket that writes `AGENTS.md` and `docs/knowledge/` (see [tickets.md](tickets.md)). The GitHub panel shows *Agents have no description of this project* when those files are missing.
+The same read of the base branch decides whether to add the first ticket that writes `AGENTS.md` and `docs/knowledge/` (see [tickets.md](tickets.md)). The Knowledge tab and the GitHub panel show *Agents have no description of this project* when those files are missing.
 
 Setup of the App itself: [docs/github-app.md](../github-app.md).

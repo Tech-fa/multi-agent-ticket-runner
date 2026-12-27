@@ -20,7 +20,7 @@ const steps = [
     glyph: 'prompt' as const,
     colors: ['#ff4f2e', '#14279b'] as const,
     title: 'Free agents pick them up',
-    text: 'Everyone runs their own Claude Code, Cursor or Codex. Each agent takes the next ticket and opens a pull request.',
+    text: 'Everyone runs their own Claude Code, Grok Build or Codex. Each agent takes the next ticket and opens a pull request.',
   },
   {
     glyph: 'review' as const,
@@ -219,7 +219,7 @@ export function LoginPage() {
             <CommandLine command="trun agent claude --model NAME" />
             <CommandLine command={'trun work --project "name"'} />
             <p className="fine">
-              Use <code>cursor</code> or <code>codex</code> in place of <code>claude</code>. You need Python 3.10 or newer,
+              Use <code>grok</code> or <code>codex</code> in place of <code>claude</code>. You need Python 3.10 or newer,
               git, and the GitHub CLI signed in. The agent works without asking for permission at each step;{' '}
               <code>trun</code> explains this and asks you to agree first.
             </p>

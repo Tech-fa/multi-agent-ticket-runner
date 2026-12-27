@@ -3,8 +3,9 @@
 The file sits at the repository root and is changed through pull requests. `trun` reads it from its clone. The
 server reads it through the GitHub App at the base branch head (refresh_project_config) to show it on the
 project tab and to refuse work for a project whose file is invalid. The skill files it names are cached in
-project_skill_cache so the project tab can show them, and the design page (`design:`, default docs/design.html)
-in project_design_cache so the board can show it and gate work on it (services/design.py).
+project_skill_cache so the project tab can show them, the knowledge pages (`knowledge:`, default docs/knowledge/)
+in project_knowledge_cache so the board can show them (services/knowledge.py), and the design page (`design:`,
+default docs/design.html) in project_design_cache so the board can show it and gate work on it (services/design.py).
 
 A missing file means the defaults: read AGENTS.md, no setup, and no test command (the agent names its own).
 """
@@ -26,6 +27,7 @@ SKILL_MAX_FILES = 50
 SKILL_MAX_BYTES = 512 * 1024
 DESIGN_DEFAULT_PATH = "docs/design.html"
 DESIGN_MAX_BYTES = 1024 * 1024
+KNOWLEDGE_DEFAULT_PATH = "docs/knowledge/"
 REQUIRE_OPS = (">=", "<=", "==", "!=", ">", "<")
 _REQUIRE_RE = re.compile(r"\s*([A-Za-z0-9][A-Za-z0-9._+-]*)\s*(?:([<>=!~^]+)\s*(\S+))?\s*")
 _VERSION_RE = re.compile(r"[0-9][0-9A-Za-z.+-]*")
@@ -148,11 +150,19 @@ class ProjectConfig(_Strict):
     review: Review = Field(default_factory=Review)
     # The project's design page: one self-contained HTML file that is the reference for every UI change.
     design: str = DESIGN_DEFAULT_PATH
+    # Folder of Markdown pages the board shows as Knowledge. Default docs/knowledge/.
+    knowledge: str = KNOWLEDGE_DEFAULT_PATH
 
     @field_validator("design", mode="after")
     @classmethod
     def _design(cls, v: str) -> str:
         return _repo_path(v)
+
+    @field_validator("knowledge", mode="after")
+    @classmethod
+    def _knowledge(cls, v: str) -> str:
+        path = _repo_path(v[:-1] if isinstance(v, str) and v.endswith("/") else v)
+        return path + "/"
 
     @field_validator("requires", mode="before")
     @classmethod
@@ -426,6 +436,11 @@ def refresh_project_config(db: Connection, project: dict, client: Any) -> dict[s
             store(sha, "", str(e), [])
             return {"ok": False, "error": str(e), "sha": sha, "skills": 0, "warnings": []}
         skills, warnings = fetch_skills(client, installation_id, owner, name, ref, config)
+        from .knowledge import fetch_knowledge
+
+        pages, knowledge_warnings, knowledge_commit, knowledge_known = fetch_knowledge(
+            client, installation_id, owner, name, ref, config)
+        warnings += knowledge_warnings
         design, design_warning, design_known = fetch_design(client, installation_id, owner, name, ref, config)
         if design_warning:
             warnings.append(design_warning)
@@ -450,6 +465,10 @@ def refresh_project_config(db: Connection, project: dict, client: Any) -> dict[s
                 {"p": project_id, "path": s["path"], "sha": s["sha"], "size": s["size"], "content": s["content"],
                  "kind": s["kind"], "now": now},
             )
+        if knowledge_known:
+            from .knowledge import store_knowledge
+
+            store_knowledge(db, project_id, pages, knowledge_warnings, knowledge_commit)
         if design_known:
             db.execute("DELETE FROM project_design_cache WHERE project_id = :id", {"id": project_id})
         if design is not None:

@@ -29,7 +29,7 @@ GitHub posts to `/api/github/webhook`. The `X-Hub-Signature-256` HMAC with `GITH
 | `installation` created, unsuspend, new permissions accepted | store the installation on matching projects |
 | `installation` deleted or suspend | clear the installation on those projects |
 | `installation_repositories` | add or remove the installation on the named repositories |
-| `push` to a project's base branch | mark the config stale; the worker's next GitHub poll reads `ticket-runner.yml` again |
+| `push` to a project's base branch | mark the config stale; the worker's next GitHub poll reads `ticket-runner.yml`, the skills and the knowledge pages again |
 | `pull_request`, `pull_request_review` | update the stored pull request, then apply CI and review rules |
 | `check_run`, `check_suite`, `status` | refresh checks, then apply CI and review rules |
 | `issue_comment`, `pull_request_review_comment` | store the comment, then apply CI and review rules |

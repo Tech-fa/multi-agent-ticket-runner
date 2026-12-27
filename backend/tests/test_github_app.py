@@ -172,7 +172,7 @@ def test_read_helpers_against_recorded_shapes():
     assert [e["path"] for e in app.list_directory(INSTALLATION, "acme", "shop", "docs", "main")] == ["docs/a.md", "docs/sub"]
     assert app.list_directory(INSTALLATION, "acme", "shop", "gone", "main") is None
     tree = app.tree(INSTALLATION, "acme", "shop", "main")
-    assert tree["truncated"] is False and tree["entries"][1] == {"path": "docs/a.md", "type": "blob", "sha": "s1", "size": 3}
+    assert tree["truncated"] is False and tree["entries"][1] == {"path": "docs/a.md", "type": "blob", "sha": "s1", "size": 3, "mode": "100644"}
     assert fake.requests[-1].url.params["recursive"] == "1"
     assert app.pull_request(INSTALLATION, "acme", "shop", 7)["head"]["sha"] == sha
     assert app.pull_request(INSTALLATION, "acme", "shop", 8) is None
@@ -229,9 +229,12 @@ test: npm test
 
 
 def _shop_routes() -> dict:
-    tree = [{"path": ".agents/skills/db/SKILL.md", "type": "blob", "sha": "x1", "size": 20},
+    tree = [{"path": "AGENTS.md", "type": "blob", "sha": "x0", "size": 24},
+            {"path": "docs/knowledge/README.md", "type": "blob", "sha": "xk", "size": 8},
+            {"path": ".agents/skills/db/SKILL.md", "type": "blob", "sha": "x1", "size": 20},
             {"path": ".agents/skills/ui/SKILL.md", "type": "blob", "sha": "x2", "size": 20}]
     return repo_routes("acme/shop", {"ticket-runner.yml": CONFIG, "AGENTS.md": "# Agents\nRead me.\n",
+                                     "docs/knowledge/README.md": "# Now\n",
                                      ".agents/skills/db/SKILL.md": "# DB <script>alert(1)</script>\n",
                                      ".agents/skills/ui/SKILL.md": "# UI\n"}, tree=tree)
 

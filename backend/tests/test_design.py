@@ -267,7 +267,8 @@ def test_gate_is_per_project(team):
 
 @pytest.fixture
 def shop(client, app_env):
-    app_env.routes.update(repo_routes(REPO, {"ticket-runner.yml": "test: npm test\n", "AGENTS.md": "# A\n"}))
+    app_env.routes.update(repo_routes(REPO, {"ticket-runner.yml": "test: npm test\n", "AGENTS.md": "# A\n",
+                                            "docs/knowledge/README.md": "# Now\n"}))
     h = sign_in(client)
     r = client.post("/api/projects", json={"name": "Shop", "key_prefix": "S", "github_repo": REPO}, headers=h)
     assert r.status_code == 201, r.text

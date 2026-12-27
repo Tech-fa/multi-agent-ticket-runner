@@ -87,6 +87,8 @@ def set_project_repo(db: Connection, project_id: int, github_repo: str, installa
             db.execute("""UPDATE projects SET config_sha = '', config_json = '', config_error = '', config_warnings = '',
                            config_checked_at = '', default_branch = '', codeowners = '' WHERE id = :id""", {"id": project_id})
             db.execute("DELETE FROM project_skill_cache WHERE project_id = :id", {"id": project_id})
+            db.execute("DELETE FROM project_knowledge_cache WHERE project_id = :id", {"id": project_id})
+            db.execute("UPDATE projects SET knowledge_commit = '', knowledge_warnings = '' WHERE id = :id", {"id": project_id})
             db.execute("DELETE FROM project_design_cache WHERE project_id = :id", {"id": project_id})
 
 

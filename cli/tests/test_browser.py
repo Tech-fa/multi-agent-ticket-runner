@@ -65,8 +65,12 @@ def _script(bin_dir: Path, name: str, body: str) -> Path:
 def cursor_agent(bin_dir: Path, listing: str, tools: str, hang: float = 0) -> Path:
     return _script(bin_dir, "cursor-agent", f"""\
 import sys, time
-time.sleep({hang})
 args = sys.argv[1:]
+if args == ["--version"]:
+    print("cursor-agent 0"); sys.exit(0)
+if args[:1] == ["status"]:
+    print("Logged in"); sys.exit(0)
+time.sleep({hang})
 if args[:2] == ["mcp", "list"]:
     sys.stdout.write({listing!r}); sys.exit(0)
 if args[:2] == ["mcp", "list-tools"]:
@@ -79,8 +83,12 @@ def claude_agent(bin_dir: Path, listing: str, hang: float = 0, home_listing: str
     home_listing = listing if home_listing is None else home_listing
     return _script(bin_dir, "claude", f"""\
 import os, sys, time
-time.sleep({hang})
 args = sys.argv[1:]
+if args == ["--version"]:
+    print("claude 0"); sys.exit(0)
+if args[:2] == ["auth", "status"]:
+    print("Logged in"); sys.exit(0)
+time.sleep({hang})
 if args[:2] == ["mcp", "list"]:
     home = os.path.expanduser("~")
     text = {home_listing!r} if os.getcwd() == home else {listing!r}
@@ -92,8 +100,12 @@ sys.exit(1)
 def codex_agent(bin_dir: Path, listing: str, hang: float = 0) -> Path:
     return _script(bin_dir, "codex", f"""\
 import sys, time
-time.sleep({hang})
 args = sys.argv[1:]
+if args == ["--version"]:
+    print("codex 0"); sys.exit(0)
+if args[:2] == ["login", "status"]:
+    print("Logged in"); sys.exit(0)
+time.sleep({hang})
 if args[:3] == ["mcp", "list", "--json"] or args[:2] == ["mcp", "list"]:
     sys.stdout.write({listing!r}); sys.exit(0)
 sys.exit(1)

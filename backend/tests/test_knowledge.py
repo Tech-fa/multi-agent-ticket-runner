@@ -1,207 +1,175 @@
-"""The first ticket that writes AGENTS.md and docs/knowledge (RUN-104). GitHub is a FakeGitHub."""
+"""Project knowledge pages: read at the base branch, refreshed after a push, limits, path checks, members only."""
 
 from __future__ import annotations
 
-from _api_fixtures import client, env, join_and_approve, login_as, new_client, sign_in  # noqa: F401
-from _github_fixtures import app_env, repo_routes  # noqa: F401
-from ticket_runner.db import open_database
-from ticket_runner.services.github_sync import poll_github
-from ticket_runner.services.knowledge import layout_text
+import json
 
+import pytest
+
+from _api_fixtures import client, env, join_and_approve, login_as, new_client, sign_in  # noqa: F401
+from _github_fixtures import INSTALLATION, FakeGitHub, app_env, contents, make_client, repo_routes  # noqa: F401
+from ticket_runner.db import open_database
+from ticket_runner.services import github_sync
+from ticket_runner.services.knowledge import (
+    KNOWLEDGE_MAX_BYTES,
+    KNOWLEDGE_MAX_FILES,
+    cached_page,
+    cached_pages,
+    resolve_page_path,
+)
+from ticket_runner.services.project_config import parse_config, refresh_project_config
 
 REPO = "acme/shop"
+README = """# How this project behaves
+
+- [Emails](notifications.md)
+- [Tickets](tickets.md)
+- [Outside](../secret.md)
+"""
+PAGES = {
+    "ticket-runner.yml": "knowledge: docs/knowledge/\n",
+    "AGENTS.md": "# A\n",
+    "docs/knowledge/README.md": README,
+    "docs/knowledge/notifications.md": "# Email notifications\n\nOwners get mail.\n",
+    "docs/knowledge/tickets.md": "# Tickets\n\nSee [emails](notifications.md).\n",
+    "docs/secret.md": "nope\n",
+}
 
 
-def _tree(paths: list[str]) -> list[dict]:
-    entries = []
-    seen = set()
-    for path in paths:
-        parts = path.split("/")
-        for i in range(1, len(parts)):
-            folder = "/".join(parts[:i])
-            if folder not in seen:
-                seen.add(folder)
-                entries.append({"path": folder, "type": "tree", "sha": "t-" + folder, "size": 0})
-        entries.append({"path": path, "type": "blob", "sha": "b-" + path, "size": 1})
-    return entries
+def _tree(files: dict[str, str], extra: list[dict] | None = None) -> list[dict]:
+    entries = [{"path": path, "type": "blob", "size": len(text.encode()), "sha": "sha-" + path, "mode": "100644"}
+               for path, text in files.items()]
+    return entries + (extra or [])
 
 
-def _repo(files: dict[str, str] | None = None, empty: bool = False) -> dict:
-    files = files or {}
-    routes = repo_routes(REPO, files, tree=None if empty else _tree(list(files)))
-    if empty:
-        routes[f"GET /repos/{REPO}/git/trees/main"] = (409, {"message": "Git Repository is empty."})
-    return routes
+def _refresh(db, pid: int, fake: FakeGitHub) -> dict:
+    project = db.execute("SELECT * FROM projects WHERE id = :id", {"id": pid}).fetchone()
+    return refresh_project_config(db, project, make_client(fake))
 
 
-def _tickets(pid: int) -> list[dict]:
-    db = open_database()
-    try:
-        return db.execute("SELECT ticket_key, summary, description, kind, status, queue_order FROM tickets WHERE project_id = :p ORDER BY id",
-                          {"p": pid}).fetchall()
-    finally:
-        db.close()
+@pytest.fixture
+def db(pg_database):
+    conn = open_database(pg_database)
+    yield conn
+    conn.close()
 
 
-def _project(pid: int) -> dict:
-    db = open_database()
-    try:
-        return db.execute("SELECT * FROM projects WHERE id = :id", {"id": pid}).fetchone()
-    finally:
-        db.close()
+def _project(db, repo=REPO) -> int:
+    db.execute("""INSERT INTO projects (name, directory, base_branch, checkout_skill, key_prefix, created_at, updated_at,
+                   github_repo, installation_id) VALUES ('Shop', '', 'main', '', 'S', 'now', 'now', :r, :i)""",
+               {"r": repo, "i": INSTALLATION})
+    return int(db.execute("SELECT id FROM projects ORDER BY id DESC LIMIT 1").fetchone()["id"])
 
 
-def _create(client, h, **extra):
-    body = {"name": "Shop", "key_prefix": "S", "github_repo": REPO, **extra}
-    r = client.post("/api/projects", json=body, headers=h)
-    assert r.status_code == 201, r.text
-    return r.json()["project"]["id"]
+def test_knowledge_setting_defaults_and_refuses_a_path_outside_the_repo():
+    assert parse_config("").knowledge == "docs/knowledge/"
+    assert parse_config("knowledge: docs/guide\n").knowledge == "docs/guide/"
+    with pytest.raises(Exception):
+        parse_config("knowledge: ../secret\n")
 
 
-def test_layout_is_one_file_used_by_the_ticket_and_the_export(client, app_env):  # noqa: F811
-    app_env.routes.update(_repo({"src/app.py": "print(1)\n"}))
+def test_pages_are_read_at_the_base_branch_in_readme_order(db):
+    pid = _project(db)
+    files = dict(PAGES)
+    fake = FakeGitHub(repo_routes(REPO, files, tree=_tree(files)))
+    result = _refresh(db, pid, fake)
+    assert result["ok"], result
+    pages = cached_pages(db, pid, content=True)
+    assert [p["path"] for p in pages] == [
+        "docs/knowledge/README.md", "docs/knowledge/notifications.md", "docs/knowledge/tickets.md"]
+    assert [p["title"] for p in pages] == ["How this project behaves", "Emails", "Tickets"]
+    assert cached_page(db, pid, "docs/secret.md") is None
+    row = db.execute("SELECT knowledge_commit FROM projects WHERE id = :id", {"id": pid}).fetchone()
+    assert row["knowledge_commit"] == "commit-main"
+    assert any("git/trees/main" in p for p in fake.paths())
+    assert any("contents/docs/knowledge/tickets.md" in p for p in fake.paths())
+
+
+def test_a_push_to_the_base_branch_refreshes_the_pages(client, app_env):
+    files = dict(PAGES)
+    app_env.routes.update(repo_routes(REPO, files, tree=_tree(files)))
     h = sign_in(client)
-    pid = _create(client, h)
-    tickets = _tickets(pid)
-    assert len(tickets) == 1
-    assert layout_text().strip() in tickets[0]["description"]
-    files = client.get(f"/api/projects/{pid}/export").json()["files"]
-    by_path = {f["path"]: f["content"] for f in files}
-    assert "AGENTS.md" in by_path and by_path["CLAUDE.md"] == "@AGENTS.md\n"
-    assert layout_text().strip() in by_path["AGENTS.md"]
-    assert "docs/knowledge/README.md" in by_path
-
-
-def test_a_repository_with_code_gets_the_full_first_ticket(client, app_env):  # noqa: F811
-    app_env.routes.update(_repo({"src/app.py": "print(1)\n", "README.md": "# Shop\n"}))
-    h = sign_in(client)
-    pid = _create(client, h)
-    tickets = _tickets(pid)
-    assert len(tickets) == 1
-    t = tickets[0]
-    assert t["kind"] == "knowledge" and t["status"] == "todo"
-    assert t["summary"] == "Write AGENTS.md and docs/knowledge"
-    assert "from the code as it is now" in t["description"]
-    assert "ticket-runner.yml" in t["description"]
-    assert ".cursor/skills/" in t["description"]
-    assert _project(pid)["knowledge_ticket_added"] == 1
-
-
-def test_an_empty_repository_gets_the_short_first_ticket(client, app_env):  # noqa: F811
-    app_env.routes.update(_repo(empty=True))
-    h = sign_in(client)
-    pid = _create(client, h)
-    tickets = _tickets(pid)
-    assert len(tickets) == 1
-    assert "empty or has only a README" in tickets[0]["description"]
-    assert "from the code as it is now" not in tickets[0]["description"]
-
-
-def test_a_readme_only_repository_gets_the_short_first_ticket(client, app_env):  # noqa: F811
-    app_env.routes.update(_repo({"README.md": "# Shop\n"}))
-    h = sign_in(client)
-    pid = _create(client, h)
-    assert "empty or has only a README" in _tickets(pid)[0]["description"]
-
-
-def test_both_files_present_gets_no_ticket(client, app_env):  # noqa: F811
-    app_env.routes.update(_repo({"AGENTS.md": "# Shop\n", "docs/knowledge/README.md": "# Now\n", "src/app.py": "x"}))
-    h = sign_in(client)
-    pid = _create(client, h)
-    assert _tickets(pid) == []
-    assert _project(pid)["knowledge_ticket_added"] == 0
-
-
-def test_only_agents_md_names_the_missing_knowledge_folder(client, app_env):  # noqa: F811
-    app_env.routes.update(_repo({"AGENTS.md": "# Shop\n", "src/app.py": "x"}))
-    h = sign_in(client)
-    pid = _create(client, h)
-    t = _tickets(pid)[0]
-    assert t["summary"] == "Write docs/knowledge"
-    assert "missing `docs/knowledge/`" in t["description"]
-    assert "Keep `AGENTS.md`" in t["description"]
-
-
-def test_the_box_unticked_adds_no_ticket(client, app_env):  # noqa: F811
-    app_env.routes.update(_repo({"src/app.py": "x"}))
-    h = sign_in(client)
-    pid = _create(client, h, write_knowledge=False)
-    assert _tickets(pid) == []
-    assert _project(pid)["knowledge_wanted"] == 0
-
-
-def test_github_unreadable_at_create_then_readable_later(client, app_env):  # noqa: F811
-    app_env.routes.update(repo_routes(REPO, {"src/app.py": "x"}))  # no tree: unreadable
-    h = sign_in(client)
-    pid = _create(client, h)
-    assert _tickets(pid) == []
-    assert _project(pid)["knowledge_check_pending"] == 1
-    app_env.routes.update(_repo({"src/app.py": "x"}))
-    db = open_database()
-    try:
-        from ticket_runner.services.github_app import app_client
-        poll_github(db, app_client())
-    finally:
-        db.close()
-    tickets = _tickets(pid)
-    assert len(tickets) == 1 and tickets[0]["kind"] == "knowledge"
-    assert _project(pid)["knowledge_check_pending"] == 0
-
-
-def test_never_a_second_ticket_even_after_the_first_is_deleted(client, app_env):  # noqa: F811
-    app_env.routes.update(_repo({"src/app.py": "x"}))
-    h = sign_in(client)
-    pid = _create(client, h)
-    key = _tickets(pid)[0]["ticket_key"]
-    r = client.delete(f"/api/tickets/{key}?confirm=1", headers=h)
-    assert r.status_code == 200, r.text
-    assert _tickets(pid) == []
-    db = open_database()
-    try:
-        from ticket_runner.services.github_app import app_client
-        from ticket_runner.services.knowledge import consider_knowledge_ticket
-        from ticket_runner.services.projects import project_by_id
-        consider_knowledge_ticket(db, project_by_id(db, pid), app_client())
-    finally:
-        db.close()
-    assert _tickets(pid) == []
-    again = client.post(f"/api/projects/{pid}/knowledge-ticket", headers=h)
-    assert again.status_code == 400
-    assert "already" in again.json()["error"]
-
-
-def test_linking_a_repository_adds_the_ticket(client, app_env):  # noqa: F811
-    app_env.routes.update(_repo({"src/app.py": "x"}))
-    h = sign_in(client)
-    r = client.post("/api/projects", json={"name": "Later", "key_prefix": "L"}, headers=h)
+    r = client.post("/api/projects", json={"name": "Shop", "key_prefix": "S", "github_repo": REPO}, headers=h)
     assert r.status_code == 201, r.text
     pid = r.json()["project"]["id"]
-    assert _tickets(pid) == []
-    r = client.put(f"/api/projects/{pid}", json={"github_repo": REPO}, headers=h)
-    assert r.status_code == 200, r.text
-    tickets = _tickets(pid)
-    assert len(tickets) == 1 and tickets[0]["kind"] == "knowledge"
+    listed = client.get(f"/api/projects/{pid}/knowledge").json()
+    assert [p["path"] for p in listed["pages"]] == [
+        "docs/knowledge/README.md", "docs/knowledge/notifications.md", "docs/knowledge/tickets.md"]
+
+    files["docs/knowledge/tickets.md"] = "# Tickets now\n\nChanged.\n"
+    files["docs/knowledge/permissions.md"] = "# Permissions\n"
+    app_env.routes.update(repo_routes(REPO, files, tree=_tree(files)))
+    app_env.routes[f"GET /repos/{REPO}/commits/main"] = {"sha": "commit-after-push"}
+    raw_payload = {"ref": "refs/heads/main", "repository": {"full_name": REPO}, "installation": {"id": INSTALLATION}}
+    from _github_fixtures import signed
+    raw, sig = signed(raw_payload)
+    push = client.post("/api/github/webhook", content=raw, headers={
+        "X-GitHub-Event": "push", "X-GitHub-Delivery": "know-1", "X-Hub-Signature-256": sig,
+        "Content-Type": "application/json"})
+    assert push.status_code == 200, push.text
+    db = open_database()
+    try:
+        github_sync.poll_github(db, __import__("ticket_runner.services.github_app", fromlist=["app_client"]).app_client())
+    finally:
+        db.close()
+    listed = client.get(f"/api/projects/{pid}/knowledge").json()
+    assert listed["commit"] == "commit-after-push"
+    titles = {p["path"]: p["title"] for p in listed["pages"]}
+    assert "docs/knowledge/permissions.md" in titles
+    page = client.get(f"/api/projects/{pid}/knowledge/docs/knowledge/tickets.md").json()
+    assert "Tickets now" in page["content"]
 
 
-def test_owner_button_adds_the_ticket_and_a_member_cannot(client, app_env, monkeypatch):  # noqa: F811
-    app_env.routes.update(_repo({"src/app.py": "x"}))
+def test_limits_skip_extra_and_large_files_and_say_so(db):
+    pid = _project(db)
+    files = {"ticket-runner.yml": "knowledge: docs/knowledge/\n", "AGENTS.md": "x"}
+    extra = []
+    for i in range(KNOWLEDGE_MAX_FILES + 3):
+        path = f"docs/knowledge/p{i:02}.md"
+        files[path] = f"# P{i}\n"
+    extra.append({"path": "docs/knowledge/huge.md", "type": "blob", "size": KNOWLEDGE_MAX_BYTES + 10, "mode": "100644"})
+    extra.append({"path": "docs/knowledge/link.md", "type": "blob", "size": 10, "mode": "120000"})
+    extra.append({"path": "docs/knowledge/notes.txt", "type": "blob", "size": 4, "mode": "100644"})
+    fake = FakeGitHub(repo_routes(REPO, files, tree=_tree(files, extra)))
+    result = _refresh(db, pid, fake)
+    assert result["ok"], result
+    pages = cached_pages(db, pid)
+    assert len(pages) == KNOWLEDGE_MAX_FILES
+    assert all(p["path"].endswith(".md") for p in pages)
+    assert cached_page(db, pid, "docs/knowledge/huge.md") is None
+    warnings = json.loads(db.execute("SELECT knowledge_warnings FROM projects WHERE id = :id", {"id": pid}).fetchone()["knowledge_warnings"])
+    assert any("larger than 200 KB" in w for w in warnings)
+    assert any("Only the first 50" in w for w in warnings)
+    assert any("link.md" in w for w in warnings)
+
+
+def test_a_path_outside_the_folder_is_refused(client, app_env):
+    files = dict(PAGES)
+    app_env.routes.update(repo_routes(REPO, files, tree=_tree(files)))
+    h = sign_in(client)
+    pid = client.post("/api/projects", json={"name": "Shop", "key_prefix": "S", "github_repo": REPO}, headers=h).json()["project"]["id"]
+    assert resolve_page_path("../secret.md", "docs/knowledge/") is None
+    assert resolve_page_path("docs/secret.md", "docs/knowledge/") is None
+    r = client.get(f"/api/projects/{pid}/knowledge/docs/secret.md")
+    assert r.status_code == 400 and "outside" in r.json()["error"]
+    r = client.get(f"/api/projects/{pid}/knowledge/docs/knowledge/../../secret.md")
+    assert r.status_code in (400, 404)
+    ok = client.get(f"/api/projects/{pid}/knowledge/docs/knowledge/tickets.md")
+    assert ok.status_code == 200 and "Tickets" in ok.json()["content"]
+
+
+def test_a_person_who_is_not_a_member_gets_nothing(client, app_env, monkeypatch):
+    files = dict(PAGES)
+    app_env.routes.update(repo_routes(REPO, files, tree=_tree(files)))
     admin = client
     ah = sign_in(admin)
-    pid = _create(admin, ah, write_knowledge=False)
-    assert _tickets(pid) == []
-    view = admin.get(f"/api/projects/{pid}/github").json()
-    assert view["knowledge"]["missing"] is True and view["knowledge"]["can_add"] is True
-
-    member = new_client(admin)
-    mh = login_as(member, monkeypatch, "pat", 42)
-    join_and_approve(member, mh, admin, ah, pid, "member")
-    refused = member.post(f"/api/projects/{pid}/knowledge-ticket", headers=mh)
-    assert refused.status_code == 403
-
-    added = admin.post(f"/api/projects/{pid}/knowledge-ticket", headers=ah)
-    assert added.status_code == 200, added.text
-    assert added.json()["key"]
-    tickets = _tickets(pid)
-    assert len(tickets) == 1 and tickets[0]["kind"] == "knowledge"
-    again = admin.post(f"/api/projects/{pid}/knowledge-ticket", headers=ah)
-    assert again.status_code == 400
+    pid = admin.post("/api/projects", json={"name": "Shop", "key_prefix": "S", "github_repo": REPO}, headers=ah).json()["project"]["id"]
+    member = new_client(client)
+    mh = login_as(member, monkeypatch, "alice", 21)
+    join_and_approve(member, mh, admin, ah, pid)
+    assert member.get(f"/api/projects/{pid}/knowledge").status_code == 200
+    outsider = new_client(client)
+    login_as(outsider, monkeypatch, "carol", 22)
+    assert outsider.get(f"/api/projects/{pid}/knowledge").status_code == 404
+    assert outsider.get(f"/api/projects/{pid}/knowledge/docs/knowledge/tickets.md").status_code == 404
+    assert outsider.get(f"/api/projects/{pid}/knowledge").json() == {"error": "That project does not exist."}

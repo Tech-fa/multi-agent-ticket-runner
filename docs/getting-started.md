@@ -59,7 +59,7 @@ pipx install "git+https://github.com/Tech-fa/multi-agent-ticket-runner.git#subdi
   ```sh
   trun login https://tickets.example.com
   trun github                    # checks gh and lets git use it
-  trun agent claude              # or cursor, or codex
+  trun agent claude              # or grok, or codex
   trun work                      # finds a browser tool by itself; `trun can` shows the answer
   # trun can browser             # optional: force browser (needed for desktop, mobile, or a built-in browser)
   # trun can --none              # this machine reviews only tickets that need nothing extra
@@ -144,7 +144,7 @@ service). A project with no commands needs no approval.
 
 Commit it to the base branch. The server reads it on the next push (webhook) or when an owner refreshes:
 
-- **Web:** *Settings → GitHub* shows the file it read, or the line with an error, and *Refresh*. When the repository has no `AGENTS.md` or no `docs/knowledge/`, the same panel says *Agents have no description of this project*. An owner can add the ticket that writes them.
+- **Web:** *Settings → GitHub* shows the file it read, or the line with an error, and *Refresh*. When the repository has no `AGENTS.md` or no `docs/knowledge/`, the Knowledge tab and the GitHub panel say *Agents have no description of this project*. An owner can add the ticket that writes them.
 - **trun:** `trun export --project 1` opens a pull request that adds a first `ticket-runner.yml` (and the project's
   skills and docs) to the repository.
 - **curl:**
