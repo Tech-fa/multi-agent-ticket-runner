@@ -62,7 +62,9 @@ Each user may set a token budget per project: a maximum, a period of day, week o
 
 The budget is soft. A job already running finishes. `trun work` reads the budget before asking for a job. When this period's total on that project (input + output + cache read + cache write) has reached the limit, implement, review and draft jobs are refused (HTTP 429). Merge jobs use no tokens and are still handed out. Other projects are unaffected. [`budgets.py`](../../backend/ticket_runner/services/budgets.py), [`jobs.py` `next_job`](../../backend/ticket_runner/services/jobs.py)
 
-Only the user sets their own budget, in the browser. The admin can read anyone's status and cannot change it. [`budgets.py` router](../../backend/ticket_runner/api/routers/budgets.py)
+Only the user sets their own budget, in the browser, on Settings → Budget. Save stores the limit for that project. The admin can read anyone's status and cannot change it. [`budgets.py` router](../../backend/ticket_runner/api/routers/budgets.py), [`Budget.tsx`](../../frontend/src/components/Budget.tsx)
+
+On start the server makes sure the budget table is keyed by user and project, including a database that still had one budget row per user, so Save can write the limit. [`db.py` `_migrate_user_budgets_per_project`](../../backend/ticket_runner/db.py)
 
 ## Server updates
 

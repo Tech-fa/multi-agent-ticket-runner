@@ -11,8 +11,9 @@ import test_jobs
 from _api_fixtures import client, env, login_as, new_client, sign_in  # noqa: F401
 from _github_fixtures import app_env, repo_routes  # noqa: F401
 from _jobs_fixtures import REPO, at, member, project, ticket, user
+from _pg_fixtures import new_database
 from test_jobs import db, dbpath, team  # noqa: F401
-from ticket_runner.db import memory_db, open_database
+from ticket_runner.db import connect, fetch_all, fetch_value, forget_migrations, memory_db, migrate_locked, open_database
 from ticket_runner.services import budgets, jobs
 from ticket_runner.services.tokens import create_token
 
@@ -307,3 +308,105 @@ def test_api_jobs_next_answers_429_with_the_budget(client, shop):
     finally:
         db.close()
     assert client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude"}, headers=a["h"]).status_code == 204
+
+
+# --- upgrading a database that still has one budget row per user ---------------------------------------------
+
+OLD_USER_BUDGETS = """CREATE TABLE user_budgets (
+        user_id BIGINT PRIMARY KEY,
+        max_tokens BIGINT,
+        period TEXT NOT NULL DEFAULT 'week',
+        timezone TEXT NOT NULL DEFAULT 'UTC',
+        updated_at TEXT NOT NULL DEFAULT ''
+    )"""
+
+
+def _budget_pk(db) -> list[str]:
+    rows = fetch_all(db, """SELECT a.attname AS name
+                            FROM pg_index i
+                            JOIN pg_class t ON t.oid = i.indrelid
+                            JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, n) ON true
+                            JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+                            WHERE t.relname = 'user_budgets' AND i.indisprimary
+                            ORDER BY n""")
+    return [str(r["name"]) for r in rows]
+
+
+def _replace_with_old_user_budgets(db, version: int) -> None:
+    db.execute("DROP TABLE user_budgets")
+    db.execute(OLD_USER_BUDGETS)
+    db.execute("UPDATE schema_version SET version = :v WHERE id = 1", {"v": version})
+
+
+def test_migrate_lets_an_empty_old_budget_table_save_per_project():
+    """A database from before per-project budgets, with no saved limit: GET worked, PUT hit ON CONFLICT."""
+    url = new_database(empty=True)
+    db = connect(url)
+    try:
+        migrate_locked(db)
+        _replace_with_old_user_budgets(db, 1)
+    finally:
+        db.close()
+    forget_migrations()
+    db = open_database(url)
+    try:
+        assert _budget_pk(db) == ["user_id", "project_id"]
+        assert budgets.set_budget(db, 1, 1, 10_000_000, "week", "America/Toronto")["max_tokens"] == 10_000_000
+    finally:
+        db.close()
+
+
+def test_migrate_repairs_a_budget_table_whose_primary_key_stayed_user_id():
+    """schema_version already moved on, but ADD COLUMN project_id left PRIMARY KEY (user_id)."""
+    url = new_database()
+    db = open_database(url)
+    try:
+        db.execute("ALTER TABLE user_budgets DROP CONSTRAINT user_budgets_pkey")
+        db.execute("ALTER TABLE user_budgets ADD PRIMARY KEY (user_id)")
+        db.execute("UPDATE schema_version SET version = 7 WHERE id = 1")
+        assert _budget_pk(db) == ["user_id"]
+    finally:
+        db.close()
+    forget_migrations()
+    db = open_database(url)
+    try:
+        assert _budget_pk(db) == ["user_id", "project_id"]
+        shop = project(db, "Shop")
+        other = project(db, "Other", repo="acme/other", prefix="O")
+        alice = user(db, "alice", 1)
+        member(db, shop, alice)
+        member(db, other, alice)
+        budgets.set_budget(db, int(alice["id"]), shop, 10_000_000, "week", "America/Toronto")
+        budgets.set_budget(db, int(alice["id"]), other, 2_000_000, "week", "UTC")
+        assert budgets.get_budget(db, int(alice["id"]), shop)["max_tokens"] == 10_000_000
+        assert budgets.get_budget(db, int(alice["id"]), other)["max_tokens"] == 2_000_000
+    finally:
+        db.close()
+
+
+def test_migrate_copies_an_old_budget_row_onto_each_project():
+    url = new_database()
+    db = open_database(url)
+    try:
+        shop = project(db, "Shop")
+        other = project(db, "Other", repo="acme/other", prefix="O")
+        alice = user(db, "alice", 1)
+        member(db, shop, alice)
+        member(db, other, alice)
+        uid = int(alice["id"])
+        _replace_with_old_user_budgets(db, 1)
+        db.execute("""INSERT INTO user_budgets (user_id, max_tokens, period, timezone, updated_at)
+                      VALUES (:u, 5000000, 'week', 'UTC', '')""", {"u": uid})
+    finally:
+        db.close()
+    forget_migrations()
+    db = open_database(url)
+    try:
+        assert _budget_pk(db) == ["user_id", "project_id"]
+        assert fetch_value(db, "SELECT COUNT(*) FROM user_budgets WHERE user_id = :u", {"u": uid}) == 2
+        assert budgets.get_budget(db, uid, shop)["max_tokens"] == 5_000_000
+        assert budgets.get_budget(db, uid, other)["max_tokens"] == 5_000_000
+        assert budgets.set_budget(db, uid, shop, 10_000_000, "week", "America/Toronto")["max_tokens"] == 10_000_000
+    finally:
+        db.close()
+

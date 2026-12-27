@@ -36,7 +36,7 @@ from .config import env_value
 Row = dict[str, Any]
 
 # The schema version migrate() leaves in schema_version. Raise it with a schema change.
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 # --- types: make Postgres values look like the SQLite ones the services were written for ----------------
@@ -783,16 +783,36 @@ INDEXES = (
 )
 
 
+def _user_budgets_pk(db: Connection) -> list[str]:
+    rows = fetch_all(db, """SELECT a.attname AS name
+                            FROM pg_index i
+                            JOIN pg_class t ON t.oid = i.indrelid
+                            JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, n) ON true
+                            JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+                            WHERE t.relname = 'user_budgets' AND i.indisprimary
+                            ORDER BY n""")
+    return [str(r["name"]) for r in rows]
+
+
 def _migrate_user_budgets_per_project(db: Connection) -> None:
-    """user_id-only budgets become one row per approved project membership (schema version 2)."""
+    """user_id-only budgets become one row per approved project membership.
+
+    Looks at the primary key, not only at whether project_id exists: the generic ADD COLUMN step used to
+    add project_id first, which left PRIMARY KEY (user_id) on an empty table (saving a budget then failed)
+    and could not run at all when the table already had rows. A database that already recorded a later
+    schema_version is still repaired."""
     cols = {str(r["column_name"]) for r in fetch_all(db, """SELECT column_name FROM information_schema.columns
                                                               WHERE table_schema = current_schema()
                                                                 AND table_name = 'user_budgets'""")}
-    if not cols or "project_id" in cols:
+    if not cols:
         return
-    db.execute("ALTER TABLE user_budgets ADD COLUMN IF NOT EXISTS project_id BIGINT")
+    if "project_id" in cols and _user_budgets_pk(db) == ["user_id", "project_id"]:
+        return
+    if "project_id" not in cols:
+        db.execute("ALTER TABLE user_budgets ADD COLUMN IF NOT EXISTS project_id BIGINT")
     db.execute("ALTER TABLE user_budgets DROP CONSTRAINT IF EXISTS user_budgets_pkey")
-    for row in fetch_all(db, "SELECT user_id, max_tokens, period, timezone, updated_at FROM user_budgets"):
+    for row in fetch_all(db, """SELECT user_id, max_tokens, period, timezone, updated_at FROM user_budgets
+                               WHERE project_id IS NULL"""):
         uid = int(row["user_id"])
         members = fetch_all(db, """SELECT project_id FROM project_members
                                    WHERE user_id = :u AND status = 'approved'""", {"u": uid})
@@ -808,7 +828,8 @@ def _migrate_user_budgets_per_project(db: Connection) -> None:
                           VALUES (:u, :p, :max_tokens, :period, :timezone, :updated_at)""", {**params, "p": pid})
     db.execute("DELETE FROM user_budgets WHERE project_id IS NULL")
     db.execute("ALTER TABLE user_budgets ALTER COLUMN project_id SET NOT NULL")
-    db.execute("ALTER TABLE user_budgets ADD PRIMARY KEY (user_id, project_id)")
+    if _user_budgets_pk(db) != ["user_id", "project_id"]:
+        db.execute("ALTER TABLE user_budgets ADD PRIMARY KEY (user_id, project_id)")
 
 
 _CONSTRAINT = re.compile(r"(PRIMARY KEY|UNIQUE|CHECK|FOREIGN KEY|CONSTRAINT)\b", re.I)
@@ -845,12 +866,16 @@ def migrate(db: Connection) -> None:
             continue
         for name, definition in _column_defs(ddl).items():
             if name not in have[table]:
+                # project_id is added by the per-project repair: ADD COLUMN ... NOT NULL fails when the
+                # old table still has one row per user, and adding it here skipped that repair.
+                if table == "user_budgets" and name == "project_id":
+                    continue
                 db.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {definition}")
     for statement in INDEXES:
         db.execute(statement)
-    stored = int(fetch_value(db, "SELECT version FROM schema_version WHERE id = 1") or 0)
-    if stored < 2:
-        _migrate_user_budgets_per_project(db)
+    # Always inspect the primary key: a database can already be past version 2 and still have
+    # PRIMARY KEY (user_id), which makes saving a per-project budget fail.
+    _migrate_user_budgets_per_project(db)
     db.execute("""INSERT INTO schema_version (id, version, updated_at) VALUES (1, :v, :now)
                   ON CONFLICT (id) DO UPDATE SET version = excluded.version, updated_at = excluded.updated_at
                   WHERE schema_version.version <> excluded.version""", {"v": SCHEMA_VERSION, "now": now_iso()})
