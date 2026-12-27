@@ -34,7 +34,7 @@ The ticket or its epic can ask for this gate. [`tickets.py` `ticket_wants_human_
 
 ### In review (`in_review`)
 
-The pull request is open. The board splits `in_review` into three columns. Awaiting CI is a chip on the card, not a fourth column: a ticket whose CI is still pending, with nobody reviewing, sits in Ready for review. [`tickets.py` `board_column_key`](../../backend/ticket_runner/services/tickets.py), [`frontend/src/pages/Board.tsx` `columnForCard`](../../frontend/src/pages/Board.tsx)
+The pull request is open. The board splits `in_review` into three columns. Awaiting CI is a chip on the card, not a fourth column: a ticket whose CI is still pending, with nobody reviewing, sits in Ready for review. [`tickets.py` `board_column_key`](../../backend/ticket_runner/services/tickets.py), [`frontend/src/pages/Board.tsx` `columnForCard`](../../frontend/src/pages/Board.tsx), [`frontend/src/pages/TicketView.tsx`](../../frontend/src/pages/TicketView.tsx)
 
 | Board column | When |
 | --- | --- |
@@ -88,7 +88,7 @@ The pull request is merged (or a legacy run stored done). Dependencies of this t
 
 A successful report done resets `quiet_returns` and `help_attempts`. [`jobs.py` `report_done`](../../backend/ticket_runner/services/jobs.py)
 
-Need-help notes are kept (up to 4000 characters) so the next agent reads them. [`jobs.py` `report_need_help`](../../backend/ticket_runner/services/jobs.py)
+Each need-help note must be 4000 characters or fewer. Later notes are kept with the earlier ones so the next agent reads them. [`jobs.py` `report_need_help`](../../backend/ticket_runner/services/jobs.py)
 
 ## How a review is chosen, and by whom
 
@@ -107,6 +107,6 @@ The reviewer is whichever approved member's `trun` asks next, under the handout 
 3. Otherwise implement and review alternate: after this user's last implementation, a review if one waits; after a review (or the first time), an implementation if one waits. [`jobs.py` `_next_job`, `last_finished_kind`](../../backend/ticket_runner/services/jobs.py)
 4. A queued requirement draft only when there is neither. [`jobs.py` `_next_job`](../../backend/ticket_runner/services/jobs.py)
 
-GitHub does not let an account approve its own pull request. When the reviewer is the author, the project has one member, or the job used the App token (the App opened the pull request), the agent posts a comment review instead of an approval. [`jobs.py` `_claim_review`, `report_review`](../../backend/ticket_runner/services/jobs.py)
+GitHub does not let an account approve its own pull request. The agent posts a comment review instead of an approval when the reviewer is the author, the project has one member, or the App may write (jobs then use the App token, so the pull request and the review are both the App). [`jobs.py` `_claim_review`, `report_review`](../../backend/ticket_runner/services/jobs.py), [`repo_access.py`](../../backend/ticket_runner/services/repo_access.py)
 
 The server checks the review on GitHub before it accepts the report: an approving review on the latest commit, or a comment since the job started when a comment review is allowed, or a changes-requested review. [`jobs.py` `report_review`](../../backend/ticket_runner/services/jobs.py)
