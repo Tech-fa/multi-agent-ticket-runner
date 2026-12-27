@@ -1,5 +1,7 @@
 # Design themes
 
+How tickets, GitHub and the design page behave now is in [docs/knowledge/](knowledge/README.md). This page is the design theme itself.
+
 Every project with UI starts with a design theme: one self-contained HTML page in the repository that is the
 project's look. It holds the colour tokens (CSS custom properties), the type scale, spacing, radii, buttons,
 inputs, tables, cards, navigation, alerts, empty states and a sample screen. Every agent reads it before it
