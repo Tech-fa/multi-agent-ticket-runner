@@ -17,7 +17,7 @@ router = APIRouter(prefix="/api/session", tags=["session"])
 
 def session_state(db: Connection, request: Request) -> dict:
     from ...services.members import user_memberships
-    from ...services.users import github_enabled, password_login, user_out
+    from ...services.users import github_enabled, password_login, profile_email_state, user_out
 
     try:
         user = session_user(db, request)
@@ -25,7 +25,7 @@ def session_state(db: Connection, request: Request) -> dict:
         user = None
     github = github_enabled()
     password = password_login() is not None
-    return {
+    out = {
         "signed_in": user is not None,
         "csrf": csrf_token(request.session),
         "configured": github or password,
@@ -35,6 +35,9 @@ def session_state(db: Connection, request: Request) -> dict:
         "memberships": user_memberships(db, int(user["id"])) if user else [],
         "version": app_version(),
     }
+    if user:
+        out.update(profile_email_state(user))
+    return out
 
 
 def start_user_session(request: Request, user_id: int) -> None:

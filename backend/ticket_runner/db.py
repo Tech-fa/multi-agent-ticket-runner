@@ -36,7 +36,7 @@ from .config import env_value
 Row = dict[str, Any]
 
 # The schema version migrate() leaves in schema_version. Raise it with a schema change.
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 # --- types: make Postgres values look like the SQLite ones the services were written for ----------------
@@ -572,6 +572,10 @@ TABLES: dict[str, str] = {
         name TEXT NOT NULL DEFAULT '',
         avatar_url TEXT NOT NULL DEFAULT '',
         email TEXT NOT NULL DEFAULT '',
+        notify_email TEXT NOT NULL DEFAULT '',
+        notify_email_pending TEXT NOT NULL DEFAULT '',
+        notify_email_token TEXT NOT NULL DEFAULT '',
+        notify_email_sent_at TEXT NOT NULL DEFAULT '',
         role TEXT NOT NULL DEFAULT 'user',
         created_at TEXT NOT NULL,
         last_login_at TEXT NOT NULL DEFAULT ''
@@ -587,6 +591,7 @@ TABLES: dict[str, str] = {
         decided_at TEXT NOT NULL DEFAULT '',
         note TEXT NOT NULL DEFAULT '',
         decision_note TEXT NOT NULL DEFAULT '',
+        join_notified_at TEXT NOT NULL DEFAULT '',
         UNIQUE (project_id, user_id)
     )""",
     "api_tokens": f"""(
@@ -748,6 +753,12 @@ TABLES: dict[str, str] = {
         can TEXT NOT NULL DEFAULT '',
         last_seen TEXT NOT NULL,
         PRIMARY KEY (user_id, machine, agent)
+    )""",
+    # What the worker last sent about blocked tickets, so a restart does not send it again.
+    "blocked_alerts": """(
+        project_id BIGINT PRIMARY KEY,
+        sent_at TEXT NOT NULL DEFAULT '',
+        armed INTEGER NOT NULL DEFAULT 1
     )""",
 }
 

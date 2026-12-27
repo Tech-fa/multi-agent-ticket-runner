@@ -1,6 +1,8 @@
 # Email notifications
 
-The server sends email through Resend (`https://api.resend.com/emails`). Every message goes to the project's approved owners who have an email address on their user row. Addresses are unique, case-insensitive. An owner with no email, or an address without `@`, is skipped. If no owner has a usable address, nothing is sent. [`backend/ticket_runner/services/email.py`](../../backend/ticket_runner/services/email.py)
+The server sends email through Resend (`https://api.resend.com/emails`). Every message goes to people who have a usable address: the confirmed **Email for notifications** on their profile, else the public GitHub email stored at sign-in. Addresses are unique, case-insensitive. A person with no usable address is skipped. [`backend/ticket_runner/services/email.py`](../../backend/ticket_runner/services/email.py)
+
+A sign-in never changes the notification email. A new address is used only after the person opens a link sent to it, valid for 24 hours. Other members never see the address. An admin or a project owner with no address sees one line about it, with a link to the profile, when email is set up on the server. [`users.py`](../../backend/ticket_runner/services/users.py), [`Profile.tsx`](../../frontend/src/pages/Profile.tsx), [`Shell.tsx`](../../frontend/src/components/Shell.tsx)
 
 ## What must be set
 
@@ -8,11 +10,34 @@ The server sends email through Resend (`https://api.resend.com/emails`). Every m
 - `EMAIL_FROM` is the From address. Default: `Ticket Runner <onboarding@resend.dev>` (Resend's test sender). [`email.py` `email_from`](../../backend/ticket_runner/services/email.py)
 - `PUBLIC_URL` is used in the links in the body. Without it, the body names the ticket key or the project instead of a URL. [`email.py`](../../backend/ticket_runner/services/email.py), [`users.py` `public_url`](../../backend/ticket_runner/services/users.py)
 
-A send that fails (HTTP 400 or higher, or a network error) is ignored. Notifications never break the board. [`email.py` `send_mail`](../../backend/ticket_runner/services/email.py)
+Mail is plain text. A subject has line breaks removed and is cut at 100 characters. A note in the body is cut at 500. Names, notes and summaries are written by other people.
 
-The GitHub profile email is stored on the user when GitHub returns one. [`users.py`](../../backend/ticket_runner/services/users.py)
+The three newer messages (new sign-in, join request, blocked tickets) are handed to the background after the database transaction has ended, so a send that waits up to 15 seconds does not slow down or break the sign-in, the request or the worker tick. A send that fails (HTTP 400 or higher, or a network error) is written to the server's log without the text or the API key. Notifications never break the board. [`email.py` `send_mail`, `enqueue_mail`](../../backend/ticket_runner/services/email.py)
+
+The GitHub profile email is stored on the user when GitHub returns one, and each sign-in overwrites it. [`users.py`](../../backend/ticket_runner/services/users.py)
 
 ## Emails that are sent
+
+### New sign-in
+
+- **When:** `upsert_github_user` inserts a user (the web sign-in and the `trun` sign-in). An update of an existing user sends nothing. A sign-in the allow list refuses never creates a user, so nothing is sent. The break-glass admin (`local_admin_user`) sends nothing. [`users.py` `upsert_github_user`](../../backend/ticket_runner/services/users.py)
+- **To:** every admin, except the new person. When that person is the only admin, nothing is sent.
+- **Subject:** `[Ticket runner] New sign-in: {login}`
+- **Body:** login, name, time, a link to the GitHub profile, and that they have no project yet unless they join one.
+
+### Join request
+
+- **When:** after `request_join` has saved the request. Someone who cancels and asks again within 24 hours causes no second email. [`members.py` `request_join`](../../backend/ticket_runner/services/members.py)
+- **To:** that project's approved owners. When none of them has a usable address, the admins instead, and the body says so.
+- **Subject:** `[{project name}] {login} asks to join`
+- **Body:** who, their note, and a link to the project's members settings, where the owner accepts or refuses.
+
+### More than 5 tickets blocked
+
+- **When:** the worker counts tickets in `need_help` per project on its tick. One email when the count goes above 5 (`BLOCKED_ALERT_ABOVE`). No other until the count has been 5 or lower again, and never more than one per project in 24 hours. What was sent is kept in `blocked_alerts`, so a restart does not send it again. Two projects are counted apart. [`email.py` `tick_blocked_alerts`](../../backend/ticket_runner/services/email.py), [`worker.py`](../../backend/ticket_runner/worker.py)
+- **To:** that project's approved owners.
+- **Subject:** `[{project name}] {n} tickets are blocked`
+- **Body:** the tickets, longest blocked first (up to 20, then "and {n} more"): key, summary, the first line of `help_note`, and since when. A link to the board.
 
 ### New proposal
 
@@ -43,18 +68,25 @@ The GitHub profile email is stored on the user when GitHub returns one. [`users.
 - **Subject:** `[{project name}] {ticket key} done`
 - **Body:** the ticket title and a link to the board card.
 
+### Confirm a notification email
+
+- **When:** a person saves a new address on the profile.
+- **To:** that new address only.
+- **Subject:** `[Ticket runner] Confirm your email`
+- **Body:** a link valid for 24 hours.
+
 ## What sends nothing
 
-These events change the board and send no email. There is no notify call on those paths. [`email.py`](../../backend/ticket_runner/services/email.py) is only imported from the places listed above.
+These events change the board and send no email.
 
-- A ticket that gets blocked (`need_help`): an agent reported need-help after the last allowed try, a lease expired too many times, CI never appeared, a pull request was closed without merging, or merging failed three times. [`jobs.py` `report_need_help`, `expire_leases`, `evaluate_ticket`, `report_merge`](../../backend/ticket_runner/services/jobs.py)
+- A ticket that gets blocked (`need_help`) does not by itself send mail. The worker emails owners only when more than 5 tickets of that project are blocked at the same time. [`jobs.py` `report_need_help`, `expire_leases`, `evaluate_ticket`, `report_merge`](../../backend/ticket_runner/services/jobs.py)
 - A ticket sent back to to-do because CI failed, review requested changes, a person commented, or the pull request has conflicts. [`jobs.py` `evaluate_ticket`, `report_review`](../../backend/ticket_runner/services/jobs.py)
 - A ticket claimed, a review started, a merge started, a job released, a lease expired without blocking.
-- Join requests, join decisions, role changes.
+- Join decisions, role changes.
 - Token budget reached.
 - Proposal approved, rejected or withdrawn.
 - Human approval granted (the ticket moves on to review).
 - A GitHub project's config error, or the App missing on the repository.
 - A legacy (non-GitHub) review that marks the ticket done. [`review.py` `apply_review`](../../backend/ticket_runner/services/review.py)
 
-A person looking at the board sees those events. Owners are not emailed about them.
+A person looking at the board sees those events. Owners are not emailed about them, except the blocked-ticket count above.

@@ -1,13 +1,17 @@
 """Send notification email through Resend.
 
 When RESEND_API_KEY is set, the server emails project owners on new proposals, tickets waiting
-for human approval, and tickets that reach done. Without the key, every call is a no-op (as in
-local development).
+for human approval, tickets that reach done, join requests, and a pile of blocked tickets, and
+emails admins when someone signs in for the first time. Without the key, every call is a no-op
+(as in local development). A send that fails is written to the log without the text or the key.
 """
 
 from __future__ import annotations
 
+import logging
 import os
+import threading
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -17,6 +21,17 @@ from ..coerce import trim, to_str
 from .users import public_url
 
 RESEND_URL = "https://api.resend.com/emails"
+BLOCKED_ALERT_ABOVE = 5
+BLOCKED_LIST_MAX = 20
+SUBJECT_MAX = 100
+NOTE_MAX = 500
+JOIN_EMAIL_HOURS = 24
+BLOCKED_EMAIL_HOURS = 24
+
+log = logging.getLogger("ticket_runner.email")
+
+_mail_lock = threading.Lock()
+_mail_threads: list[threading.Thread] = []
 
 
 def resend_enabled() -> bool:
@@ -28,12 +43,41 @@ def email_from() -> str:
     return value if value != "" else "Ticket Runner <onboarding@resend.dev>"
 
 
+def mail_subject(text: str) -> str:
+    """A subject with line breaks removed, cut at 100 characters."""
+    cleaned = trim(to_str(text).replace("\r", " ").replace("\n", " "))
+    return cleaned[:SUBJECT_MAX]
+
+
+def clip_text(text: str, limit: int = NOTE_MAX) -> str:
+    value = to_str(text)
+    return value if len(value) <= limit else value[:limit]
+
+
+def first_line(text: str) -> str:
+    value = to_str(text).replace("\r\n", "\n").replace("\r", "\n")
+    return clip_text(value.split("\n", 1)[0])
+
+
+def notification_address(user: dict | None) -> str:
+    """The address mail goes to: the confirmed notification email, else the public GitHub email."""
+    if not user:
+        return ""
+    custom = trim(to_str(user.get("notify_email") or ""))
+    if custom != "" and "@" in custom:
+        return custom
+    github = trim(to_str(user.get("email") or ""))
+    if github != "" and "@" in github:
+        return github
+    return ""
+
+
 def _unique_emails(rows: list[dict]) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
     for row in rows:
-        addr = trim(to_str(row.get("email") or ""))
-        if addr == "" or "@" not in addr:
+        addr = notification_address(row)
+        if addr == "":
             continue
         key = addr.lower()
         if key in seen:
@@ -46,10 +90,15 @@ def _unique_emails(rows: list[dict]) -> list[str]:
 def project_owner_addresses(db: Connection, project_id: int) -> list[str]:
     rows = fetch_all(
         db,
-        """SELECT u.email FROM project_members m JOIN users u ON u.id = m.user_id
+        """SELECT u.email, u.notify_email FROM project_members m JOIN users u ON u.id = m.user_id
            WHERE m.project_id = :p AND m.status = 'approved' AND m.role = 'owner'""",
         {"p": int(project_id)},
     )
+    return _unique_emails(rows)
+
+
+def admin_addresses(db: Connection) -> list[str]:
+    rows = fetch_all(db, "SELECT email, notify_email FROM users WHERE role = 'admin'")
     return _unique_emails(rows)
 
 
@@ -65,6 +114,13 @@ def _board_ticket_url(project_id: int, ticket_key: str) -> str:
     return f"{base}/projects/{int(project_id)}/board#card-{ticket_key}"
 
 
+def _board_url(project_id: int) -> str:
+    base = public_url()
+    if base == "":
+        return f"project {int(project_id)} board"
+    return f"{base}/projects/{int(project_id)}/board"
+
+
 def _proposals_url(project_id: int) -> str:
     base = public_url()
     if base == "":
@@ -72,23 +128,82 @@ def _proposals_url(project_id: int) -> str:
     return f"{base}/projects/{int(project_id)}/proposals"
 
 
+def _join_requests_url(project_id: int) -> str:
+    base = public_url()
+    if base == "":
+        return f"project {int(project_id)} join requests"
+    return f"{base}/projects/{int(project_id)}/settings/members"
+
+
+def _github_profile_url(login: str) -> str:
+    return "https://github.com/" + trim(login)
+
+
+def _parse_iso(value: str) -> datetime | None:
+    text = trim(to_str(value))
+    if text == "":
+        return None
+    try:
+        stamp = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp
+
+
+def _within_hours(value: str, hours: float, now: datetime | None = None) -> bool:
+    stamp = _parse_iso(value)
+    if stamp is None:
+        return False
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    return current - stamp < timedelta(hours=hours)
+
+
 def send_mail(*, to: list[str], subject: str, text: str, transport: httpx.BaseTransport | None = None) -> None:
-    """Deliver one message. Failures are ignored so notifications never break the board."""
+    """Deliver one message. Failures are logged without the text or the API key."""
     if not resend_enabled():
         return
     recipients = [trim(a) for a in to if trim(a) != "" and "@" in a]
     if not recipients:
         return
-    body = {"from": email_from(), "to": recipients, "subject": subject, "text": text}
+    body = {"from": email_from(), "to": recipients, "subject": mail_subject(subject), "text": text}
     key = trim(os.environ.get("RESEND_API_KEY", ""))
     try:
         with httpx.Client(transport=transport, timeout=15.0) as client:
             res = client.post(RESEND_URL, headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
                               json=body)
         if res.status_code >= 400:
+            log.warning("email send failed: HTTP %s", res.status_code)
             return
-    except (httpx.HTTPError, ValueError, TypeError):
+    except (httpx.HTTPError, ValueError, TypeError) as e:
+        log.warning("email send failed: %s", type(e).__name__)
         return
+
+
+def enqueue_mail(*, to: list[str], subject: str, text: str, transport: httpx.BaseTransport | None = None) -> None:
+    """Send in the background so a slow Resend cannot delay sign-in, a join request, or the worker tick."""
+    def run() -> None:
+        try:
+            send_mail(to=to, subject=subject, text=text, transport=transport)
+        except Exception as e:  # noqa: BLE001 - a mail thread must never take the process down
+            log.warning("email send failed: %s", type(e).__name__)
+
+    thread = threading.Thread(target=run, daemon=True, name="ticket-runner-mail")
+    with _mail_lock:
+        _mail_threads.append(thread)
+    thread.start()
+
+
+def flush_mail(timeout: float = 20.0) -> None:
+    """Wait for background sends. Tests call this; the running server does not."""
+    with _mail_lock:
+        threads = list(_mail_threads)
+        _mail_threads.clear()
+    for thread in threads:
+        thread.join(timeout)
 
 
 def notify_proposal_created(db: Connection, project: dict, proposal_id: int, kind: str, target_key: str,
@@ -153,3 +268,137 @@ def notify_ticket_done(db: Connection, project_id: int, ticket_key: str, summary
 
 def notify_ticket_done_row(db: Connection, ticket: dict[str, Any]) -> None:
     notify_ticket_done(db, int(ticket["project_id"]), str(ticket["ticket_key"]), str(ticket.get("summary") or ""))
+
+
+def notify_new_sign_in(db: Connection, user: dict) -> None:
+    """Email every admin when upsert_github_user inserts a user. Skip the new person."""
+    login = trim(to_str(user.get("login") or ""))
+    name = trim(to_str(user.get("name") or ""))
+    when = trim(to_str(user.get("created_at") or user.get("last_login_at") or ""))
+    mine = notification_address(user).lower()
+    recipients = [addr for addr in admin_addresses(db) if addr.lower() != mine]
+    if not recipients:
+        return
+    display = name if name != "" and name != login else login
+    text = (
+        f"{login} signed in for the first time.\n"
+        f"Name: {display}\n"
+        f"Time: {when}\n"
+        f"GitHub: {_github_profile_url(login)}\n\n"
+        f"They have no project yet unless they join one.\n"
+    )
+    enqueue_mail(to=recipients, subject=f"[Ticket runner] New sign-in: {login}", text=text)
+
+
+def notify_join_request(db: Connection, user: dict, project_id: int, note: str, membership: dict) -> None:
+    """Email the project's owners after a join request is saved. Fall back to admins when owners have no address."""
+    last = trim(to_str(membership.get("join_notified_at") or ""))
+    if _within_hours(last, JOIN_EMAIL_HOURS):
+        return
+    owners = project_owner_addresses(db, project_id)
+    fallback = False
+    recipients = owners
+    if not recipients:
+        recipients = admin_addresses(db)
+        fallback = True
+    if not recipients:
+        return
+    login = trim(to_str(user.get("login") or ""))
+    name = _project_name(db, project_id)
+    who = login or "Someone"
+    body_note = clip_text(trim(note))
+    lines = [f"{who} asks to join {name}."]
+    if body_note != "":
+        lines.append("")
+        lines.append(body_note)
+    lines.append("")
+    lines.append(f"Accept or refuse: {_join_requests_url(project_id)}")
+    if fallback:
+        lines.append("")
+        lines.append("This project's owners have no email address, so this was sent to the admins.")
+    enqueue_mail(to=recipients, subject=f"[{name}] {login} asks to join", text="\n".join(lines) + "\n")
+    from ..config import now_iso
+
+    db.execute("UPDATE project_members SET join_notified_at = :now WHERE id = :id",
+               {"now": now_iso(), "id": int(membership["id"])})
+
+
+def notify_confirm_email(to: str, token: str) -> None:
+    base = public_url()
+    link = (base + "/api/profile/email/confirm?token=" + token) if base != "" else ("token " + token)
+    text = (
+        "Confirm this address for Ticket runner notifications.\n\n"
+        f"Open this link within 24 hours:\n{link}\n\n"
+        "If you did not ask for this, ignore the message.\n"
+    )
+    enqueue_mail(to=[to], subject="[Ticket runner] Confirm your email", text=text)
+
+
+def _blocked_rows(db: Connection, project_id: int) -> list[dict]:
+    return fetch_all(
+        db,
+        """SELECT ticket_key, summary, help_note, updated_at FROM tickets
+           WHERE project_id = :p AND status = 'need_help'
+           ORDER BY updated_at ASC, ticket_key ASC""",
+        {"p": int(project_id)},
+    )
+
+
+def _blocked_body(project_id: int, name: str, rows: list[dict]) -> str:
+    n = len(rows)
+    lines = [f"{n} tickets on {name} are blocked.", ""]
+    shown = rows[:BLOCKED_LIST_MAX]
+    for row in shown:
+        key = str(row.get("ticket_key") or "")
+        summary = trim(to_str(row.get("summary") or "")) or key
+        asked = first_line(to_str(row.get("help_note") or ""))
+        since = trim(to_str(row.get("updated_at") or ""))
+        lines.append(f"{key}: {clip_text(summary)}")
+        if asked != "":
+            lines.append(asked)
+        if since != "":
+            lines.append("Since " + since)
+        lines.append("")
+    extra = n - len(shown)
+    if extra > 0:
+        lines.append(f"and {extra} more")
+        lines.append("")
+    lines.append(f"Open the board: {_board_url(project_id)}")
+    return "\n".join(lines) + "\n"
+
+
+def tick_blocked_alerts(db: Connection, now: datetime | None = None) -> str:
+    """Count blocked tickets per project. Email owners once when the count goes above BLOCKED_ALERT_ABOVE."""
+    stamp = (now or datetime.now(timezone.utc)).replace(microsecond=0).isoformat()
+    current = now or datetime.now(timezone.utc)
+    projects = fetch_all(db, "SELECT id, name FROM projects ORDER BY id")
+    sent = 0
+    for project in projects:
+        project_id = int(project["id"])
+        rows = _blocked_rows(db, project_id)
+        count = len(rows)
+        alert = fetch_one(db, "SELECT * FROM blocked_alerts WHERE project_id = :p", {"p": project_id})
+        armed = True if alert is None else int(alert.get("armed") or 0) == 1
+        last = "" if alert is None else trim(to_str(alert.get("sent_at") or ""))
+        if count <= BLOCKED_ALERT_ABOVE:
+            if alert is not None and not armed:
+                db.execute("UPDATE blocked_alerts SET armed = 1 WHERE project_id = :p", {"p": project_id})
+            continue
+        if not armed:
+            continue
+        if _within_hours(last, BLOCKED_EMAIL_HOURS, current):
+            continue
+        owners = project_owner_addresses(db, project_id)
+        if not owners:
+            continue
+        name = trim(to_str(project.get("name") or "")) or "the project"
+        enqueue_mail(to=owners, subject=f"[{name}] {count} tickets are blocked",
+                     text=_blocked_body(project_id, name, rows))
+        sent += 1
+        if alert is None:
+            db.execute("INSERT INTO blocked_alerts (project_id, sent_at, armed) VALUES (:p, :t, 0)",
+                       {"p": project_id, "t": stamp})
+        else:
+            db.execute("UPDATE blocked_alerts SET sent_at = :t, armed = 0 WHERE project_id = :p",
+                       {"t": stamp, "p": project_id})
+    return "" if sent == 0 else (str(sent) + " blocked-ticket email" + ("s" if sent != 1 else ""))

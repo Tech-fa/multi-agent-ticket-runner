@@ -130,6 +130,9 @@ def request_join(db: Connection, user: dict, project_id: int, note: str = "") ->
         )
     row = membership(db, project_id, user_id)
     assert row is not None
+    from .email import notify_join_request
+
+    notify_join_request(db, user, project_id, note, row)
     return row
 
 

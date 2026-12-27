@@ -1,8 +1,8 @@
-// Profile: who you are and your API tokens for the trun CLI (create one, shown once; revoke).
+// Profile: who you are, the email used for notifications, and API tokens for the trun CLI.
 
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api, messageOf } from '../api'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Avatar, Shell } from '../components/Shell'
@@ -16,6 +16,15 @@ export function ProfilePage() {
   const tokens = useQuery({ queryKey: ['tokens'], queryFn: () => api.get<{ tokens: ApiToken[] }>('/api/tokens') })
   useTitle('Profile')
   const user = session.data?.user
+  const [params] = useSearchParams()
+  const flash = useFlash()
+  const emailStatus = params.get('email')
+  const emailError = params.get('error')
+
+  useEffect(() => {
+    if (emailStatus === 'confirmed') flash.showNotice('Notification email confirmed.')
+    if (emailStatus === 'error') flash.showError(emailError || 'That confirmation link is not valid.')
+  }, [emailStatus, emailError, flash])
 
   return (
     <Shell section="profile">
@@ -30,6 +39,7 @@ export function ProfilePage() {
             <p className="hint">{user.role === 'admin' ? 'Admin: you see and change every project.' : 'Signed in with GitHub. The server only knows who you are; it has no access to your repositories.'}</p>
           </section>
         )}
+        {user && <NotifyEmail />}
         <section className="panel">
           <h2>Connect your agent</h2>
           <p className="hint">Pick Claude Code, Grok Build or Codex, copy the commands, and wait until your agent connects.</p>
@@ -81,6 +91,49 @@ function TokenRow({ token }: { token: ApiToken }) {
         </ConfirmDialog>
       )}
     </li>
+  )
+}
+
+function NotifyEmail() {
+  const session = useSession()
+  const flash = useFlash()
+  const client = useQueryClient()
+  const { run, busy } = useRun()
+  const notify = session.data?.notify_email ?? ''
+  const github = session.data?.github_email ?? ''
+  const pending = session.data?.notify_email_pending ?? ''
+  const [email, setEmail] = useState(notify)
+  const [seenNotify, setSeenNotify] = useState(notify)
+  if (notify !== seenNotify) {
+    setSeenNotify(notify)
+    setEmail(notify)
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    const result = await run(() => api.post<{ notice: string }>('/api/profile/email', { email }))
+    if (result !== undefined) {
+      flash.showNotice(result.notice)
+      await client.invalidateQueries({ queryKey: ['session'] })
+    }
+  }
+
+  const shown = notify !== '' ? notify : (github !== '' ? github + ' (public GitHub email)' : 'none')
+
+  return (
+    <section className="panel">
+      <h2>Email for notifications</h2>
+      <p className="hint">Empty means the public GitHub email, shown as such. A sign-in never changes this. A new address is used only after you open the link sent to it, valid for 24 hours.</p>
+      <p>Current: {shown}</p>
+      {pending !== '' && <p className="hint">Waiting for confirmation of {pending}.</p>}
+      {session.data?.email_enabled === false && <p className="hint">This server is not sending email.</p>}
+      <form onSubmit={(e) => void submit(e)}>
+        <label htmlFor="notify-email">Email for notifications
+          <input id="notify-email" type="text" inputMode="email" autoComplete="email" maxLength={200} placeholder={github !== '' ? github : 'you@example.com'} value={email} onChange={(e) => setEmail(e.target.value)} />
+        </label>
+        <button type="submit" disabled={busy}>Save</button>
+      </form>
+    </section>
   )
 }
 

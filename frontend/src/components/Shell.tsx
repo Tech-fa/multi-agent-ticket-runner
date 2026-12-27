@@ -105,6 +105,8 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
     navigate('/login')
   }
 
+  const isOwner = (session.data?.memberships ?? []).some((m) => m.status === 'approved' && m.role === 'owner')
+  const missingNotify = Boolean(session.data?.email_enabled) && (isAdmin || isOwner) && session.data?.has_notify_address === false
   const pending = member?.pending_proposals ?? 0
   const joinRequests = useQuery({
     queryKey: ['requests', projectId],
@@ -228,6 +230,11 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
         </header>
         <div className="workspace-body">
           {!ownFlash && <FlashMessages />}
+          {missingNotify && (
+            <p className="banner" role="status">
+              Notifications cannot reach you: there is no email address on your account. <Link to="/profile">Add one on your profile</Link>.
+            </p>
+          )}
           {children}
         </div>
       </div>

@@ -2,6 +2,8 @@
 
 People sign in with GitHub (OAuth, identity only) or with the break-glass login when both `APP_USERNAME` and `APP_PASSWORD` are set. [`users.py`](../../backend/ticket_runner/services/users.py)
 
+Each person may set **Email for notifications** on their profile. Empty means the public GitHub email. Other members never see the address. [`users.py` `request_notify_email`](../../backend/ticket_runner/services/users.py), [notifications.md](notifications.md)
+
 `ALLOWED_GITHUB_LOGINS`, when set, limits who may sign in. Admins always may. Taking someone off the list signs them out and stops their trun tokens. [`users.py` `may_sign_in`](../../backend/ticket_runner/services/users.py), [`deps.py` `session_user`](../../backend/ticket_runner/api/deps.py)
 
 A person who is not in a project gets the same 404 as for a project that does not exist. [`deps.py` `require_project_member`](../../backend/ticket_runner/api/deps.py)

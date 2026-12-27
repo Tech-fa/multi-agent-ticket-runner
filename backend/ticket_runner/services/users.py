@@ -7,7 +7,10 @@ ADMIN_GITHUB_LOGINS, checked again at every sign-in.
 
 from __future__ import annotations
 
+import hashlib
 import os
+import secrets
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlencode
 
@@ -21,6 +24,8 @@ GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
 GITHUB_USER_URL = "https://api.github.com/user"
 GITHUB_SCOPE = "read:user"
 LOCAL_SUFFIX = "~local"
+NOTIFY_EMAIL_HOURS = 24
+NOTIFY_EMAIL_MAX = 200
 
 
 # --- configuration -----------------------------------------------------------------------------------
@@ -97,6 +102,100 @@ def user_out(user: dict) -> dict:
     }
 
 
+def _notify_token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def clean_notify_email(value: str) -> str:
+    email = (value or "").strip()
+    if email == "":
+        return ""
+    if len(email) > NOTIFY_EMAIL_MAX or "@" not in email or " " in email or "\n" in email or "\r" in email:
+        raise ValueError("Enter an email address.")
+    return email
+
+
+def profile_email_state(user: dict) -> dict:
+    """What the signed-in person sees about their notification address. Other members never get this."""
+    from .email import notification_address, resend_enabled
+
+    notify = str(user.get("notify_email") or "").strip()
+    github = str(user.get("email") or "").strip()
+    pending = str(user.get("notify_email_pending") or "").strip()
+    return {
+        "email_enabled": resend_enabled(),
+        "notify_email": notify,
+        "github_email": github,
+        "notify_email_pending": pending,
+        "has_notify_address": notification_address(user) != "",
+    }
+
+
+def request_notify_email(db: Connection, user: dict, email: str) -> dict:
+    """Start a change of the notification address. Empty clears it and falls back to the GitHub email.
+    A new address is stored as pending until the person opens the link sent to it."""
+    from .email import notify_confirm_email
+
+    cleaned = clean_notify_email(email)
+    user_id = int(user["id"])
+    if cleaned == "":
+        db.execute(
+            """UPDATE users SET notify_email = '', notify_email_pending = '', notify_email_token = '',
+               notify_email_sent_at = '' WHERE id = :id""",
+            {"id": user_id},
+        )
+        found = user_by_id(db, user_id)
+        assert found is not None
+        return found
+    current = str(user.get("notify_email") or "").strip()
+    if cleaned.lower() == current.lower() and current != "":
+        return user
+    token = secrets.token_urlsafe(32)
+    now = now_iso()
+    db.execute(
+        """UPDATE users SET notify_email_pending = :email, notify_email_token = :token, notify_email_sent_at = :now
+           WHERE id = :id""",
+        {"email": cleaned, "token": _notify_token_hash(token), "now": now, "id": user_id},
+    )
+    notify_confirm_email(cleaned, token)
+    found = user_by_id(db, user_id)
+    assert found is not None
+    return found
+
+
+def confirm_notify_email(db: Connection, token: str) -> dict:
+    """Use the pending address after the person opens the link. The link is valid for 24 hours."""
+    raw = (token or "").strip()
+    if raw == "":
+        raise ValueError("That confirmation link is not valid.")
+    row = fetch_one(db, "SELECT * FROM users WHERE notify_email_token = :t AND notify_email_token <> ''",
+                    {"t": _notify_token_hash(raw)})
+    if row is None:
+        raise ValueError("That confirmation link is not valid.")
+    sent = str(row.get("notify_email_sent_at") or "")
+    try:
+        stamp = datetime.fromisoformat(sent)
+    except ValueError:
+        stamp = None
+    if stamp is None:
+        raise ValueError("That confirmation link has expired.")
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) - stamp >= timedelta(hours=NOTIFY_EMAIL_HOURS):
+        raise ValueError("That confirmation link has expired.")
+    pending = str(row.get("notify_email_pending") or "").strip()
+    if pending == "" or "@" not in pending:
+        raise ValueError("That confirmation link is not valid.")
+    db.execute(
+        """UPDATE users SET notify_email = :email, notify_email_pending = '', notify_email_token = '',
+           notify_email_sent_at = '' WHERE id = :id""",
+        {"email": pending, "id": int(row["id"])},
+    )
+    found = user_by_id(db, int(row["id"]))
+    assert found is not None
+    return found
+
+
 def is_admin(user: dict | None) -> bool:
     return user is not None and user.get("role") == "admin"
 
@@ -126,6 +225,7 @@ def upsert_github_user(db: Connection, identity: dict[str, Any]) -> dict:
     email = str(identity.get("email") or "").strip() if "email" in identity else ""
     role = "admin" if login.lower() in admin_logins() else "user"
     now = now_iso()
+    inserted = False
     with transaction(db):
         lock(db, "users")  # logins are unique: one sign-in writes users at a time
         existing = fetch_one(db, "SELECT id FROM users WHERE github_id = :gid", {"gid": github_id})
@@ -153,8 +253,13 @@ def upsert_github_user(db: Connection, identity: dict[str, Any]) -> dict:
                  "now": now},
             )
             user_id = int(cur.fetchone()["id"])
+            inserted = True
     found = user_by_id(db, user_id)
     assert found is not None
+    if inserted:
+        from .email import notify_new_sign_in
+
+        notify_new_sign_in(db, found)
     return found
 
 

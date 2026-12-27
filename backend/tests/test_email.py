@@ -1,4 +1,4 @@
-"""Resend notification email: proposals, human approval, and done."""
+"""Resend notification email: proposals, human approval, and done. Other messages: test_notifications.py."""
 
 from __future__ import annotations
 
