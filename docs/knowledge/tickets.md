@@ -53,7 +53,7 @@ What moves it:
 - **CI failed while a reviewer holds it:** stays in review with `ci_state` `failed`. If that review then ends without a result, the ticket goes back to `todo`. [`jobs.py` `evaluate_ticket`, `_free_review`](../../backend/ticket_runner/services/jobs.py)
 - **No CI checks** after `CI_NONE_MINUTES` (default 30): `need_help`. [`jobs.py` `evaluate_ticket`, `ci_none_minutes`](../../backend/ticket_runner/services/jobs.py)
 - **Pull request closed without merging:** `need_help`. [`jobs.py` `evaluate_ticket`](../../backend/ticket_runner/services/jobs.py)
-- **Every pull request merged:** `done`. [`jobs.py` `evaluate_ticket`](../../backend/ticket_runner/services/jobs.py)
+- **Every pull request merged:** `done`. A `need_help` ticket whose pull requests are all merged also becomes `done`, whether the merge webhook arrives later or the merge was already stored. [`jobs.py` `evaluate_ticket`](../../backend/ticket_runner/services/jobs.py)
 - **Conflicts with the base branch,** and nobody reviewing: back to `todo` with a rebase note. [`jobs.py` `evaluate_ticket`](../../backend/ticket_runner/services/jobs.py)
 - **A person's comment or changes-requested review** after the review started, from someone who may write to the repository or is an approved member, and who is not the pull request author, the current reviewer, or the App bot: back to `todo` with the comments stored. [`jobs.py` `_feedback_after_epoch`, `evaluate_ticket`](../../backend/ticket_runner/services/jobs.py)
 - **Review approved:** stays `in_review`, stores the approved head commit. A merge job merges it when CI is green and GitHub allows the merge. [`jobs.py` `report_review`](../../backend/ticket_runner/services/jobs.py)
@@ -62,7 +62,7 @@ What moves it:
 - **Review need-help:** same try count as implementation. Before the last try the reviewer is cleared and the ticket stays `in_review`. On the last try it becomes `need_help`. [`jobs.py` `report_need_help`](../../backend/ticket_runner/services/jobs.py)
 - **Review lease expired or reviewer silent** for `AGENT_QUIET_SECONDS` (default 300): the reviewer is cleared. [`jobs.py` `expire_leases`, `review_stale_tick`](../../backend/ticket_runner/services/jobs.py)
 - **Merge succeeded:** `done`. [`jobs.py` `report_merge`](../../backend/ticket_runner/services/jobs.py)
-- **Merge failed:** the merge is freed for the next member. After 3 failures in a row, `need_help`. A merge that failed because GitHub had not finished computing mergeability does not count, up to 10 such tries. [`jobs.py` `report_merge`](../../backend/ticket_runner/services/jobs.py)
+- **Merge failed:** the merge is freed for the next member. After 3 failures in a row, `need_help`. A merge that failed because GitHub had not finished computing mergeability does not count, up to 10 such tries. A merge that failed because of a conflict is re-read from GitHub whatever the stored `mergeable` value was; if GitHub confirms the conflict, the ticket goes back to `todo` with the rebase note and the failure does not count. [`jobs.py` `report_merge`](../../backend/ticket_runner/services/jobs.py)
 - **GitHub still needs a required review** after agent approval: stays `in_review`, shown as Waiting for a person. No merge job is handed out. The ticket is never blocked for this reason. [`jobs.py` `sync_owner_wait`, `mergeable_now`](../../backend/ticket_runner/services/jobs.py)
 
 Which CI checks count: `pull_request.required_checks` in `ticket-runner.yml` when that list is non-empty; otherwise every check and commit status on the pull request. Empty checks mean "none". [`jobs.py` `ci_verdict`](../../backend/ticket_runner/services/jobs.py)
@@ -70,6 +70,8 @@ Which CI checks count: `pull_request.required_checks` in `ticket-runner.yml` whe
 ### Blocked / need help (`need_help`)
 
 A person must answer. The board records whether it was blocked from implementation or from review (`blocked_from`). [`tickets.py` `blocked_from_status`](../../backend/ticket_runner/services/tickets.py)
+
+When every pull request of a `need_help` ticket is merged, the ticket becomes `done`. That happens when the merge webhook arrives, and on the worker's jobs tick if the merge was already stored, so a ticket blocked after its pull request merged is repaired without a person moving it. A `need_help` ticket with an open pull request, or with only some of its pull requests merged, stays `need_help`. [`jobs.py` `evaluate_ticket`, `merged_need_help_tick`](../../backend/ticket_runner/services/jobs.py)
 
 Who can send it back to `todo`: a project owner (or the admin), or the member whose agent ran it last. Optional details are stored on the ticket notes. Help-attempt count is reset. [`tickets.py` router `requeue`](../../backend/ticket_runner/api/routers/tickets.py), [`tickets.py` `requeue_ticket`, `blocked_for`](../../backend/ticket_runner/services/tickets.py)
 

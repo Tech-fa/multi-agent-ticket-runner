@@ -67,8 +67,10 @@ POST /api/jobs/next ──► 200 job (or 204: nothing to do; wait and ask again
 0. A merge job before anything else: an approved ticket whose CI passed, whose pull request is open and not
    known to conflict (GitHub's `mergeable` true, or still unknown), and whose head is still the commit that was
    approved. Any approved member may take it; it needs no agent. When `mergeable` was unknown and the merge fails
-   because GitHub was still computing it or found a conflict, the failure does not count toward the three-strikes
-   limit: the server re-reads the pull request right away.
+   because GitHub was still computing it, the failure does not count toward the three-strikes limit: the server
+   re-reads the pull request right away. When the merge fails because of a conflict, the server re-reads the pull
+   request whatever the stored `mergeable` value was; if GitHub confirms the conflict, the ticket goes back to
+   to-do with the rebase note, and the failure does not count. Other merge failures still block after three in a row.
 1. If the project has at least `review_threshold` (default 3) pull requests ready for review that this user did
    not author, the oldest one (by when its CI went green) is a review job. The same when no other member's agent
    is connected and this user can review something waiting: every review comes before the next implementation.
@@ -195,6 +197,11 @@ next reviewer, and that agent's brief tells it to get past the earlier note befo
 of the project's owners, or the member whose agent ran it last, adds the missing details and moves it back to to
 do (`POST /api/tickets/{key}/requeue {"answer": "…"}`). The details go on the ticket's notes under their name,
 and the count starts again. A pull request opened (report done) also resets it.
+
+When every pull request of a blocked ticket is merged, the ticket becomes done. That happens when the merge
+webhook arrives, and on the next worker tick if the merge was already stored, so a ticket that stayed blocked
+after its pull request merged is repaired without a person. A blocked ticket with an open pull request, or with
+only some of its pull requests merged, stays blocked.
 
 Write the note for someone who was not there: what blocks you, what you tried, the exact error with its command,
 what would unblock it (the options and the one you would pick), and what is pushed.

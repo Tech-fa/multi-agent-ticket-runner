@@ -933,9 +933,9 @@ def test_merge_not_ready_without_the_app_still_does_not_count(team, monkeypatch)
 
 def test_merge_failure_counts_when_mergeable_was_known_or_policy(team):
     db = team["db"]
-    approved(team)  # mergeable true at claim time: a conflict error counts
+    approved(team)  # mergeable true at claim time: a still-computing error counts
     job = nxt(db, team["olga"], now=at(11))
-    jobs.report_merge(db, team["olga"], job["run_id"], False, "merge conflict", now=at(11))
+    jobs.report_merge(db, team["olga"], job["run_id"], False, "mergeability is still being computed", now=at(11))
     assert row(db, "S-1")["merge_failures"] == 1
     github_sync.upsert_pr(db, REPO, pr_obj(mergeable=None))
     job = nxt(db, team["olga"], now=at(12))
@@ -943,6 +943,83 @@ def test_merge_failure_counts_when_mergeable_was_known_or_policy(team):
                       "Pull request is not mergeable: the base branch policy prohibits the merge.", now=at(12))
     assert row(db, "S-1")["merge_failures"] == 2
     assert run(db, job["run_id"])["outcome"] == "merge_failed"
+
+
+def _block_after_merge_failures(team):
+    """S-1 approved, then three policy merge failures: the ticket is need_help."""
+    db = team["db"]
+    approved(team)
+    for attempt in range(1, jobs.MERGE_RETRIES + 1):
+        job = nxt(db, team["olga"], now=at(10 + attempt))
+        jobs.report_merge(db, team["olga"], job["run_id"], False,
+                          "Base branch policy prohibits the merge", now=at(10 + attempt))
+    t = row(db, "S-1")
+    assert t["status"] == "need_help"
+    return t
+
+
+def test_need_help_ticket_is_done_when_the_merge_webhook_arrives(team):
+    db = team["db"]
+    _block_after_merge_failures(team)
+    gate(db, state="closed", merged=True, now=at(20))
+    t = row(db, "S-1")
+    assert t["status"] == "done" and t["merge_failures"] == 0
+
+
+def test_need_help_ticket_already_merged_is_done_on_the_next_tick(team):
+    db = team["db"]
+    _block_after_merge_failures(team)
+    github_sync.upsert_pr(db, REPO, pr_obj(state="closed", merged=True))
+    assert row(db, "S-1")["status"] == "need_help"
+    jobs.tick(db, at(20))
+    assert row(db, "S-1")["status"] == "done"
+
+
+def test_need_help_ticket_stays_blocked_unless_every_pull_request_is_merged(team):
+    db = team["db"]
+    ticket(db, team["pid"], "S-1", "need_help",
+           pr_urls=f"https://github.com/{REPO}/pull/5\nhttps://github.com/{REPO}/pull/6",
+           author_user_id=int(team["alice"]["id"]), blocked_from="in_review")
+    github_sync.upsert_pr(db, REPO, pr_obj(number=5, state="closed", merged=True))
+    github_sync.upsert_pr(db, REPO, pr_obj(number=6, ref="S-1", state="open", merged=False))
+    jobs.on_pr_state_changed(db, github_sync.pr_state_row(db, REPO, 5), at(20))
+    jobs.tick(db, at(21))
+    assert row(db, "S-1")["status"] == "need_help"
+    github_sync.upsert_pr(db, REPO, pr_obj(number=5, state="open", merged=False))
+    github_sync.upsert_pr(db, REPO, pr_obj(number=6, ref="S-1", state="open", merged=False))
+    jobs.on_pr_state_changed(db, github_sync.pr_state_row(db, REPO, 5), at(22))
+    jobs.tick(db, at(23))
+    assert row(db, "S-1")["status"] == "need_help"
+
+
+def test_conflict_with_stored_mergeable_true_is_reread_and_goes_back_to_rebase(team):
+    db = team["db"]
+    approved(team)  # stored mergeable true, as before another ticket landed on the base branch
+    job = nxt(db, team["olga"], now=at(11))
+    assert run(db, job["run_id"])["mergeable_unknown"] == 0
+    client, fake = app(pr_routes(pr_obj(mergeable=False), checks=[check("test", "success")]))
+    out = jobs.report_merge(db, team["olga"], job["run_id"], False,
+                            "X Pull request acme/shop#5 is not mergeable: the merge commit cannot be cleanly created.",
+                            lookup=client, now=at(12))
+    t = row(db, "S-1")
+    assert out["status"] == "todo" and t["status"] == "todo" and "Rebase" in t["help_note"]
+    assert t["merge_failures"] == 0 and t["approved_head_sha"] == ""
+    assert github_sync.pr_state_row(db, REPO, 5)["mergeable"] == 0
+    assert any(r.url.path == f"/repos/{REPO}/pulls/5" for r in fake.requests)
+
+
+def test_three_non_conflict_merge_failures_still_block(team):
+    db = team["db"]
+    approved(team)
+    for attempt in range(1, jobs.MERGE_RETRIES + 1):
+        job = nxt(db, team["olga"], now=at(10 + attempt))
+        out = jobs.report_merge(db, team["olga"], job["run_id"], False, "Base branch policy prohibits the merge",
+                                now=at(10 + attempt))
+        t = row(db, "S-1")
+        if attempt < jobs.MERGE_RETRIES:
+            assert out["status"] == "in_review" and t["status"] == "in_review"
+        else:
+            assert out["status"] == "need_help" and t["status"] == "need_help"
 
 
 def test_a_new_commit_voids_the_approval(team):
