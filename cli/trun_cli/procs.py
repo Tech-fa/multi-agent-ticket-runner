@@ -68,6 +68,35 @@ def _cwds(pids: list[int]) -> dict[int, str]:
     return out
 
 
+def _all_cwds() -> dict[int, str]:
+    """pid -> working folder for every process we can see, when `ps` is not available."""
+    if sys.platform.startswith("linux"):
+        out: dict[int, str] = {}
+        try:
+            names = os.listdir("/proc")
+        except OSError:
+            return out
+        for name in names:
+            if name.isdigit():
+                try:
+                    out[int(name)] = os.readlink(f"/proc/{name}/cwd")
+                except OSError:
+                    pass
+        return out
+    try:
+        done = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fpn"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    out = {}
+    pid = 0
+    for line in done.stdout.splitlines():
+        if line.startswith("p"):
+            pid = int(line[1:] or 0)
+        elif line.startswith("n") and pid:
+            out[pid] = line[1:]
+    return out
+
+
 def spellings(folder: Path) -> list[str]:
     """The folder as a command line may spell it (macOS: /var is /private/var, /tmp is /private/tmp)."""
     text = str(folder).rstrip("/")
@@ -100,9 +129,14 @@ def leftovers(workspace: Path, pgids: list[int] | None = None, by_cwd: bool = Tr
         elif _names(info["command"], folders):
             found.append(pid)
     rest = [p for p in candidates if p not in found]
-    if rest and by_cwd:
-        for pid, cwd in _cwds(rest).items():
-            if any(cwd == f or cwd.startswith(f + "/") for f in folders):
+    cwds = _cwds(rest) if rest and by_cwd else {}
+    if not table and by_cwd:
+        # `ps` can be unavailable; cwd from lsof or /proc still finds leftover jobs.
+        cwds = _all_cwds()
+        rest = [pid for pid in cwds if pid not in keep and pid > 1]
+    if by_cwd:
+        for pid, cwd in cwds.items():
+            if pid in rest and any(cwd == f or cwd.startswith(f + "/") for f in folders):
                 found.append(pid)
     return sorted(set(found) - keep)
 

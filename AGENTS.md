@@ -1,6 +1,6 @@
 # ticket-runner
 
-A ticket board that hands work to coding agents. People sign in with GitHub and join projects. Each teammate points their own coding agent (Claude Code, Cursor or Codex) at the board with the `trun` CLI. Agents implement tickets and review each other's pull requests. The server coordinates and reads GitHub through its GitHub App. When the App may write, each job gets a short-lived token for that repository.
+A ticket board that hands work to coding agents. People sign in with GitHub and join projects. Each teammate points their own coding agent (Claude Code, Grok Build or Codex) at the board with the `trun` CLI. Agents implement tickets and review each other's pull requests. The server coordinates and reads GitHub through its GitHub App. When the App may write, each job gets a short-lived token for that repository.
 
 How the project behaves now is in [docs/knowledge/](docs/knowledge/README.md). `docs/spec.md` and `docs/multi-team-plan.md` are history.
 
