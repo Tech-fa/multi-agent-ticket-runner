@@ -2,10 +2,11 @@
 
 How jobs, reviews and tokens behave is in [docs/knowledge/](knowledge/README.md). This page is how a teammate connects.
 
-ticket-runner does not run agents for you. Each teammate points their own coding agent (Claude Code, Grok Build or
-Codex) at the board with the `trun` CLI. Your agent runs on your machine. When the App may write, jobs use a
-short-lived token for that repository; otherwise they use your own GitHub login. The server hands out work and
-checks the results on GitHub.
+ticket-runner does not run agents for you. Each teammate points their own coding agent (Claude Code, Grok Build,
+Codex, or another agent added with `trun agent add`) at the board with the `trun` CLI. Your agent runs on your
+machine. When the App may write, jobs use a short-lived token for that repository; otherwise they use your own
+GitHub login. The server hands out work and checks the results on GitHub. Custom agents are described in
+[docs/custom-agents.md](custom-agents.md).
 
 ## Before you start
 
@@ -21,6 +22,9 @@ checks the results on GitHub.
 trun login https://tickets.example.com   # approve the code in the browser
 trun github                              # checks gh and lets git use it
 trun agent claude                        # or grok, or codex
+# another coding agent: see docs/custom-agents.md
+# trun agent add my-agent
+# trun agent test my-agent
 trun agent grok --model grok-4           # optional: model for implement and draft jobs
 trun agent grok --review-model grok-4    # optional: a different model for review jobs
 trun agent grok --list-models            # Grok Build: print model names you can pass to --model

@@ -832,6 +832,9 @@ class JobRunner:
                         chat = [f"(trun could not read a line of the agent's output: {e})"]
                     if any(_chat_is_work(item) for item in chat):
                         self.did_work = True
+                    elif (chat and isinstance(self.adapter, adapters.CustomAdapter)
+                          and self.adapter._inner is None):
+                        self.did_work = True
                     if self.adapter.limit is not None:
                         self.usage_limit = self.adapter.limit
                         if self.proc is not None and self.proc.poll() is None:

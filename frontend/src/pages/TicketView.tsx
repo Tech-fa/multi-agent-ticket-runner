@@ -404,7 +404,7 @@ function RunRow({ run }: { run: TicketRun }) {
         <span title={u.input_tokens + ' input, ' + u.output_tokens + ' output, ' + u.cache_read_tokens + ' cache read, '
           + u.cache_write_tokens + ' cache write (' + SOURCE_NOTE[u.source] + ')'
           + (u.cost_usd !== null ? ' · about USD ' + u.cost_usd.toFixed(2) + ' at API prices' : '')}>
-          {u.source === 'unavailable' && u.total_tokens === 0 ? 'no usage' : tokens(u.total_tokens) + ' tokens'}
+          {u.source === 'unavailable' ? 'unavailable' : tokens(u.total_tokens) + ' tokens'}
           {u.source === 'self_reported' && ' (self-reported)'}
         </span>
         {' '}<time className="hint" dateTime={run.started_at} title={fullWhen(run.started_at)}>{age(run.started_at)}</time>

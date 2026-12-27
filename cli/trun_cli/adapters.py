@@ -571,11 +571,115 @@ ADAPTERS: dict[str, type[Adapter]] = {
     "claude": ClaudeAdapter, "grok": GrokAdapter, "cursor": CursorAdapter, "codex": CodexAdapter,
 }
 
+_OUTPUT_ADAPTERS = {
+    "claude": ClaudeAdapter,
+    "grok": GrokAdapter,
+    "cursor": CursorAdapter,
+    "codex": CodexAdapter,
+}
+
+
+class CustomAdapter(Adapter):
+    """A coding agent described only in the person's config.toml.
+
+    The command is a list and is never passed to a shell. `{prompt}` and `{model}` are
+    substituted as whole arguments. With output = "text", each stdout line is shown as it
+    comes and token usage stays unavailable."""
+
+    def __init__(self, name: str, settings: dict[str, Any] | None = None) -> None:
+        super().__init__()
+        from . import custom
+
+        self.name = name
+        self.settings = settings if settings is not None else custom.settings_of(name)
+        self.bins = (str((self.settings.get("command") or ["agent"])[0]),)
+        self.default_flags = []
+        self.verified = "custom agent from config.toml"
+        self._inner: Adapter | None = None
+        output = str(self.settings.get("output") or "text")
+        if output in _OUTPUT_ADAPTERS:
+            self._inner = _OUTPUT_ADAPTERS[output]()
+            self.usage = self._inner.usage
+
+    def find_bin(self, configured: str = "") -> str | None:
+        program = configured or str((self.settings.get("command") or [""])[0])
+        return super().find_bin(program)
+
+    def argv(self, binary: str, prompt: str, flags: list[str] | None = None, extra: list[str] | None = None) -> list[str]:
+        from . import custom
+
+        command = [str(x) for x in self.settings.get("command") or []]
+        if command:
+            command = [binary, *command[1:]]
+        model = ""
+        if extra and "--model" in extra:
+            idx = extra.index("--model")
+            if idx + 1 < len(extra):
+                model = str(extra[idx + 1])
+        return custom.build_argv(command, prompt, model)
+
+    def env(self, base: dict | None = None) -> dict[str, str]:
+        from . import custom
+
+        return custom.pass_env_values([str(x) for x in self.settings.get("pass_env") or []], base)
+
+    def state_dirs(self) -> list[Path]:
+        from . import custom
+
+        return custom.expand_state([str(x) for x in self.settings.get("state") or []])
+
+    def sign_in_command(self) -> str:
+        return "the sign-in command for " + self.name
+
+    def sign_in_argv(self, binary: str) -> list[str] | None:
+        check = [str(x) for x in self.settings.get("check") or []]
+        if not check:
+            return None
+        if check[0] == self.bins[0] or Path(check[0]).name == Path(binary).name:
+            return [binary, *check[1:]]
+        found = shutil.which(check[0]) or check[0]
+        return [found, *check[1:]]
+
+    def mcp_list_argv(self, binary: str) -> list[str]:
+        return [binary, "--help"]
+
+    def parse_mcp_servers(self, text: str) -> list[tuple[str, str]] | None:
+        return []
+
+    def feed(self, line: str) -> list[str]:
+        if self._inner is not None:
+            chat = self._inner.feed(line)
+            self.usage = self._inner.usage
+            if self._inner.limit is not None:
+                self.limit = self._inner.limit
+            return chat
+        text = line.rstrip("\n")
+        return [text] if text.strip() else []
+
+    def usage_so_far(self) -> dict:
+        if self._inner is not None:
+            return self._inner.usage_so_far()
+        return dict(self.usage)
+
 
 def adapter(name: str) -> Adapter:
-    if name not in ADAPTERS:
-        raise ValueError("The agent must be one of: " + ", ".join(ADAPTERS) + ".")
-    return ADAPTERS[name]()
+    if name in ADAPTERS:
+        return ADAPTERS[name]()
+    from . import custom
+
+    if custom.is_custom(name):
+        return CustomAdapter(name)
+    offered = ", ".join(config_offered())
+    extra = custom.custom_names()
+    if extra:
+        offered += ", or a custom agent: " + ", ".join(extra)
+    raise ValueError("The agent must be one of: " + offered + ".")
+
+
+def config_offered() -> tuple[str, ...]:
+    from . import config
+
+    return config.OFFERED_AGENTS
 
 
 def resolved_bin(binary: str) -> str:
@@ -603,6 +707,10 @@ def is_grok_program(binary: str) -> bool:
 def runtime_adapter(agent: str, binary: str = "") -> Adapter:
     """The adapter that matches the program trun will run. A machine still set to cursor keeps that name,
     but Grok Build behind cursor-agent is driven with Grok's flags and output."""
+    from . import custom
+
+    if custom.is_custom(agent):
+        return CustomAdapter(agent)
     if agent == "grok" or (binary and is_grok_program(binary)):
         return GrokAdapter()
     return adapter(agent)
@@ -624,6 +732,21 @@ def check_signed_in(agent: str, binary: str, env: dict[str, str] | None = None) 
     in for Grok Build. The key's value is never returned."""
     ad = runtime_adapter(agent, binary)
     source = os.environ if env is None else env
+    from . import custom
+
+    if custom.is_custom(agent):
+        argv = ad.sign_in_argv(binary)
+        if argv is None:
+            return None, "Could not tell whether " + agent + " is signed in."
+        try:
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=20,
+                                  env=dict(source) if env is not None else None)
+        except (OSError, subprocess.SubprocessError):
+            return None, "Could not tell whether " + agent + " is signed in."
+        if done.returncode == 0:
+            return True, ""
+        return False, ("The agent is not signed in. Run the agent's own sign-in, then `trun agent test "
+                       + agent + "`.")
     grok = ad.name == "grok" or is_grok_program(binary)
     if grok:
         for key in ("XAI_API_KEY", "GROK_CODE_XAI_API_KEY", "CURSOR_API_KEY"):

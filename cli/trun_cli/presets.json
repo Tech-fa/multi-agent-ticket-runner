@@ -1,0 +1,10 @@
+{
+  "gemini": {
+    "title": "Gemini CLI",
+    "command": ["gemini", "-p", "{prompt}", "--approval-mode", "yolo", "--skip-trust", "--model", "{model}"],
+    "state": ["~/.gemini"],
+    "pass_env": ["GEMINI_API_KEY"],
+    "output": "text",
+    "verified": "Official Gemini CLI reference https://geminicli.com/docs/cli/cli-reference/ (page updated 2026-05-01): -p/--prompt, --approval-mode yolo, --skip-trust, --model. Authentication guide https://geminicli.com/docs/get-started/authentication/ (page updated 2026-12-01): GEMINI_API_KEY. State folder ~/.gemini from the same authentication guide (.gemini/.env). The gemini program was not installed on the machine that added this preset, so the command was checked against that documentation, not a local --help. Checked 2026-12-27."
+  }
+}

@@ -18,7 +18,7 @@ from typing import Any, List, Optional
 import click
 import typer
 
-from . import adapters, approve, config, gh, jobrun, limits, projconf, sandbox
+from . import adapters, agent_cmd, approve, config, custom, gh, jobrun, limits, projconf, sandbox
 from . import selfupdate, warm
 from .client import Api, ApiError, BudgetReached, UpdateRequired, server_url_problem
 from .relay import RelayApi, parent_alive
@@ -35,6 +35,7 @@ app.add_typer(project_app, name="project")
 app.add_typer(requirement_app, name="requirement")
 from .design_cmd import design_app  # noqa: E402 - trun design
 app.add_typer(design_app, name="design")
+app.add_typer(agent_cmd.agent_app, name="agent")
 
 BACKOFF_START = 30.0
 BACKOFF_MAX = 300.0
@@ -163,6 +164,8 @@ PERMISSION_FLAGS = {"claude": "--permission-mode bypassPermissions", "cursor": "
 
 
 def _flags_text(name: str, cfg: dict) -> str:
+    if custom.is_custom(name, cfg):
+        return "the command you set in config.toml"
     if isinstance(config.agent_settings(cfg, name).get("flags"), list):
         return "the flags you set in config.toml"
     return PERMISSION_FLAGS.get(name, "its headless flags")
@@ -170,9 +173,13 @@ def _flags_text(name: str, cfg: dict) -> str:
 
 def confirm_unattended(cfg: dict, agent_name: str, yes: bool) -> None:
     """Print the warning and ask, once per machine. The answer is kept as accepted_unattended = true in
-    config.toml. --yes skips the question (service setups) and is remembered the same way."""
-    if cfg.get("accepted_unattended") is True:
+    config.toml. --yes skips the question (service setups) and is remembered the same way.
+    Asks again when a custom agent's command has changed."""
+    changed = agent_cmd.command_changed(cfg, agent_name)
+    if cfg.get("accepted_unattended") is True and not changed:
         return
+    if changed and cfg.get("accepted_unattended") is True:
+        say("The agent's command changed. Confirm unattended work again.")
     say(UNATTENDED_WARNING.format(agent=agent_name, flags=_flags_text(agent_name, cfg), work=config.work_dir()))
     if not yes:
         try:
@@ -183,6 +190,11 @@ def confirm_unattended(cfg: dict, agent_name: str, yes: bool) -> None:
             fail("Not confirmed; nothing was run. Run the command again and answer yes, or pass --yes.")
     config.update(accepted_unattended=True)
     cfg["accepted_unattended"] = True
+    if custom.is_custom(agent_name, cfg):
+        try:
+            agent_cmd._remember_command(cfg, agent_name, custom.settings_of(agent_name, cfg))
+        except custom.CustomError:
+            pass
     say("Confirmed. trun will not ask again on this machine (accepted_unattended = true in "
         + str(config.config_path()) + ").")
 
@@ -274,8 +286,8 @@ def github(yes: bool = typer.Option(False, "--yes", "-y", help="Run `gh auth set
         say("git now uses gh's credentials." if done else "gh auth setup-git failed: " + out)
 
 
-@app.command()
-def agent(name: str = typer.Argument(..., help="claude, grok or codex"),
+@agent_cmd.agent_app.command("use", hidden=True)
+def agent(name: str = typer.Argument(..., help="claude, grok or codex, or a custom agent name"),
           bin: str = typer.Option("", "--bin", help="The agent's binary, when it is not on PATH."),
           model: Optional[str] = typer.Option(None, "--model", help="Model for implement and draft jobs (`--model \"\"` clears)."),
           review_model: Optional[str] = typer.Option(None, "--review-model",
@@ -285,8 +297,12 @@ def agent(name: str = typer.Argument(..., help="claude, grok or codex"),
           yes: bool = typer.Option(False, "--yes", "-y", help="Accept the unattended-permissions warning without asking.")) -> None:
     """Choose the coding agent trun runs on this machine. The first time, trun explains that the agent runs with
     its permission prompts off, and asks you to confirm."""
+    if custom.is_custom(name):
+        agent_cmd.choose_custom(name, yes)
+        return
     if name not in config.AGENTS:
-        fail("The agent must be one of: " + ", ".join(config.OFFERED_AGENTS) + ".")
+        fail("The agent must be one of: " + ", ".join(config.OFFERED_AGENTS)
+             + ", or a custom agent added with `trun agent add`.")
     a = adapters.adapter(name)
     if bin and not (Path(bin).expanduser().is_file() and os.access(Path(bin).expanduser(), os.X_OK)):
         fail(f"{bin} is not an executable file.")
@@ -389,8 +405,13 @@ def _kinds(tickets_only: bool, reviews_only: bool) -> list[str] | None:
 
 def _settings(cfg: dict, keep: bool) -> jobrun.Settings:
     name = str(cfg.get("agent") or "claude")
-    if name not in config.AGENTS:
-        fail(f"config.toml names the agent {name!r}; use claude, grok or codex (`trun agent …`).")
+    if name not in config.AGENTS and not custom.is_custom(name, cfg):
+        fail(f"config.toml names the agent {name!r}; use claude, grok or codex, or a custom agent (`trun agent add`).")
+    if custom.is_custom(name, cfg):
+        try:
+            custom.settings_of(name, cfg)
+        except custom.CustomError as e:
+            fail(str(e))
     return _settings_named(cfg, keep, name)
 
 
@@ -427,7 +448,9 @@ def _resolve_can(cfg: dict) -> tuple[list[str], str, str]:
     if config.can_is_set(cfg):
         return config.abilities(cfg), "set", ""
     name = str(cfg.get("agent") or "claude")
-    if name not in config.AGENTS:
+    if name not in config.AGENTS and not custom.is_custom(name, cfg):
+        return [], "found", ""
+    if custom.is_custom(name, cfg):
         return [], "found", ""
     s = config.agent_settings(cfg, name)
     binary = adapters.adapter(name).find_bin(str(s.get("bin") or ""))
@@ -483,7 +506,10 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
     cfg = config.load()
     api = api_from_config(cfg)
     settings = _settings(cfg, keep)
-    binary = adapters.adapter(settings.agent).find_bin(settings.agent_bin)
+    try:
+        binary = adapters.adapter(settings.agent).find_bin(settings.agent_bin)
+    except (ValueError, custom.CustomError) as e:
+        fail(str(e))
     if binary is None:
         fail(f"The agent `{settings.agent}` is not installed here. Install it or run `trun agent …`.")
     if gh.gh_bin() is None:
@@ -534,6 +560,8 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
     model_bit = config.work_model_bit(config.agent_settings(cfg, settings.agent))
     say(f"trun work: {settings.agent}{model_bit} on {settings.machine}, project {work_project.get('name')} ({slug}), "
         f"{parallel} at a time, server {api.server}. Ctrl-C stops.")
+    if custom.usage_unavailable(settings.agent, cfg):
+        say(custom.WEEKLY_LIMIT_NOTE)
     say(browser_start_line(settings.can, browser_found if can_source == "found" else ""))
     say(sandbox.start_line(cfg))
     for line in sandbox.start_warnings(cfg):
@@ -619,7 +647,8 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
             switched = False
             if paused and pause is not None:
                 alt = str(cfg.get("when_limited") or "wait").strip()
-                if alt and alt != "wait" and alt in config.AGENTS and alt != settings.agent:
+                if alt and alt != "wait" and alt != settings.agent and (
+                        alt in config.AGENTS or custom.is_custom(alt, cfg)):
                     alt_bin = adapters.adapter(alt).find_bin(str(config.agent_settings(cfg, alt).get("bin") or ""))
                     if alt_bin is not None:
                         if not switched_said:
@@ -1054,10 +1083,13 @@ def _require_signed_in(agent: str, binary: str) -> None:
 
 def _agent_status_line(cfg: dict) -> str:
     name = str(cfg.get("agent") or "claude")
-    if name not in config.AGENTS:
+    if name not in config.AGENTS and not custom.is_custom(name, cfg):
         return f"Agent: {name} (unknown)."
     settings = config.agent_settings(cfg, name)
-    binary = adapters.adapter(name).find_bin(str(settings.get("bin") or ""))
+    try:
+        binary = adapters.adapter(name).find_bin(str(settings.get("bin") or ""))
+    except (ValueError, custom.CustomError) as e:
+        return f"Agent: {name} ({e})."
     if binary is None:
         return f"Agent: {name} is not installed."
     version = adapters.program_version(binary) or "version unknown"
