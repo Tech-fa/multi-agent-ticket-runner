@@ -1,7 +1,17 @@
-# How this project behaves
+# How ticket runner behaves now
 
-These pages are what the board's Knowledge tab shows. Members read them there without opening GitHub.
+These pages describe what the running code does. They are written so a person who does not code can look something up. Each statement links to the file that does it.
+
+Plans and older designs are history: [docs/spec.md](../spec.md), [docs/multi-team-plan.md](../multi-team-plan.md). How to install and connect an agent: [docs/getting-started.md](../getting-started.md), [docs/agents.md](../agents.md).
+
+Members read these pages on the board's Knowledge tab without opening GitHub. See [board.md](board.md).
 
 | Page | Subject |
 | --- | --- |
-| [board.md](board.md) | the Knowledge page: where the files come from, who may read them, and how they are shown |
+| [notifications.md](notifications.md) | every email: when it is sent, to whom, the subject, and what must be set |
+| [tickets.md](tickets.md) | every ticket status, what moves a ticket, tries and blocking, how a review is chosen |
+| [schedule.md](schedule.md) | everything that runs by itself: worker ticks, webhooks, leases, budgets, updates |
+| [permissions.md](permissions.md) | what an owner, a member, an admin and a trun token may do |
+| [github.md](github.md) | what the GitHub App reads and writes, and which token a job uses |
+| [settings.md](settings.md) | every environment variable and `ticket-runner.yml` key, with its default and effect |
+| [board.md](board.md) | the Knowledge tab: where the pages come from, who may read them, and how they are shown |
