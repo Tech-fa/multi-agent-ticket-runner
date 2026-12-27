@@ -76,6 +76,12 @@ When the server refuses an older `trun` with HTTP 426, `trun` downloads the whee
 
 Updating is a choice per server (`auto_update` in `~/.trun/config.toml`: `ask`, `on` or `off`, default `ask`). `TRUN_NO_AUTO_UPDATE` means off. `trun` does not update while a job of this `trun` is running, or from a command an agent runs inside a job, or from a source checkout. Every attempt is appended to `~/.trun/updates.log`. [`selfupdate.py`](../../cli/trun_cli/selfupdate.py)
 
+When the server needs a newer trun and another session on this machine still has a job, `trun work` stays open and names every open job, then updates once no job is running. It checks this machine every few seconds and does not ask the server again while it waits. Ctrl-C stops at once. Only one session installs; the others start again on the new version. A job taken with `trun next` is named, with how to finish or release it. Other commands, and commands an agent runs inside a job, do not wait: they name the job and exit. Runs in `runs.json` whose process is gone do not count as open. [`selfupdate.py` `wait_while_jobs_open`, `open_jobs`](../../cli/trun_cli/selfupdate.py), [`main.py` `main`](../../cli/trun_cli/main.py)
+
+A job thread never lets "update first" escape. The job still reports if the report was ready, then cleanup always finishes: workspace, containers labelled `trun.workspace` for that folder, and the `runs.json` entry. When trun cannot tell whether a reviewed pull request is the person's own, it does not keep the workspace. Each cleanup step is independent; a failure is one log line. [`jobrun.py` `JobRunner`, `cleanup`](../../cli/trun_cli/jobrun.py)
+
+At start, `trun work` removes leftovers of runs whose process is gone and whose lease has ended: the workspace (only inside trun's work folder), those labelled containers, and the entry. It compares the process start time as well as the pid. A live session, `--keep`, or a workspace with uncommitted or unpushed work is left alone. [`jobrun.py` `clear_dead_runs`](../../cli/trun_cli/jobrun.py)
+
 A job already running can still heartbeat, upload logs and usage, release, report, renew its GitHub token and download ticket files on the old version. A new job (`POST /api/jobs/next`) is refused until `trun` has updated. [`cliversion.py`](../../backend/ticket_runner/cliversion.py)
 
 ## Other clocks

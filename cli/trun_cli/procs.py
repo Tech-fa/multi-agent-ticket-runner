@@ -197,6 +197,53 @@ def _alive(pid: int) -> bool:
         return True
 
 
+def pid_alive(pid: int) -> bool:
+    """True when a process with this id exists. PermissionError means it exists and is not ours."""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def process_started(pid: int) -> str:
+    """A token that changes when this pid is reused. Empty when it cannot be read."""
+    if pid <= 1:
+        return ""
+    stat = Path(f"/proc/{pid}/stat")
+    if stat.is_file():
+        try:
+            text = stat.read_text(encoding="utf-8")
+            rparen = text.rfind(")")
+            fields = text[rparen + 2:].split()
+            return fields[19] if len(fields) > 19 else ""
+        except (OSError, IndexError):
+            return ""
+    try:
+        done = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return (done.stdout or "").strip()
+
+
+def same_process(pid: int, started: str) -> bool | None:
+    """True when pid is still that process, False when it is gone or reused, None when unsure."""
+    if pid <= 1:
+        return False
+    if not pid_alive(pid):
+        return False
+    current = process_started(pid)
+    if not started or not current:
+        return None
+    return current == started
+
+
 CONTAINER_LABEL = "trun.workspace"  # a container started for a job carries this label with the workspace's path
 
 
