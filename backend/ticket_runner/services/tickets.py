@@ -257,17 +257,21 @@ def report_ticket(db: Connection, key: str, status: str, pr_urls: list, note: st
         row = load_ticket(db, key)
         next_status = "done" if merged else ("human_approval" if ticket_wants_human_approval(db, row) else "in_review")
         cur = db.execute(
-            """UPDATE tickets SET status = :status, help_note = '', pr_urls = :prs, evidence = :evidence,
+            """UPDATE tickets SET status = :status, help_note = '', help_steps = '', help_reply = '', pr_urls = :prs, evidence = :evidence,
                 claim_boost = 0, queue_order = NULL, review_epoch = :epoch, quiet_returns = 0, help_attempts = 0, updated_at = :now
              WHERE ticket_key = :key AND status = 'in_progress'""",
             {"status": next_status, "prs": "\n".join(urls), "evidence": evidence, "epoch": now, "now": now, "key": key},
         )
     else:
+        from .need_help import notify_need_help, server_help
+
+        steps, reply = server_help("legacy")
         cur = db.execute(
-            """UPDATE tickets SET status = 'need_help', help_note = :note, pr_urls = '', evidence = '',
+            """UPDATE tickets SET status = 'need_help', help_note = :note, help_steps = :steps, help_reply = :reply,
+                pr_urls = '', evidence = '',
                 review_epoch = '', queue_order = NULL, blocked_from = 'in_progress', updated_at = :now
              WHERE ticket_key = :key AND status = 'in_progress'""",
-            {"note": note, "now": now, "key": key},
+            {"note": note, "steps": steps, "reply": reply, "now": now, "key": key},
         )
     if cur.rowcount != 1:
         raise ValueError("Only an in-progress ticket can be reported.")
@@ -279,6 +283,8 @@ def report_ticket(db: Connection, key: str, status: str, pr_urls: list, note: st
             notify_human_approval(db, int(row["project_id"]), key, str(row.get("summary") or ""))
         elif next_status == "done":
             notify_ticket_done(db, int(row["project_id"]), key, str(row.get("summary") or ""))
+    elif status == "need_help":
+        notify_need_help(db, key)
 
 
 def stop_running_ticket(db: Connection, key: str, reason: str = "Stopped from the board.") -> None:
@@ -340,8 +346,8 @@ def requeue_ticket(db: Connection, key: str, answer: str, login: str = "") -> No
         who = "Details from " + login if login != "" else "Details"
         note = (coerce.rtrim(note) + "\n\n" if trim(note) != "" else "") + who + ": " + answer
     cur = db.execute(
-        """UPDATE tickets SET status = 'todo', help_note = :note, queue_order = NULL, help_attempts = 0,
-            blocked_from = '', updated_at = :now
+        """UPDATE tickets SET status = 'todo', help_note = :note, help_steps = '', help_reply = '',
+            queue_order = NULL, help_attempts = 0, blocked_from = '', updated_at = :now
          WHERE ticket_key = :key AND status = 'need_help'""",
         {"note": note, "now": now_iso(), "key": key},
     )
@@ -370,9 +376,9 @@ def ticket_columns() -> dict[str, str]:
         "in_progress": "In progress",
         "ready_for_review": "Ready for review",
         "in_review": "In review",
-        "waiting_for_owner": "Waiting for a person",
+        "waiting_for_owner": "Waiting for GitHub approval",
         "human_approval": "Human approval",
-        "need_help": "Blocked / need help",
+        "need_help": "Needs human",
         "done": "Done",
     }
 

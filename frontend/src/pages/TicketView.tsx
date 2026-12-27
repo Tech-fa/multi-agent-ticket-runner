@@ -8,6 +8,8 @@ import { api, messageOf, seg } from '../api'
 import { Avatar } from '../components/Shell'
 import { Dialog } from '../components/Dialog'
 import { Linkified } from '../components/Linkified'
+import { NeedHelp } from '../components/NeedHelp'
+import { statusLabel } from '../statusLabel'
 import { age, fullWhen } from '../proposing'
 import { priorityLabel } from '../priority'
 import type { Card, FileInfo, HistoryEvent, TicketDetail, TicketRun, TicketRuns, UsageTotal } from '../types'
@@ -15,7 +17,7 @@ import { useRun } from '../useRun'
 import { JobLine } from './JobLine'
 
 function statusText(status: string): string {
-  return status.replace(/_/g, ' ')
+  return statusLabel(status)
 }
 
 const CI_LABELS: Record<string, string> = { pending: 'Awaiting CI', passed: 'CI passed', failed: 'CI failed', none: 'No CI' }
@@ -177,11 +179,13 @@ function TicketBody({ card, projectId, statusByKey, glossary, canEdit }: {
       {card.status === 'in_review' && !card.reviewer && (card.review_wait ?? '') !== '' && <p className="review-wait">{card.review_wait}</p>}
       {(card.owner_wait_note ?? '') !== '' && <p className="review-wait">{card.owner_wait_note}</p>}
       {card.status === 'need_help' && (card.blocked_from_label ?? '') !== '' && (
-        <p className="blocked-from">Blocked from {card.blocked_from_label}</p>
+        <p className="blocked-from">Needs human, from {card.blocked_from_label}</p>
       )}
-      {card.help_note !== '' && (
-        <div className={card.status === 'need_help' ? 'note note-blocked' : 'note'}>
-          {card.status === 'need_help' && <p className="note-title">Why it is blocked</p>}
+      {card.status === 'need_help' && ((card.help_steps ?? '') !== '' || card.help_note !== '') && (
+        <NeedHelp steps={card.help_steps ?? ''} note={card.help_note} />
+      )}
+      {card.status !== 'need_help' && card.help_note !== '' && (
+        <div className="note">
           <p className="note-text"><Linkified text={card.help_note} /></p>
         </div>
       )}
@@ -195,7 +199,7 @@ function TicketBody({ card, projectId, statusByKey, glossary, canEdit }: {
             : <span key={i}>{pr.label}</span>)}
         </p>
       )}
-      {inProgress && <p className="hint">{card.key} is in progress. It cannot be edited, reordered, or deleted until it finishes or needs help.</p>}
+      {inProgress && <p className="hint">{card.key} is in progress. It cannot be edited, reordered, or deleted until it finishes or needs human.</p>}
       {spec?.goal && <p className="why"><strong>Goal:</strong> {String(spec.goal)}</p>}
       {ctx?.why && <p className="why"><strong>Why:</strong> {String(ctx.why)}</p>}
       {ctx !== null && Object.keys(ctx).length > 0 && (

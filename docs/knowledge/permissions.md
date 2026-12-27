@@ -55,7 +55,7 @@ A project's owners (and the admin) change the project. Owner-only:
 
 Anyone signed in may create a project for a GitHub repository they can push to. The creator becomes its first owner. Creating a project is browser-only. [`projects.py` router `project_create`](../../backend/ticket_runner/api/routers/projects.py)
 
-An owner answers a blocked ticket. [`tickets.py` router `requeue`](../../backend/ticket_runner/api/routers/tickets.py)
+An owner answers a Needs human ticket. [`tickets.py` router `requeue`](../../backend/ticket_runner/api/routers/tickets.py)
 
 ## Member
 
@@ -65,7 +65,7 @@ An approved member of a project:
 - asks to join any project, and may leave;
 - takes jobs with `trun` for projects they belong to;
 - proposes ticket and requirement changes, imports, drafts and design changes; an owner approves them;
-- answers a blocked ticket when their agent ran it last;
+- answers a Needs human ticket when their agent ran it last;
 - sets their own token budget for that project, in the browser;
 - reads their own budget (needed by `trun work`).
 

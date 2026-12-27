@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
 import { ApiError, api, messageOf, seg } from '../api'
 import { Linkified } from '../components/Linkified'
+import { NeedHelp } from '../components/NeedHelp'
 import { Shell } from '../components/Shell'
 import { useTitle } from '../hooks'
 import type { TicketLog, TicketRun } from '../types'
@@ -75,9 +76,15 @@ export function LogPage() {
         {data && (
           <>
             <p className="lede">{data.ticket.summary}</p>
-            {data.ticket.help_note !== '' && (
+            {data.ticket.status === 'need_help' && ((data.ticket.help_steps ?? '') !== '' || data.ticket.help_note !== '') && (
               <section className="log-section">
-                <h2>{data.ticket.status === 'need_help' ? 'Why it is blocked' : 'Notes'}</h2>
+                <h2>Needs human</h2>
+                <NeedHelp steps={data.ticket.help_steps ?? ''} note={data.ticket.help_note} />
+              </section>
+            )}
+            {data.ticket.status !== 'need_help' && data.ticket.help_note !== '' && (
+              <section className="log-section">
+                <h2>Notes</h2>
                 <p className="log-notes"><Linkified text={data.ticket.help_note} /></p>
               </section>
             )}

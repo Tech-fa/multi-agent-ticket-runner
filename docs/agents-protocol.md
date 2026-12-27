@@ -179,7 +179,7 @@ the proof:
 - a check fails: back to to-do, ahead of the queue, with the failed checks and their links. While a reviewer
   holds the ticket the failure stays with the reviewer instead (`ci_state: failed`): the reviewer fixes it. If
   the review ends without a result while CI is red, the ticket goes back to to-do;
-- no checks for 30 minutes after the latest commit: blocked ("This repository has no CI checks on the pull
+- no checks for 30 minutes after the latest commit: Needs human ("This repository has no CI checks on the pull
   request."). Each new commit, a reviewer's included, restarts the wait;
 - conflicts with the base branch: back to to-do with a "rebase" note.
 
@@ -187,24 +187,33 @@ the proof:
 
 ```http
 POST /api/jobs/run_V1xk…/report
-{"kind": "need_help", "note": "Which service owns the cart total?"}
+{"kind": "need_help", "note": "Which service owns the cart total?",
+ "steps": "The cart total has two owners.\n\n1. Say which service owns it.\n2. Move the ticket back to to-do.",
+ "reply": "The cart service owns the total.",
+ "needs_person": false}
 ```
+
+`steps`, `reply` and `needs_person` are optional. An older `trun` that sends only `note` is still accepted; the
+board then shows the note as before.
 
 The branch and pull request stay, and the note is kept on the ticket ("Implementation stuck, attempt 1 of 3
 (login): …"). Another agent tries first: an implementation goes back to to do, a review frees the ticket for the
 next reviewer, and that agent's brief tells it to get past the earlier note before anything else. Only when
-`AGENT_HELP_ATTEMPTS` agents in a row (default 3) got stuck is the ticket blocked (`need_help`) for a person: one
+`AGENT_HELP_ATTEMPTS` agents in a row (default 3) got stuck is the ticket `need_help` (shown as Needs human): one
 of the project's owners, or the member whose agent ran it last, adds the missing details and moves it back to to
-do (`POST /api/tickets/{key}/requeue {"answer": "…"}`). The details go on the ticket's notes under their name,
-and the count starts again. A pull request opened (report done) also resets it.
+do (`POST /api/tickets/{key}/requeue {"answer": "…"}`). `needs_person: true` skips the remaining attempts and
+the ticket waits for a person after this report. The latest `steps` and `reply` are stored on the ticket. The
+details go on the ticket's notes under their name, and the count starts again. A pull request opened (report
+done) also resets it.
 
-When every pull request of a blocked ticket is merged, the ticket becomes done. That happens when the merge
-webhook arrives, and on the next worker tick if the merge was already stored, so a ticket that stayed blocked
-after its pull request merged is repaired without a person. A blocked ticket with an open pull request, or with
-only some of its pull requests merged, stays blocked.
+When every pull request of a `need_help` ticket is merged, the ticket becomes done. That happens when the merge
+webhook arrives, and on the next worker tick if the merge was already stored, so a ticket that stayed waiting
+for a person after its pull request merged is repaired without a person. A `need_help` ticket with an open pull
+request, or with only some of its pull requests merged, stays `need_help`.
 
 Write the note for someone who was not there: what blocks you, what you tried, the exact error with its command,
-what would unblock it (the options and the one you would pick), and what is pushed.
+what would unblock it (the options and the one you would pick), and what is pushed. Put one recommended fix in
+`steps`, and the text to write when moving the ticket back to to-do in `reply`.
 
 ### review
 

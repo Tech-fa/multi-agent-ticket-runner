@@ -5,14 +5,16 @@ import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type M
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, seg } from '../api'
-import { Linkified } from '../components/Linkified'
+import { NeedHelp } from '../components/NeedHelp'
+import { suggestedReply } from '../helpSteps'
 import { priorityLabel } from '../priority'
+import { statusLabel } from '../statusLabel'
 import type { Card, Member } from '../types'
 import { useRun } from '../useRun'
 import { JobLine } from './JobLine'
 
 function statusText(status: string): string {
-  return status.replace(/_/g, ' ')
+  return statusLabel(status)
 }
 
 interface CardProps {
@@ -39,7 +41,7 @@ export function CardView({
   onDragStart, onDragEnd, onDragOverCard, onDropOnCard,
 }: CardProps) {
   const { run, busy } = useRun()
-  const [answer, setAnswer] = useState('')
+  const [answer, setAnswer] = useState(() => suggestedReply(card.help_reply))
   const fileInput = useRef<HTMLInputElement>(null)
   const dragged = useRef(false)
   const board = `/projects/${projectId}/board`
@@ -213,13 +215,10 @@ export function CardView({
         <p className="deps" title="Assigned: this member's agent gets it first">for {card.assignee.login}</p>
       )}
       {card.status === 'need_help' && (card.blocked_from_label ?? '') !== '' && (
-        <p className="blocked-from">Blocked from {card.blocked_from_label}</p>
+        <p className="blocked-from">Needs human, from {card.blocked_from_label}</p>
       )}
-      {card.help_note !== '' && card.status === 'need_help' && (
-        <div className="note note-blocked">
-          <p className="note-title">Why it is blocked</p>
-          <p className="note-text"><Linkified text={card.help_note} /></p>
-        </div>
+      {card.status === 'need_help' && ((card.help_steps ?? '') !== '' || card.help_note !== '') && (
+        <NeedHelp steps={card.help_steps ?? ''} note={card.help_note} compact />
       )}
       {canEdit && card.status === 'human_approval' && (
         <div className="requeue">

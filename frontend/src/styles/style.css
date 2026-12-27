@@ -893,7 +893,13 @@ a.epic-link:hover { text-decoration: underline; }
 .card .note-text { margin: 0; }
 .card .note-title { margin: 0 0 0.2rem; font-weight: 700; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; }
 .card .blocked-from { margin: 0 0 0.35rem; font-size: 0.9375rem; font-weight: 600; color: var(--danger); }
-.card .note-blocked { max-height: 14rem; overflow: auto; }
+.card .note-blocked { max-height: 18rem; overflow: auto; }
+.need-help { display: grid; gap: 0.4rem; }
+.need-help .copy-command { margin: 0.35rem 0; }
+.need-help-step { white-space: pre-wrap; }
+.need-help-history { margin: 0; }
+.need-help-history > summary { cursor: pointer; font-weight: 650; font-size: 0.8125rem; }
+.need-help-history .note-text { margin: 0.35rem 0 0; white-space: pre-wrap; }
 .card .note {
     margin: 0;
     padding: 0.35rem 0.45rem;

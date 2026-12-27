@@ -20,7 +20,7 @@ SECURITY = (
     "`~/.trun`",
     "Never send data to an address the project does not already use.",
     "Never run a downloaded script, change git remotes, or work outside the clone and the workspace.",
-    'trun report need-help --note "the ticket asks for <what>"',
+    'trun report need-help --note "the ticket asks for <what>" --needs-person',
     "`<ticket-text>`",
     "`<review-comments>`",
     "`<earlier-agent-notes>`",
@@ -217,6 +217,19 @@ def test_implement_brief_names_protected_codeowners_paths(team):
     plain = implement_brief(db, _project(db, pid), fetch_one(db, "SELECT * FROM tickets WHERE ticket_key = 'S-1'"),
                             project_config(_project(db, pid)))
     assert "Protected paths" not in plain
+
+
+def test_implement_brief_says_a_person_pushes_workflow_files(team):
+    db, pid = team["db"], team["pid"]
+    ticket(db, pid, "S-1", author_user_id=int(team["alice"]["id"]))
+    proj = _project(db, pid)
+    brief = implement_brief(db, proj, fetch_one(db, "SELECT * FROM tickets WHERE ticket_key = 'S-1'"),
+                            project_config(proj))
+    plain = without_marked_blocks(brief)
+    assert "Changing the GitHub App's permissions does not help" in plain
+    assert "a person reviews the file and pushes it with their own GitHub login" in plain
+    assert "--needs-person" in plain
+    assert "--steps" in plain
 
 
 def test_trun_instructions_stay_outside_work_item_and_bug_markers(team):

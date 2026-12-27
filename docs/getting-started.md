@@ -307,8 +307,8 @@ Both are off until an owner (or the admin) turns them on in *Project settings*. 
   address answers *This board is not available* and 404.
 - **Share a view-only link.** *Create link* makes `/share/{code}` (the project id is not in the address). Signed
   out, a visitor sees the board and can open a ticket to read its title, details, status, priority, epic,
-  dependencies, goal, scope and acceptance criteria. They cannot change anything. A blocked ticket is marked
-  *Blocked*, without its note. *Replace link* makes a new address and the old one stops working. *Turn off*
+  dependencies, goal, scope and acceptance criteria. They cannot change anything. A ticket that needs human is marked
+  *Needs human*, without its note. *Replace link* makes a new address and the old one stops working. *Turn off*
   does the same. Signed in, the link opens the real board (or *Request to join* when the project is private and
   you are not a member).
 

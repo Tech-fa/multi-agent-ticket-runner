@@ -191,7 +191,7 @@ def test_blocked_alert_thresholds_and_projects(db, monkeypatch):
     _flush()
     assert len(sent) == 1
     assert sent[0]["to"] == ["olive@example.com"]
-    assert sent[0]["subject"] == "[Shop] 6 tickets are blocked"
+    assert sent[0]["subject"] == "[Shop] 6 tickets need human"
     assert "S-1" in sent[0]["text"]
     assert "Stuck on S-1" in sent[0]["text"]
     assert f"/projects/{pid}/board" in sent[0]["text"]
@@ -226,7 +226,7 @@ def test_blocked_alert_thresholds_and_projects(db, monkeypatch):
     _flush()
     assert len(sent) == 3
     assert sent[2]["to"] == ["pat@example.com"]
-    assert sent[2]["subject"] == "[Other] 6 tickets are blocked"
+    assert sent[2]["subject"] == "[Other] 6 tickets need human"
 
 
 def test_blocked_alert_not_sent_twice_after_restart(db, monkeypatch, pg_database):

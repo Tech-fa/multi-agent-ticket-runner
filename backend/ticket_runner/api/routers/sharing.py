@@ -160,7 +160,7 @@ def share_board(code: str, request: Request, db: Connection = Db):
 @router.get("/share/{code}/tickets/{key}", summary="A ticket on a view-only share link",
             response_model=s.ShareTicketOut, openapi_extra=PUBLIC_OP, responses=errors(404, 429),
             description=describe(PUBLIC, "Title, details, status, priority, epic, dependencies, goal, scope "
-                                         "and acceptance criteria. A blocked ticket is marked Blocked, with no note."))
+                                         "and acceptance criteria. A Needs human ticket is marked Needs human, with no note."))
 def share_ticket(code: str, key: str, request: Request, db: Connection = Db):
     from ...services.sharing import share_ticket_out
     from ...services.tickets import load_ticket

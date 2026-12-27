@@ -254,7 +254,7 @@ def test_blocked_ticket_hides_its_note_on_a_share_link(client, monkeypatch):
     db.close()
     body = team["anon"].get(f"/api/share/{team['code']}/tickets/{team['p_key']}").json()
     _assert_share_ticket(body)
-    assert body["status"] == "Blocked"
+    assert body["status"] == "Needs human"
     assert "Secret blocker note" not in str(body)
     board = team["anon"].get(f"/api/share/{team['code']}").text
     assert "Secret blocker note" not in board

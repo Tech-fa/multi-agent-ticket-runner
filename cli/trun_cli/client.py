@@ -326,9 +326,16 @@ class Api:
                 "test_output": str(test_output)[-16000:]}
         return self._request("POST", f"/api/jobs/{run_id}/report", _with_usage(body, usage))
 
-    def report_need_help(self, run_id: str, note: str, usage: dict | None = None) -> dict:
-        return self._request("POST", f"/api/jobs/{run_id}/report",
-                             _with_usage({"kind": "need_help", "note": str(note)[:4000]}, usage))
+    def report_need_help(self, run_id: str, note: str, usage: dict | None = None, *,
+                         steps: str = "", reply: str = "", needs_person: bool = False) -> dict:
+        body: dict[str, Any] = {"kind": "need_help", "note": str(note)[:4000]}
+        if str(steps).strip() != "":
+            body["steps"] = str(steps)[:4000]
+        if str(reply).strip() != "":
+            body["reply"] = str(reply)[:2000]
+        if needs_person:
+            body["needs_person"] = True
+        return self._request("POST", f"/api/jobs/{run_id}/report", _with_usage(body, usage))
 
     def report_review(self, run_id: str, outcome: str, merged: bool = False, note: str = "",
                       usage: dict | None = None) -> dict:

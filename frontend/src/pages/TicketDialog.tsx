@@ -129,7 +129,7 @@ export function TicketDialog({ projectId, editKey, epic, bugOf, onClose, onRepor
     body = (
       <div className="modal-body">
         <p className="issue-summary">{detail.data.ticket.summary}</p>
-        <p>{editKey} is in progress. It cannot be edited, reordered, or deleted until it finishes or needs help.</p>
+        <p>{editKey} is in progress. It cannot be edited, reordered, or deleted until it finishes or needs human.</p>
         {mode !== 'approve' && <p><button type="button" className="secondary" onClick={() => onReportBug(editKey)}>Report a bug in this ticket</button></p>}
       </div>
     )
@@ -596,7 +596,7 @@ function TicketForm({ projectId, editKey, initial, options, neededBy, onClose, o
               ? 'Nothing changes on the board until a project owner approves this.'
               : isNew
                 ? 'The ticket goes to To do and runs once its dependencies are done. Everything here is what the agent reads.'
-                : 'Files already on the ticket can be removed there. Saving changes what the agent reads the next time this ticket runs. Importing the work items file again replaces a to-do or blocked work item.'}
+                : 'Files already on the ticket can be removed there. Saving changes what the agent reads the next time this ticket runs. Importing the work items file again replaces a to-do or Needs human work item.'}
           </p>
         </form>
         {epicOpen && (

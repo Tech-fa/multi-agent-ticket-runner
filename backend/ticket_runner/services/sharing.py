@@ -133,7 +133,7 @@ def share_ticket_out(db: Connection, project: dict, ticket: dict) -> dict:
         "key": str(ticket["ticket_key"]),
         "title": str(ticket.get("summary") or ""),
         "details": str(ticket.get("description") or ""),
-        "status": "Blocked" if status == "need_help" else _status_label(ticket),
+        "status": "Needs human" if status == "need_help" else _status_label(ticket),
         "priority": str(ticket.get("priority") or ""),
         "epic": epic_name,
         "dependencies": ticket_dependencies(ticket),

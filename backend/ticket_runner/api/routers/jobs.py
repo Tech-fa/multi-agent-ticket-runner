@@ -160,7 +160,7 @@ async def jobs_release(run_id: str, request: Request, db: Connection = Db):
 kind:
 - done: `{pr_urls: [url] (or pr: url), test_cmd, test_output?}`. The server checks the pull request through the
   GitHub App; a problem is a 400 and the ticket stays in progress.
-- need_help: `{note}`
+- need_help: `{note, steps?, reply?, needs_person?}`
 - review: `{outcome: approved|changes_requested|commented_approve, merged?, note?}`
 - draft: `{answer: object|string}`
 - merge: `{merged: bool, error?}`
@@ -169,7 +169,7 @@ Each may carry usage."""))
 async def jobs_report(run_id: str, request: Request, db: Connection = Db):
     """{kind: done|need_help|review|draft, ...}:
     - done: {pr_urls: [url] (or pr: url), test_cmd, test_output?}
-    - need_help: {note}
+    - need_help: {note, steps?, reply?, needs_person?}
     - review: {outcome: approved|changes_requested|commented_approve, merged?: bool, note?}
     - draft: {answer: object|string}
     - merge: {merged: bool, error?} (a merge job: trun ran `gh pr merge` itself)
@@ -188,7 +188,11 @@ async def jobs_report(run_id: str, request: Request, db: Connection = Db):
             raise ValueError("pr_urls must be a list of pull request URLs.")
         return ok(_call(jobs.report_done, db, user, run_id, urls, text(body, "test_cmd"), text(body, "test_output"), usage))
     if kind == "need_help":
-        return ok(_call(jobs.report_need_help, db, user, run_id, text(body, "note"), usage))
+        from ...services.need_help import as_flag
+
+        return ok(_call(jobs.report_need_help, db, user, run_id, text(body, "note"), usage,
+                        steps=text(body, "steps"), reply=text(body, "reply"),
+                        needs_person=as_flag(body.get("needs_person"))))
     if kind == "review":
         merged = body.get("merged", False)
         if not isinstance(merged, bool):

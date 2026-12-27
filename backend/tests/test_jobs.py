@@ -357,6 +357,9 @@ def test_expired_implement_goes_back_then_blocks_after_the_retries(team, monkeyp
     jobs.expire_leases(db, at(90))
     note = row(db, "S-1")["help_note"]
     assert row(db, "S-1")["status"] == "need_help" and "needs a person" in note
+    from ticket_runner.services.need_help import server_help
+    assert row(db, "S-1")["help_steps"] == server_help("lease")[0]
+    assert row(db, "S-1")["help_reply"] == server_help("lease")[1]
     # Who ran it where, and what the agent last did, so a person knows where to start.
     assert "Last run: bob on laptop (claude), last heartbeat " in note
     assert "The agent's last output:\nRunning the migrations." in note
@@ -505,7 +508,7 @@ def test_a_stuck_agent_hands_over_twice_then_the_ticket_is_blocked(team):
     third = nxt(db, team["alice"], now=at(7))
     out = jobs.report_need_help(db, team["alice"], third["run_id"], "Both own a total.", now=at(8))
     t = row(db, "S-1")
-    assert "blocked until a person answers" in out["notice"]
+    assert "needs a person" in out["notice"]
     assert t["status"] == "need_help" and t["help_attempts"] == 0 and t["blocked_from"] == "in_progress"
     assert "attempt 1 of 3 (alice)" in t["help_note"] and "attempt 2 of 3 (bob)" in t["help_note"]
     assert "3 agents in a row could not get past this" in t["help_note"] and "or alice," in t["help_note"]
@@ -1020,6 +1023,9 @@ def test_three_non_conflict_merge_failures_still_block(team):
             assert out["status"] == "in_review" and t["status"] == "in_review"
         else:
             assert out["status"] == "need_help" and t["status"] == "need_help"
+            from ticket_runner.services.need_help import server_help
+            assert t["help_steps"] == server_help("merge")[0]
+            assert t["help_reply"] == server_help("merge")[1]
 
 
 def test_a_new_commit_voids_the_approval(team):

@@ -1,6 +1,6 @@
 # Tickets
 
-A ticket belongs to one project. Its stored status is one of: `todo`, `in_progress`, `human_approval`, `in_review`, `need_help`, `done`. The board also shows extra columns that are not stored statuses: Ready for review, In review, and Waiting for a person, all split from `in_review`. [`tickets.py` `ticket_columns`, `board_column_key`](../../backend/ticket_runner/services/tickets.py)
+A ticket belongs to one project. Its stored status is one of: `todo`, `in_progress`, `human_approval`, `in_review`, `need_help`, `done`. The board also shows extra columns that are not stored statuses: Ready for review, In review, and Waiting for GitHub approval, all split from `in_review`. The `need_help` column is shown as Needs human. "Blocked" means a ticket that waits for another ticket. [`tickets.py` `ticket_columns`, `board_column_key`](../../backend/ticket_runner/services/tickets.py)
 
 GitHub projects are worked by members' agents through `trun`. Projects with no GitHub repository still use the legacy server-run agent. [`jobs.py`](../../backend/ticket_runner/services/jobs.py), [`worker.py`](../../backend/ticket_runner/worker.py)
 
@@ -23,7 +23,7 @@ The jobs API does not apply the project's parallel limit: each agent that asks t
 An agent holds the ticket. The ticket cannot be edited or deleted while it is in progress. [`tickets.py` `require_editable`, `delete_ticket`](../../backend/ticket_runner/services/tickets.py)
 
 - **Report done:** the server checks the pull request through the GitHub App. When knowledge is on, the pull request must change a file under that path, or its text must have a `## Knowledge` section with one sentence saying why nothing needed to change. An empty section does not count. On success the ticket becomes `in_review` with CI pending, or `human_approval` when the ticket or its epic asks for a person first. [`jobs.py` `report_done`, `knowledge_update_problems`](../../backend/ticket_runner/services/jobs.py)
-- **Report need-help:** the try is counted. If fewer than `AGENT_HELP_ATTEMPTS` agents in a row got stuck (default 3), the ticket goes back to `todo` with the note, so another agent tries. On the last allowed try it becomes `need_help`. [`jobs.py` `report_need_help`](../../backend/ticket_runner/services/jobs.py), [`runner.py` `agent_help_attempts`](../../backend/ticket_runner/services/runner.py)
+- **Report need-help:** the try is counted. If fewer than `AGENT_HELP_ATTEMPTS` agents in a row got stuck (default 3), the ticket goes back to `todo` with the note, so another agent tries. On the last allowed try it becomes `need_help`. A report marked `needs_person` becomes `need_help` on that attempt. The report may also send `steps` (the recommended fix) and `reply` (suggested text when a person moves it back to to-do). A report with only a note is still accepted. [`jobs.py` `report_need_help`](../../backend/ticket_runner/services/jobs.py), [`runner.py` `agent_help_attempts`](../../backend/ticket_runner/services/runner.py)
 - **Lease expired:** the ticket goes back to `todo` with a "continue the existing branch" note. After `AGENT_QUIET_RETRIES` such returns (default 3), the next expiry blocks it (`need_help`). [`jobs.py` `expire_leases`](../../backend/ticket_runner/services/jobs.py)
 - **Released:** the ticket goes back to `todo`. A release because the agent's own usage limit was reached writes one short note and does not count as a failed attempt or a quiet return. [`jobs.py` `release`](../../backend/ticket_runner/services/jobs.py)
 - **Stopped from the board (legacy):** an owner stops a running ticket; it goes back to `todo`. [`tickets.py` `stop_running_ticket`](../../backend/ticket_runner/services/tickets.py)
@@ -42,7 +42,7 @@ The pull request is open. The board splits `in_review` into three columns. Await
 | --- | --- |
 | Ready for review | nobody is reviewing, and GitHub is not waiting on a person |
 | In review | someone is reviewing (`reviewer_user_id` set) |
-| Waiting for a person | GitHub still needs a required review (`owner_wait_note` set) |
+| Waiting for GitHub approval | GitHub still needs a required review (`owner_wait_note` set) |
 
 CI on the card: `pending`, `passed`, `failed`, or `none`. [`jobs.py`](../../backend/ticket_runner/services/jobs.py), [`frontend/src/pages/TicketView.tsx`](../../frontend/src/pages/TicketView.tsx)
 
@@ -63,15 +63,19 @@ What moves it:
 - **Review lease expired or reviewer silent** for `AGENT_QUIET_SECONDS` (default 300): the reviewer is cleared. [`jobs.py` `expire_leases`, `review_stale_tick`](../../backend/ticket_runner/services/jobs.py)
 - **Merge succeeded:** `done`. [`jobs.py` `report_merge`](../../backend/ticket_runner/services/jobs.py)
 - **Merge failed:** the merge is freed for the next member. After 3 failures in a row, `need_help`. A merge that failed because GitHub had not finished computing mergeability does not count, up to 10 such tries. A merge that failed because of a conflict is re-read from GitHub whatever the stored `mergeable` value was; if GitHub confirms the conflict, the ticket goes back to `todo` with the rebase note and the failure does not count. [`jobs.py` `report_merge`](../../backend/ticket_runner/services/jobs.py)
-- **GitHub still needs a required review** after agent approval: stays `in_review`, shown as Waiting for a person. No merge job is handed out. The ticket is never blocked for this reason. [`jobs.py` `sync_owner_wait`, `mergeable_now`](../../backend/ticket_runner/services/jobs.py)
+- **GitHub still needs a required review** after agent approval: stays `in_review`, shown as Waiting for GitHub approval. No merge job is handed out. The ticket does not become `need_help` for this reason. [`jobs.py` `sync_owner_wait`, `mergeable_now`](../../backend/ticket_runner/services/jobs.py)
 
 Which CI checks count: `pull_request.required_checks` in `ticket-runner.yml` when that list is non-empty; otherwise every check and commit status on the pull request. Empty checks mean "none". [`jobs.py` `ci_verdict`](../../backend/ticket_runner/services/jobs.py)
 
-### Blocked / need help (`need_help`)
+### Needs human (`need_help`)
 
-A person must answer. The board records whether it was blocked from implementation or from review (`blocked_from`). [`tickets.py` `blocked_from_status`](../../backend/ticket_runner/services/tickets.py)
+A person must answer. The board shows this column as Needs human. The board records whether it came from implementation or from review (`blocked_from`). The latest steps are shown first; the attempt history is folded below. Each command in the steps has a copy button. The suggested reply is filled in when a person moves the ticket back to to-do, and can be edited. Steps and the note go through the same secret scrubbing. [`tickets.py` `blocked_from_status`](../../backend/ticket_runner/services/tickets.py), [`NeedHelp.tsx`](../../frontend/src/components/NeedHelp.tsx)
 
-When every pull request of a `need_help` ticket is merged, the ticket becomes `done`. That happens when the merge webhook arrives, and on the worker's jobs tick if the merge was already stored, so a ticket blocked after its pull request merged is repaired without a person moving it. A `need_help` ticket with an open pull request, or with only some of its pull requests merged, stays `need_help`. [`jobs.py` `evaluate_ticket`, `merged_need_help_tick`](../../backend/ticket_runner/services/jobs.py)
+When the server itself sets `need_help` (too many lease expiries, no CI checks, a pull request closed without merging, three failed merges), it stores steps for that reason. [`need_help.py` `server_help`](../../backend/ticket_runner/services/need_help.py)
+
+When a ticket becomes `need_help`, the person whose agent ran it last (`blocked_for`) and every project owner get one email each. Someone who is both gets one. The email has the key, title, what is blocking, the steps, and a link. A ticket that stays `need_help` sends no further emails; one that is moved back and becomes `need_help` again sends a new one. If no agent ran it, or that person has no address or has left the project, the owners are still emailed. A failed email does not stop the ticket from becoming `need_help`. [`email.py` `notify_ticket_need_help`](../../backend/ticket_runner/services/email.py)
+
+When every pull request of a `need_help` ticket is merged, the ticket becomes `done`. That happens when the merge webhook arrives, and on the worker's jobs tick if the merge was already stored, so a ticket that needed a person after its pull request merged is repaired without a person moving it. A `need_help` ticket with an open pull request, or with only some of its pull requests merged, stays `need_help`. [`jobs.py` `evaluate_ticket`, `merged_need_help_tick`](../../backend/ticket_runner/services/jobs.py)
 
 Who can send it back to `todo`: a project owner (or the admin), or the member whose agent ran it last. Optional details are stored on the ticket notes. Help-attempt count is reset. [`tickets.py` router `requeue`](../../backend/ticket_runner/api/routers/tickets.py), [`tickets.py` `requeue_ticket`, `blocked_for`](../../backend/ticket_runner/services/tickets.py)
 
@@ -85,7 +89,7 @@ The pull request is merged (or a legacy run stored done). Dependencies of this t
 
 | What happened | Count | After the limit |
 | --- | --- | --- |
-| Agent reports need-help | `help_attempts`, limit `AGENT_HELP_ATTEMPTS` (default 3) | `need_help` |
+| Agent reports need-help | `help_attempts`, limit `AGENT_HELP_ATTEMPTS` (default 3); `needs_person` skips the remaining tries | `need_help` |
 | Implement lease expired, or a silent legacy agent | `quiet_returns`, limit `AGENT_QUIET_RETRIES` (default 3) | `need_help` |
 | Merge job failed | `merge_failures`, limit 3 | `need_help` |
 | No CI checks | wait `CI_NONE_MINUTES` (default 30) | `need_help` |

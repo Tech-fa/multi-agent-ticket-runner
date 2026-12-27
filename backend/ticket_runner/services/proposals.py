@@ -34,7 +34,7 @@ KIND_LABELS = {
     "ticket_create": "New ticket",
     "ticket_edit": "Edit ticket",
     "ticket_delete": "Delete ticket",
-    "ticket_requeue": "Answer a blocked ticket",
+    "ticket_requeue": "Answer a Needs human ticket",
     "requirement_add": "New requirement",
     "requirement_edit": "Edit requirement",
     "requirement_delete": "Delete requirement",

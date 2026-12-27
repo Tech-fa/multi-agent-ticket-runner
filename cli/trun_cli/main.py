@@ -996,14 +996,34 @@ def report_done(pr: List[str] = typer.Option(..., "--pr", help="The pull request
                                                                 usage=_interactive_usage(entry, usage_input, usage_output)))
 
 
+def _read_optional_file(path: Optional[Path], what: str) -> str:
+    if path is None:
+        return ""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        fail(f"Could not read {what} {path}: {e}")
+        return ""
+
+
 @report_app.command("need-help")
 def report_need_help(note: str = typer.Option(..., "--note", help="The specific question or blocker."),
+                     steps: str = typer.Option("", "--steps", help="The recommended fix: one blocking sentence, then numbered steps."),
+                     steps_file: Optional[Path] = typer.Option(None, "--steps-file", help="Read --steps from a file."),
+                     reply: str = typer.Option("", "--reply", help="Suggested text when a person moves the ticket back to to-do."),
+                     reply_file: Optional[Path] = typer.Option(None, "--reply-file", help="Read --reply from a file."),
+                     needs_person: bool = typer.Option(False, "--needs-person", help="Only a person can do the next step: the ticket waits now."),
                      usage_input: Optional[int] = typer.Option(None, "--usage-input", min=0),
                      usage_output: Optional[int] = typer.Option(None, "--usage-output", min=0),
                      key: str = typer.Option("", "--key")) -> None:
-    """Stuck: block the ticket with the question for a person."""
-    _do_report(key, lambda api, run_id, entry: api.report_need_help(run_id, note,
-                                                                     usage=_interactive_usage(entry, usage_input, usage_output)))
+    """Stuck: report the blocker. The ticket waits for a person after the last try, or at once with --needs-person."""
+    if steps_file is not None:
+        steps = _read_optional_file(steps_file, "the steps file")
+    if reply_file is not None:
+        reply = _read_optional_file(reply_file, "the reply file")
+    _do_report(key, lambda api, run_id, entry: api.report_need_help(
+        run_id, note, usage=_interactive_usage(entry, usage_input, usage_output),
+        steps=steps, reply=reply, needs_person=needs_person))
 
 
 @report_app.command("review")
