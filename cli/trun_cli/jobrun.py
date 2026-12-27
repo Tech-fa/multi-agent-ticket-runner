@@ -309,7 +309,7 @@ def renew_interactive(api: Api, entry: dict) -> None:
     token.expires = expires or 0
     try:
         token.renew_if_needed(api, str(entry.get("run_id") or ""))
-    except ApiError:
+    except (ApiError, UpdateRequired):
         return
     if token.expires:
         entry["github_token_expires"] = token.expires
@@ -335,6 +335,8 @@ def download_files(api: Api, ws: Workspace, job: dict) -> list[Path]:
     for f in (job.get("ticket") or {}).get("files") or []:
         try:
             data = api.file_bytes(str(f.get("url") or ""))
+        except UpdateRequired:
+            raise
         except ApiError:
             continue
         path = ws.files / (str(int(f.get("id") or 0)) + "-" + safe_filename(str(f.get("filename") or "file")))
@@ -438,6 +440,8 @@ def _command_failed(kind: str, command: str, code: int, out: str, box: sandbox.S
 def _release(api: Api, job: dict, reason: str) -> Released:
     try:
         api.release(str(job["run_id"]), reason)
+    except UpdateRequired:
+        raise
     except ApiError:
         pass
     return Released(reason)
@@ -455,18 +459,30 @@ def _cleanup_commands(cfg: dict, ws: Workspace, env: dict, pgids: list[int], ser
                   box=box)
 
 
-def cleanup(ws: Workspace, cfg: dict | None, env: dict | None, pgids: list[int], keep: bool = False,
-            by_cwd: bool = True, services_down: bool = True, box: sandbox.Session | None = None) -> list[int]:
-    """The config's cleanup and services.down, every process left under the workspace, then the folder."""
+def _cleanup_step(say: Callable[[str], None] | None, name: str, fn: Callable[[], Any]) -> Any:
+    """Run one cleanup step. A failure is one log line and does not skip the steps after it."""
     try:
-        if cfg is not None and env is not None:
-            _cleanup_commands(cfg, ws, env, pgids, services_down, box=box)
-    finally:
-        stopped = procs.stop_leftovers(ws.root, pgids, by_cwd=by_cwd)
-        procs.remove_containers(ws.root)
-        ws.drop_gh()
-        if not keep:
-            ws.remove()
+        return fn()
+    except Exception as e:  # noqa: BLE001 - cleanup must finish even when one step fails
+        line = f"cleanup: {name} failed: {e}"
+        if say is not None:
+            say(line)
+        else:
+            print(line)
+        return None
+
+
+def cleanup(ws: Workspace, cfg: dict | None, env: dict | None, pgids: list[int], keep: bool = False,
+            by_cwd: bool = True, services_down: bool = True, box: sandbox.Session | None = None,
+            say: Callable[[str], None] | None = None) -> list[int]:
+    """The config's cleanup and services.down, every process left under the workspace, then the folder."""
+    if cfg is not None and env is not None:
+        _cleanup_step(say, "commands", lambda: _cleanup_commands(cfg, ws, env, pgids, services_down, box=box))
+    stopped = _cleanup_step(say, "processes", lambda: procs.stop_leftovers(ws.root, pgids, by_cwd=by_cwd)) or []
+    _cleanup_step(say, "containers", lambda: procs.remove_containers(ws.root))
+    _cleanup_step(say, "github token", ws.drop_gh)
+    if not keep:
+        _cleanup_step(say, "folder", ws.remove)
     return stopped
 
 
@@ -512,9 +528,14 @@ class JobRunner:
         self.proc: subprocess.Popen | None = None
         self.outcome = ""
         self.github = JobToken()
+        self.update_required: UpdateRequired | None = None
 
     def log(self, text: str) -> None:
         self.say(f"[{self.key}] {text}")
+
+    def remember_update(self, err: UpdateRequired) -> None:
+        if self.update_required is None:
+            self.update_required = err
 
     # --- usage ----------------------------------------------------------------------------------------------
 
@@ -532,6 +553,15 @@ class JobRunner:
     # --- the run --------------------------------------------------------------------------------------------
 
     def run(self) -> str:
+        try:
+            return self._run()
+        except UpdateRequired as e:
+            # A job thread never lets "update first" escape: cleanup still runs, the update waits until later.
+            self.remember_update(e)
+            self._cleanup_if_needed()
+            return self.outcome
+
+    def _run(self) -> str:
         self.log(f"{self.kind} job ({self.run_id[:12]}…)")
         reused = False
         try:
@@ -545,6 +575,13 @@ class JobRunner:
         try:
             self.github.start(self.api, self.job, self.ws, self.log)
             arm_job_scrubbing(self.api, self.github.env(self.ws, self.job))
+        except UpdateRequired as e:
+            self.remember_update(e)
+            self.ws.drop_gh()
+            if self.pool is None:
+                self.ws.remove()
+            self._give_back(str(e))
+            return self.outcome
         except (gh.GhError, ApiError) as e:
             self.ws.drop_gh()
             if self.pool is None:
@@ -558,12 +595,14 @@ class JobRunner:
                 t.start()
             try:
                 self._merge()
+            except UpdateRequired as e:
+                self.remember_update(e)
             finally:
                 self.done.set()
                 self._join_threads(threads)
-                self.ws.drop_gh()
-                self.ws.remove()
-                config.drop_run(self.run_id)
+                _cleanup_step(self.log, "github token", self.ws.drop_gh)
+                _cleanup_step(self.log, "folder", self.ws.remove)
+                _cleanup_step(self.log, "runs.json", lambda: config.drop_run(self.run_id))
             return self.outcome
         write_json(self.ws.root / "trun.json", {"run_id": self.run_id, "pid": os.getpid(), "mode": "work",
                                                 "server": self.api.server, "key": self.key, "kind": self.kind})
@@ -592,59 +631,102 @@ class JobRunner:
                 return self.outcome
             self._run_agent()
             return self.outcome
+        except UpdateRequired as e:
+            self.remember_update(e)
+            if not self.reported.is_set():
+                self._give_back("The server needs a newer trun.")
+            return self.outcome
         except Exception as e:  # noqa: BLE001 - a trun bug must give the job back, not strand it until the lease ends
             if not self.reported.is_set():
                 self._give_back(f"trun failed on this machine: {type(e).__name__}: {self.api.scrub(str(e))[:500]}")
             return self.outcome
         finally:
-            self.done.set()
-            self._join_threads(threads)
-            if self.reported.is_set():
-                try:
-                    self.api.final_usage(self.run_id, self.usage())
-                except ApiError:
-                    pass
-            cfg = self.prepared.cfg if self.prepared else None
-            env = self.prepared.env if self.prepared else None
-            box = self.prepared.box if self.prepared else None
-            pgids = (self.prepared.pgids if self.prepared else []) + ([self.proc.pid] if self.proc else [])
+            self._finish_job(threads, healthy)
+
+    def _finish_job(self, threads: list[threading.Thread], healthy: bool) -> None:
+        self.done.set()
+        self._join_threads(threads)
+        if self.reported.is_set():
+            try:
+                self.api.final_usage(self.run_id, self.usage())
+            except UpdateRequired as e:
+                self.remember_update(e)
+            except ApiError:
+                pass
+        cfg = self.prepared.cfg if self.prepared else None
+        env = self.prepared.env if self.prepared else None
+        box = self.prepared.box if self.prepared else None
+        pgids = (self.prepared.pgids if self.prepared else []) + ([self.proc.pid] if self.proc else [])
+        stopped: list[int] = []
+        try:
             if self.pool is not None and healthy and self._keep_in_pool():
-                stopped = cleanup(self.ws, cfg, env, pgids, keep=True, services_down=False, box=box)
+                stopped = cleanup(self.ws, cfg, env, pgids, keep=True, services_down=False, box=box, say=self.log)
                 self.ws.last = (cfg or {}, env or {})
                 self.pool.give_back(self.repo_name, self.ws)
             elif self.pool is not None and healthy and self.kind == "review":
                 self.log("Not keeping this workspace: it ran someone else's pull request.")
-                stopped = cleanup(self.ws, cfg, env, pgids, keep=False, box=box)
+                stopped = cleanup(self.ws, cfg, env, pgids, keep=False, box=box, say=self.log)
             elif self.pool is not None:
-                stopped = procs.stop_leftovers(self.ws.root, pgids)
+                stopped = _cleanup_step(self.log, "processes",
+                                        lambda: procs.stop_leftovers(self.ws.root, pgids)) or []
                 close_kept(self.ws)
             else:
-                stopped = cleanup(self.ws, cfg, env, pgids, keep=self.settings.keep, box=box)
-            if stopped:
-                self.log(f"stopped {len(stopped)} leftover process(es)")
-            config.drop_run(self.run_id)
-            if self.settings.keep:
-                self.log(f"workspace kept: {self.ws.root}")
+                stopped = cleanup(self.ws, cfg, env, pgids, keep=self.settings.keep, box=box, say=self.log)
+        except UpdateRequired as e:
+            self.remember_update(e)
+            if self.ws is not None:
+                stopped = cleanup(self.ws, cfg, env, pgids, keep=False, box=box, say=self.log)
+        except Exception as e:  # noqa: BLE001 - one cleanup failure must not skip runs.json
+            self.log(f"cleanup: job cleanup failed: {e}")
+            if self.ws is not None and not self.settings.keep:
+                _cleanup_step(self.log, "folder", self.ws.remove)
+        if stopped:
+            self.log(f"stopped {len(stopped)} leftover process(es)")
+        _cleanup_step(self.log, "runs.json", lambda: config.drop_run(self.run_id))
+        if self.settings.keep and self.ws is not None:
+            self.log(f"workspace kept: {self.ws.root}")
+
+    def _cleanup_if_needed(self) -> None:
+        """Safety net when UpdateRequired escaped before the job's own finally."""
+        if self.run_id not in config.runs() and (self.ws is None or not self.ws.root.exists()):
+            return
+        self.done.set()
+        if self.ws is not None:
+            cfg = self.prepared.cfg if self.prepared else None
+            env = self.prepared.env if self.prepared else None
+            box = self.prepared.box if self.prepared else None
+            pgids = (self.prepared.pgids if self.prepared else []) + ([self.proc.pid] if self.proc else [])
+            cleanup(self.ws, cfg, env, pgids, keep=self.settings.keep, box=box, say=self.log)
+        _cleanup_step(self.log, "runs.json", lambda: config.drop_run(self.run_id))
 
     def _keep_in_pool(self) -> bool:
         """Implement and draft jobs keep the workspace. A review keeps it only for one's own pull request."""
         if self.kind != "review":
             return True
-        return _own_pull_request(self.job, self.prepared.env if self.prepared else None, self.api)
+        try:
+            return _own_pull_request(self.job, self.prepared.env if self.prepared else None, self.api)
+        except UpdateRequired as e:
+            self.remember_update(e)
+            return False
 
     def _join_threads(self, threads: list[threading.Thread]) -> None:
         for thread in threads:
             thread.join(timeout=30)
 
     def _run_entry(self, ws: Workspace | None) -> dict:
-        return {"mode": "work", "pid": os.getpid(), "server": self.api.server, "key": self.key, "kind": self.kind,
+        return {"mode": "work", "pid": os.getpid(), "pid_started": procs.process_started(os.getpid()),
+                "server": self.api.server, "key": self.key, "kind": self.kind,
                 "workspace": str(ws.root) if ws else "", "project_id": int((self.job.get("project") or {}).get("id") or 0),
-                "started_at": time.time(), "lease_expires_at": str(self.job.get("lease_expires_at") or "")}
+                "started_at": time.time(), "lease_expires_at": str(self.job.get("lease_expires_at") or ""),
+                "keep": bool(self.settings.keep)}
 
     def _give_back(self, reason: str) -> None:
         try:
             self.api.release(self.run_id, reason, self.usage())
             self.outcome = "released: " + reason.splitlines()[0]
+        except UpdateRequired as e:
+            self.remember_update(e)
+            self.outcome = "release failed: the server needs a newer trun"
         except ApiError as e:
             self.outcome = "release failed: " + e.message
         self.log(self.outcome)
@@ -771,6 +853,8 @@ class JobRunner:
     def _send_log(self, lines: list[str]) -> None:
         try:
             self.api.log(self.run_id, [self.api.scrub(scrub_host_paths(line)) for line in lines])
+        except UpdateRequired as e:
+            self.remember_update(e)
         except ApiError as e:
             if e.status in (404, 409) and not self.reported.is_set():
                 self.lost.set()
@@ -795,6 +879,9 @@ class JobRunner:
             try:
                 self.api.report_need_help(self.run_id, note[-3900:], self.usage())
                 self.outcome = "need help: over the time limit"
+            except UpdateRequired as e:
+                self.remember_update(e)
+                self.outcome = "need-help report failed: the server needs a newer trun"
             except ApiError as e:
                 self.outcome = "need-help report failed: " + e.message
             self.log(self.outcome)
@@ -831,8 +918,9 @@ class JobRunner:
             try:
                 self.github.renew_if_needed(self.api, self.run_id)
                 self.api.heartbeat(self.run_id, self.usage())
-            except UpdateRequired:
+            except UpdateRequired as e:
                 # The parent updates after this job; keep beating if the server still accepts it.
+                self.remember_update(e)
                 continue
             except ApiError as e:
                 if e.status in (404, 409):
@@ -875,7 +963,8 @@ class JobRunner:
             return {"ok": False, "status": 400, "message": f"trun does not relay {op}."}
         try:
             result = getattr(self.api, op)(*args, **kwargs)
-        except UpdateRequired:
+        except UpdateRequired as e:
+            self.remember_update(e)
             return {"ok": False, "status": 426, "message": "trun is updating after this job"}
         except ApiError as e:
             if op in ENDING_OPS and e.status == 409:
@@ -913,6 +1002,11 @@ class JobRunner:
                 self.outcome = "merged" if result.get("status") == "done" else "merge reported"
                 self.log(self.outcome)
                 return
+            except UpdateRequired as e:
+                self.remember_update(e)
+                self.outcome = "merge report failed: the server needs a newer trun"
+                self.log(self.outcome)
+                return
             except ApiError as e:
                 if e.status != 400 or attempt == 2:
                     if e.status == 400:
@@ -927,6 +1021,9 @@ class JobRunner:
         try:
             result = self.api.report_merge(self.run_id, merged, error)
             self.outcome = "merge failed (" + str(result.get("status")) + "): " + error.splitlines()[0][:200]
+        except UpdateRequired as e:
+            self.remember_update(e)
+            self.outcome = "merge report failed: the server needs a newer trun"
         except ApiError as e:
             self.outcome = "merge report failed: " + e.message
         self.log(self.outcome)
@@ -973,3 +1070,105 @@ def terminate(proc: subprocess.Popen | None) -> None:
             os.killpg(proc.pid, signal.SIGTERM)
         except (ProcessLookupError, PermissionError):
             pass
+
+
+def lease_ended(entry: dict, now: float | None = None) -> bool:
+    """True when the stored lease time is in the past. Unreadable or missing: False (leave it)."""
+    from datetime import datetime, timezone
+
+    stamp = str(entry.get("lease_expires_at") or "").strip()
+    if not stamp:
+        return False
+    try:
+        parsed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp() <= (time.time() if now is None else now)
+
+
+def run_process_gone(entry: dict) -> bool | None:
+    """True when this run's process is gone, False when it is still that process, None when unsure."""
+    if str(entry.get("mode") or "") == "interactive":
+        return True if lease_ended(entry) else False
+    pid = int(entry.get("pid") or 0)
+    same = procs.same_process(pid, str(entry.get("pid_started") or ""))
+    if same is True:
+        return False
+    if same is False:
+        return True
+    return None
+
+
+def _inside_work_dir(path: Path) -> bool:
+    try:
+        resolved = path.resolve()
+        base = config.work_dir().resolve()
+        resolved.relative_to(base)
+    except (OSError, ValueError):
+        return False
+    return resolved != base
+
+
+def workspace_has_unpushed_work(root: Path) -> bool:
+    """True when the clone has uncommitted changes or commits that are not on a remote."""
+    from .workspace import git
+
+    repo = root / "repo"
+    if not repo.is_dir():
+        return False
+    status = git(["status", "--porcelain"], cwd=repo, check=False)
+    if status.returncode != 0:
+        return True  # unsure: keep it
+    if (status.stdout or "").strip():
+        return True
+    upstream = git(["rev-parse", "--abbrev-ref", "@{upstream}"], cwd=repo, check=False)
+    if upstream.returncode == 0:
+        ahead = git(["rev-list", "--count", "@{upstream}..HEAD"], cwd=repo, check=False)
+        if ahead.returncode != 0:
+            return True
+        return (ahead.stdout or "").strip() not in ("", "0")
+    ahead = git(["rev-list", "--count", "HEAD", "--not", "--remotes"], cwd=repo, check=False)
+    if ahead.returncode != 0:
+        return True
+    return (ahead.stdout or "").strip() not in ("", "0")
+
+
+def clear_dead_runs(say: Callable[[str], None] = print) -> list[str]:
+    """Remove leftovers of runs whose process is gone and whose lease has ended. Returns the keys removed."""
+    removed: list[str] = []
+    kept: list[str] = []
+    try:
+        runs = config.runs()
+    except OSError:
+        return []
+    for run_id, entry in list(runs.items()):
+        if entry.get("keep"):
+            continue
+        gone = run_process_gone(entry)
+        if gone is not True:
+            continue
+        if not lease_ended(entry):
+            continue
+        key = str(entry.get("key") or run_id)
+        raw = str(entry.get("workspace") or "")
+        root = Path(raw) if raw else None
+        if root is not None and raw and not _inside_work_dir(root):
+            say(f"Left leftover workspace outside trun's work folder: {root}")
+            continue
+        if root is not None and root.is_dir() and workspace_has_unpushed_work(root):
+            kept.append(str(root))
+            continue
+        if root is not None and root.is_dir():
+            ws = Workspace(root)
+            _cleanup_step(say, "processes", lambda ws=ws: procs.stop_leftovers(ws.root))
+            _cleanup_step(say, "containers", lambda ws=ws: procs.remove_containers(ws.root))
+            _cleanup_step(say, "folder", ws.remove)
+        _cleanup_step(say, "runs.json", lambda run_id=run_id: config.drop_run(run_id))
+        removed.append(key)
+    if removed:
+        say("Removed leftover runs: " + ", ".join(removed) + ".")
+    for path in kept:
+        say(f"Kept leftover workspace with unpushed work: {path}")
+    return removed

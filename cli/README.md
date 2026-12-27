@@ -30,12 +30,15 @@ The server's image carries the trun built from the same commit, and every respon
 `X-Trun-Version` header. A trun older than that is refused with 426 before it can take new work. trun then
 downloads the new version from the server (`/api/cli/…`), installs it into the Python it runs on, and starts the
 same command again. While any job of this trun is running, a 426 does not install: `trun work` stops taking new
-jobs, lets the running ones finish and report, then updates and starts again. `trun report` and the other
-commands an agent runs inside a job never update; when the server refuses them they answer
-`trun is updating after this job`. A job already running can always report, beat, upload logs, renew its GitHub
-token and download ticket files on the old version, so nothing in flight is lost. Every update attempt is
-written to `~/.trun/updates.log` (mode 0600): time, server, from version, to version, SHA-256, what was
-verified, and the result. `trun status` shows the last one, and the session prints the same line.
+jobs, lets the running ones finish and report, then updates and starts again. If another session on this machine
+still has a job, a new `trun work` stays open, names every open job, and updates when they finish. Ctrl-C stops
+that wait at once. Only one session installs; the others start again on the new version. `trun report` and the
+other commands an agent runs inside a job never update and never wait; when the server refuses them they name
+the job the update is waiting for and answer `trun is updating after this job`. A job already running can always
+report, beat, upload logs, renew its GitHub token and download ticket files on the old version, so nothing in
+flight is lost. If the server does answer "update first" during a job, cleanup still finishes. Every update
+attempt is written to `~/.trun/updates.log` (mode 0600): time, server, from version, to version, SHA-256, what
+was verified, and the result. `trun status` shows the last one.
 
 trun does not update itself when it runs from a source checkout (pull and `pip install -e ./cli` instead), or with
 `TRUN_NO_AUTO_UPDATE=1` or `auto_update = "off"` in `config.toml`, where it prints the command to run.

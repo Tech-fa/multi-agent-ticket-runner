@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import socket
+import sys
 import threading
 import time
 import webbrowser
@@ -479,6 +480,8 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
         sandbox.ensure_ready(cfg, unattended=True)
     except sandbox.SandboxError as e:
         fail(str(e))
+    jobrun.clear_dead_runs(say)
+    warm.remove_abandoned()
     try:
         projects = api.projects()
     except ApiError as e:
@@ -501,11 +504,11 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
             previous[sig] = signal.signal(sig, on_signal)
         except ValueError:  # not the main thread (tests)
             pass
-    warm.remove_abandoned()
     pool = None if keep else warm.Pool(jobrun.close_kept)  # --keep: each job's own folder, for debugging
     running: list[threading.Thread] = []
     jobs_running: list[tuple[threading.Thread, jobrun.JobRunner]] = []
     claimed = 0
+    pending_update: UpdateRequired | None = None
     early_failures = 0
     backoff = BACKOFF_START
     budget_said = False  # the "budget reached" line is printed once per pause, not at every re-check
@@ -525,6 +528,8 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
                 if thread.is_alive():
                     still.append((thread, runner))
                     continue
+                if runner.update_required is not None:
+                    pending_update = runner.update_required
                 if runner.did_work or runner.reported.is_set():
                     early_failures = 0
                 elif runner.early_failure == "machine":
@@ -540,6 +545,8 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
                         stop.set()
             jobs_running = still
             running = [t for t, _ in jobs_running]
+            if pending_update is not None and not running:
+                raise pending_update
             if stop.is_set():
                 break
             binary_now = adapters.adapter(settings.agent).find_bin(settings.agent_bin)
@@ -560,6 +567,8 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
                     say(message + " Continuing.")
             if once and claimed:
                 if not running:
+                    if pending_update is not None:
+                        raise pending_update
                     break
                 _wait(stop, 0.5)
                 continue
@@ -869,8 +878,8 @@ def _do_report(key: str, send) -> None:
     api = api_for_run(entry)
     try:
         result = send(api, run_id, entry)
-    except UpdateRequired:
-        fail(selfupdate.DEFERRED)
+    except UpdateRequired as e:
+        fail(selfupdate.deferred_message(selfupdate.open_jobs(), e.version))
     except ApiError as e:
         if e.status == 409 and entry.get("mode") == "interactive":
             finish_interactive(run_id, entry)
@@ -950,8 +959,8 @@ def heartbeat(key: str = typer.Argument("", help="The ticket key or run id (defa
     try:
         jobrun.renew_interactive(api, {**entry, "run_id": run_id})
         result = api.heartbeat(run_id)
-    except UpdateRequired:
-        fail(selfupdate.DEFERRED)
+    except UpdateRequired as e:
+        fail(selfupdate.deferred_message(selfupdate.open_jobs(), e.version))
     except ApiError as e:
         if e.status in (404, 409) and entry.get("mode") == "interactive":
             finish_interactive(run_id, entry)
@@ -968,8 +977,8 @@ def release(key: str = typer.Argument("", help="The ticket key or run id (defaul
     api = api_for_run(entry)
     try:
         result = api.release(run_id, reason)
-    except UpdateRequired:
-        fail(selfupdate.DEFERRED)
+    except UpdateRequired as e:
+        fail(selfupdate.deferred_message(selfupdate.open_jobs(), e.version))
     except ApiError as e:
         if e.status in (404, 409) and entry.get("mode") == "interactive":
             finish_interactive(run_id, entry)
@@ -1025,8 +1034,8 @@ def status() -> None:
                 if budget:
                     say(("Token budget reached: " if budget.get("exceeded") else "Token budget: ")
                         + budget_summary(budget) + f" (project {pid})")
-        except UpdateRequired:
-            say(selfupdate.DEFERRED)
+        except UpdateRequired as e:
+            say(selfupdate.deferred_message(selfupdate.open_jobs(), e.version))
         except ApiError as e:
             say(f"(could not read the server's view: {e.message})")
     last = selfupdate.last_update_line()
@@ -1393,15 +1402,37 @@ def config_show() -> None:
     say(json.dumps(config.load(), indent=2))
 
 
+def _cli_command() -> str:
+    for arg in sys.argv[1:]:
+        if arg.startswith("-"):
+            continue
+        return arg
+    return ""
+
+
 def main() -> None:
     try:
         app()
     except UpdateRequired as e:
         # The server needs a newer trun: install it from the server and run the same command again.
         # Never while a job is running, and never from a command the agent runs inside a job.
-        if selfupdate.job_is_open():
-            selfupdate.log_update(server=e.server, to_version=e.version, result="deferred", say=say)
-            typer.echo(selfupdate.DEFERRED, err=True)
+        jobs = selfupdate.open_jobs()
+        work = _cli_command() == "work" and not selfupdate.inside_job()
+        if work:
+            if jobs:
+                try:
+                    selfupdate.wait_while_jobs_open(e.version, say, server=e.server)
+                except KeyboardInterrupt:
+                    raise SystemExit(130)
+            try:
+                selfupdate.install(Api(e.server), e.version, e.download, say)  # the download needs no token
+            except selfupdate.UpdateFailed as failed:
+                typer.echo(str(failed), err=True)
+                raise SystemExit(1)
+            return
+        if jobs or selfupdate.job_is_open():
+            selfupdate.log_update(server=e.server, to_version=e.version, result="deferred")
+            typer.echo(selfupdate.deferred_message(jobs, e.version), err=True)
             raise SystemExit(1)
         try:
             selfupdate.install(Api(e.server), e.version, e.download, say)  # the download needs no token
