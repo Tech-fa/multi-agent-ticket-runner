@@ -162,9 +162,17 @@ def handle_event(db: Connection, event: str, payload: dict, client: GitHubApp | 
     if not isinstance(payload, dict):
         return "ignored"
     if event == "installation":
-        return _on_installation(db, payload)
+        result = _on_installation(db, payload)
+        if client is not None:
+            from .knowledge import retry_pending_checks
+            retry_pending_checks(db, client)
+        return result
     if event == "installation_repositories":
-        return _on_installation_repositories(db, payload)
+        result = _on_installation_repositories(db, payload)
+        if client is not None:
+            from .knowledge import retry_pending_checks
+            retry_pending_checks(db, client)
+        return result
     if event == "push":
         return _on_push(db, payload, client)
     if event in ("pull_request", "pull_request_review"):
@@ -709,6 +717,12 @@ def poll_github(db: Connection, client: GitHubApp | None) -> str:
             configs += 1
         except (GitHubAppError, ValueError) as e:
             problems.append(str(e))
+    from .knowledge import retry_pending_checks
+
+    try:
+        retry_pending_checks(db, client)
+    except (GitHubAppError, ValueError) as e:
+        problems.append(str(e))
     prs = 0
     for repo, number, inst in tracked_prs(db)[:POLL_MAX_PRS]:
         row = fetch_one(db, "SELECT updated_at FROM pr_state WHERE repo = :r AND number = :n", {"r": repo, "n": number})

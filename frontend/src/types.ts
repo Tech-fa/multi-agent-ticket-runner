@@ -181,6 +181,14 @@ export interface GitHubView {
     checked_at: string
   }
   skills: SkillFile[]
+  knowledge?: {
+    missing: boolean
+    has_agents: boolean
+    has_knowledge: boolean
+    ticket_added: boolean
+    pending: boolean
+    can_add: boolean
+  }
 }
 
 export interface SkillFile {

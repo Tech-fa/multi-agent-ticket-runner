@@ -364,14 +364,15 @@ def test_export_returns_files_and_zip(shop_team):
     assert r.status_code == 200, r.text
     files = {f["path"]: f["content"] for f in r.json()["files"]}
     assert ".agents/skills/project-skill/SKILL.md" in files
-    assert "docs/big-picture.md" in files and files["docs/style.html"] == "<html><body>style</body></html>"
+    assert "docs/knowledge/big-picture.md" in files and files["docs/style.html"] == "<html><body>style</body></html>"
+    assert files["CLAUDE.md"] == "@AGENTS.md\n" and "docs/knowledge/README.md" in files
     # The seeded runner rules (docs/skill.md) are served by the server, not exported.
     assert not any(p.startswith(".agents/skills/ticket-skill") for p in files)
     config = parse_config(files["ticket-runner.yml"])
     assert config.pull_request.required_sections == ["Screenshots"]
     assert config.build == ["npm run build"] and config.cleanup == ["pkill -f vite"] and config.after_merge == ["make migrate"]
     assert config.skills.always == [".agents/skills/project-skill/SKILL.md"]
-    assert config.skills.when_relevant == ["docs/big-picture.md", "docs/style.html"]
+    assert config.skills.when_relevant == ["docs/knowledge/big-picture.md", "docs/style.html", "docs/knowledge/README.md"]
     z = admin.get(f"/api/projects/{pid}/export", params={"format": "zip"})
     assert z.status_code == 200 and z.headers["content-type"] == "application/zip"
     assert "attachment" in z.headers["content-disposition"]

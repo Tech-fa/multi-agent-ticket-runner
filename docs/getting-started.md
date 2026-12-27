@@ -92,8 +92,9 @@ Only the admin creates projects. The creator becomes its first owner. `github_re
 before anything is created.
 
 - **Web:** *Create project* (home page or the side list), fill in the name and the GitHub repository, and untick
-  *This project has a UI and starts with a design theme* for a project with no UI (an API, a library). *Create
-  project*.
+  *This project has a UI and starts with a design theme* for a project with no UI (an API, a library). Leave
+  *Have an agent write down how this project works* ticked to add a first ticket that writes `AGENTS.md` and
+  `docs/knowledge/` when the repository lacks them. Untick it for no ticket. *Create project*.
 - **trun:**
 
   ```sh
@@ -112,7 +113,8 @@ before anything is created.
   ```
 
   Optional fields: `needs_design` (default `true`: the project starts with a design theme, step 6, and implement
-  tickets wait for it; `false` for a project with no UI, which never waits), `parallel` (tickets in progress at once, 1 to 8, default 1), `review_threshold` (agents review
+  tickets wait for it; `false` for a project with no UI, which never waits), `write_knowledge` (default `true`:
+  add a first ticket that writes `AGENTS.md` and `docs/knowledge/` when the repository lacks them), `parallel` (tickets in progress at once, 1 to 8, default 1), `review_threshold` (agents review
   before implementing once this many pull requests wait, 1 to 50, default 3). `directory`, `checkout_skill` and
   `cypress_directory` are legacy (projects the server's own agent runs from a local checkout); leave them out.
   Change settings later with `PUT /api/projects/1` (owner; a field left out keeps its value).
@@ -142,7 +144,7 @@ service). A project with no commands needs no approval.
 
 Commit it to the base branch. The server reads it on the next push (webhook) or when an owner refreshes:
 
-- **Web:** *Settings → GitHub* shows the file it read, or the line with an error, and *Refresh*.
+- **Web:** *Settings → GitHub* shows the file it read, or the line with an error, and *Refresh*. When the repository has no `AGENTS.md` or no `docs/knowledge/`, the same panel says *Agents have no description of this project*. An owner can add the ticket that writes them.
 - **trun:** `trun export --project 1` opens a pull request that adds a first `ticket-runner.yml` (and the project's
   skills and docs) to the repository.
 - **curl:**

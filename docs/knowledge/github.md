@@ -46,4 +46,6 @@ The server checks every report by reading GitHub through the App. It does not ta
 
 A project can only be linked to a repository where the App is installed. After the link, the server reads `ticket-runner.yml` at the head of the base branch. Webhooks and the worker's poll keep that copy up to date. [`github_sync.py`](../../backend/ticket_runner/services/github_sync.py), [`project_config.py`](../../backend/ticket_runner/services/project_config.py)
 
+The same read of the base branch decides whether to add the first ticket that writes `AGENTS.md` and `docs/knowledge/` (see [tickets.md](tickets.md)). The GitHub panel shows *Agents have no description of this project* when those files are missing.
+
 Setup of the App itself: [docs/github-app.md](../github-app.md).

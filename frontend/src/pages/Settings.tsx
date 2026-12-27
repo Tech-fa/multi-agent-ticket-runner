@@ -601,6 +601,18 @@ function GitHubPanel({ projectId, canEdit }: { projectId: number; canEdit: boole
               set Contents and Pull requests to Read and write, then accept the new permissions.
             </p>
           )}
+          {data.github_repo !== '' && data.knowledge?.missing && (
+            <div className="banner">
+              <p>Agents have no description of this project.</p>
+              {canEdit && data.knowledge.can_add && (
+                <p>
+                  <button type="button" disabled={busy} onClick={() => void run(() => api.post(`/api/projects/${projectId}/knowledge-ticket`))}>
+                    Have an agent write down how this project works
+                  </button>
+                </p>
+              )}
+            </div>
+          )}
           {data.github_repo !== '' && (
             <>
               <h3>ticket-runner.yml</h3>

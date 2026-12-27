@@ -89,6 +89,8 @@ class ProjectCreateIn(BaseModel):
     needs_design: Optional[bool] = Field(True, description="The project has a UI and starts with a design theme (docs/design.md): "
                                          "until it is ready, implement tickets wait for the design ticket. false for "
                                          "projects with no UI (an API, a library). Default true; can be changed later.")
+    write_knowledge: Optional[bool] = Field(True, description="When true (default), add a first ticket that writes AGENTS.md "
+                                           "and docs/knowledge/ if the repository lacks them. false: no ticket.")
     human_interview: Optional[bool] = Field(None, description="When on, pull requests target the testing branch before merging to the base branch.")
     testing_branch: Optional[str] = Field(None, description="Required when human_interview is on.")
     directory: Optional[str] = Field(None, deprecated=True, description="A checkout on the server." + LEGACY)
