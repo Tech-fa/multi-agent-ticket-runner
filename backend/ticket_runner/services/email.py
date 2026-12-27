@@ -13,6 +13,7 @@ import os
 import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -192,9 +193,11 @@ def enqueue_mail(*, to: list[str], subject: str, text: str, transport: httpx.Bas
             log.warning("email send failed: %s", type(e).__name__)
 
     thread = threading.Thread(target=run, daemon=True, name="ticket-runner-mail")
+    thread.start()
     with _mail_lock:
         _mail_threads.append(thread)
-    thread.start()
+        # Production never calls flush_mail: drop finished threads so the list cannot grow without bound.
+        _mail_threads[:] = [t for t in _mail_threads if t.is_alive() or t is thread]
 
 
 def flush_mail(timeout: float = 20.0) -> None:
@@ -316,16 +319,16 @@ def notify_join_request(db: Connection, user: dict, project_id: int, note: str, 
     if fallback:
         lines.append("")
         lines.append("This project's owners have no email address, so this was sent to the admins.")
-    enqueue_mail(to=recipients, subject=f"[{name}] {login} asks to join", text="\n".join(lines) + "\n")
     from ..config import now_iso
 
     db.execute("UPDATE project_members SET join_notified_at = :now WHERE id = :id",
                {"now": now_iso(), "id": int(membership["id"])})
+    enqueue_mail(to=recipients, subject=f"[{name}] {login} asks to join", text="\n".join(lines) + "\n")
 
 
 def notify_confirm_email(to: str, token: str) -> None:
     base = public_url()
-    link = (base + "/api/profile/email/confirm?token=" + token) if base != "" else ("token " + token)
+    link = (base + "/api/profile/email/confirm?token=" + quote(token, safe="")) if base != "" else ("token " + token)
     text = (
         "Confirm this address for Ticket runner notifications.\n\n"
         f"Open this link within 24 hours:\n{link}\n\n"
@@ -387,18 +390,21 @@ def tick_blocked_alerts(db: Connection, now: datetime | None = None) -> str:
         if not armed:
             continue
         if _within_hours(last, BLOCKED_EMAIL_HOURS, current):
+            # This rise is consumed: no other email until the count is 5 or lower again.
+            if alert is not None:
+                db.execute("UPDATE blocked_alerts SET armed = 0 WHERE project_id = :p", {"p": project_id})
             continue
         owners = project_owner_addresses(db, project_id)
         if not owners:
             continue
         name = trim(to_str(project.get("name") or "")) or "the project"
-        enqueue_mail(to=owners, subject=f"[{name}] {count} tickets are blocked",
-                     text=_blocked_body(project_id, name, rows))
-        sent += 1
         if alert is None:
             db.execute("INSERT INTO blocked_alerts (project_id, sent_at, armed) VALUES (:p, :t, 0)",
                        {"p": project_id, "t": stamp})
         else:
             db.execute("UPDATE blocked_alerts SET sent_at = :t, armed = 0 WHERE project_id = :p",
                        {"t": stamp, "p": project_id})
+        enqueue_mail(to=owners, subject=f"[{name}] {count} tickets are blocked",
+                     text=_blocked_body(project_id, name, rows))
+        sent += 1
     return "" if sent == 0 else (str(sent) + " blocked-ticket email" + ("s" if sent != 1 else ""))

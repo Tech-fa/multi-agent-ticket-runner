@@ -209,6 +209,11 @@ def test_blocked_alert_thresholds_and_projects(db, monkeypatch):
     assert len(sent) == 1
 
     later = datetime.now(timezone.utc) + timedelta(hours=25)
+    # Still above 5 after the within-24h rise: no second email until the count is 5 or lower again.
+    mail.tick_blocked_alerts(db, now=later)
+    _flush()
+    assert len(sent) == 1
+
     db.execute("UPDATE tickets SET status = 'todo' WHERE ticket_key = 'S-6'")
     mail.tick_blocked_alerts(db, now=later)
     db.execute("UPDATE tickets SET status = 'need_help', help_note = 'Sixth later' WHERE ticket_key = 'S-6'")
