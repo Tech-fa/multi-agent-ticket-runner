@@ -377,6 +377,7 @@ def _append_file(key: str, text: str) -> None:
 
 def _clean_label(value: Any, name: str, limit: int = 80) -> str:
     text = trim(re.sub(r"\s+", " ", to_str(value or "")))
+    text = "".join(ch for ch in text if ch.isprintable())
     if len(text) > limit:
         raise ValueError(f"{name} must be {limit} characters or fewer.")
     return text

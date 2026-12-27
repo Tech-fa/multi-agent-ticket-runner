@@ -42,7 +42,7 @@ export function ProfilePage() {
         {user && <NotifyEmail />}
         <section className="panel">
           <h2>Connect your agent</h2>
-          <p className="hint">Pick Claude Code, Grok Build or Codex, copy the commands, and wait until your agent connects.</p>
+          <p className="hint">Pick Claude Code, Grok Build or Codex, or add another coding agent, copy the commands, and wait until your agent connects.</p>
           <p><Link className="button-link" to="/connect">Connect your agent</Link></p>
         </section>
         <section className="panel">

@@ -745,6 +745,8 @@ class JobRunner:
                         chat = [f"(trun could not read a line of the agent's output: {e})"]
                     if any(_chat_is_work(item) for item in chat):
                         self.did_work = True
+                    elif chat and isinstance(self.adapter, adapters.CustomAdapter):
+                        self.did_work = True
                     self._save_usage()
                 else:
                     chat = [line] if line.strip() else []

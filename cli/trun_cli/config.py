@@ -3,7 +3,8 @@
 config.toml:
 
     server = "https://tickets.example.com"
-    agent = "claude"            # claude | grok | codex  (cursor still accepted for machines already set to it)
+    agent = "claude"            # claude | grok | codex, or a custom name added with `trun agent add`
+                                # (cursor still accepted for machines already set to it)
     at_a_time = 1               # jobs `trun work` runs in parallel
     quiet_seconds = 300         # no agent output for this long: stop it and give the job back
     max_minutes = 60            # a job running longer: stop it and report need-help
@@ -25,6 +26,13 @@ config.toml:
     review_model = "sonnet"         # optional; reviews only (`trun agent --review-model …`), else model
     args = []                       # extra arguments, added after trun's own (do not also set --model here)
     flags = []                      # replaces trun's default headless/permission flags (see `trun agent --show`)
+
+    [agents.my-agent]               # a custom agent: see docs/custom-agents.md
+    command = ["my-agent", "run", "--model", "{model}", "{prompt}"]
+    check = ["my-agent", "status"]  # optional: exit 0 means signed in
+    state = ["~/.my-agent"]         # folders the sandbox lets it write
+    pass_env = ["MY_AGENT_API_KEY"] # variable names only, never values
+    output = "text"                 # or claude, grok, cursor, codex
 
 The token is not in this file: it is in the OS keychain (service "trun", user = the server URL), or, when no
 keychain works, in ~/.trun/credentials with mode 0600.
