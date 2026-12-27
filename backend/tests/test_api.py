@@ -140,7 +140,7 @@ def test_project_and_ticket_lifecycle(client):
 
     board = client.get(f"/api/projects/{pid}/board").json()
     assert [c["status"] for c in board["columns"]] == [
-        "todo", "in_progress", "ready_for_review", "in_review", "human_approval", "need_help", "done",
+        "todo", "in_progress", "ready_for_review", "in_review", "waiting_for_owner", "human_approval", "need_help", "done",
     ]
     todo = board["columns"][0]["tickets"]
     assert [t["key"] for t in todo] == [first, second]

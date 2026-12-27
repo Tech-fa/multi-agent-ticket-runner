@@ -66,6 +66,7 @@ CLEAR_CLAIM = "claim_user_id = NULL, claim_machine = '', claim_agent = '', claim
 CLEAR_REVIEWER = "reviewer_user_id = NULL, review_run_id = '', review_lease_expires_at = ''"
 CLEAR_APPROVAL = ("approved_by_user_id = NULL, approved_head_sha = '', approved_at = '', merge_run_id = '', "
                   "merge_lease_expires_at = ''")
+CLEAR_OWNER_WAIT = "owner_wait_note = '', owner_wait_notified = 0"
 
 _PR_URL = re.compile(r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+)/pull/([0-9]+)/?", re.I)
 _CONFLICT = re.compile(r"^(<<<<<<<|>>>>>>>)( |$)")
@@ -676,6 +677,12 @@ def mergeable_now(db: Connection, ticket: dict) -> list[tuple[str, dict]] | None
     required = _required_checks(project) if project else []
     if any(ci_verdict(r.get("checks") or {}, required)[0] != "passed" for _, r in todo):
         return None  # the stored ci_state can lag behind a commit pushed during the review
+    from .github_sync import waiting_for_required_review
+
+    if any(waiting_for_required_review(r, True) for _, r in todo):
+        return None  # GitHub still needs a person's review (CODEOWNERS or branch protection)
+    if to_str(ticket.get("owner_wait_note") or "") != "":
+        return None
     return todo
 
 
@@ -764,7 +771,10 @@ def _job_out(db: Connection, kind: str, run_id: str, project: dict, lease: str, 
         out["brief"] = ("# Merge " + key + "\n\nThe pull request was approved and CI passed. `trun` merges it itself, with no agent:\n\n"
                         + "".join("    gh pr merge " + p["pr_url"] + " --" + method + " --match-head-commit " + p["head_sha"] + "\n"
                                   for p in pull_requests)
-                        + "\nthen reports `trun report merge --merged` (or the error).\n")
+                        + "\nthen reports `trun report merge --merged` (or the error).\n"
+                        + "\nWhen the merge is refused because a code owner's review is required, report approved without merging:\n\n"
+                        + "    trun report review --approved\n\n"
+                        + "and stop. Do not try to get around it, do not change CODEOWNERS or the rule, do not ask for the approval in a loop.\n")
     else:
         assert draft is not None
         from .drafts import draft_requirement_ids
@@ -1601,7 +1611,7 @@ def report_review(db: Connection, user: dict, run_id: str, outcome: str, merged:
             sha = ",".join(str((p.get("head") or {}).get("sha") or "") for p in prs)
             db.execute(f"""UPDATE tickets SET review_epoch = :now, {CLEAR_REVIEWER}, approved_by_user_id = :u,
                            approved_head_sha = :sha, approved_at = :now, merge_run_id = '', merge_lease_expires_at = '',
-                           merge_failures = 0, updated_at = :now WHERE id = :id""",
+                           merge_failures = 0, {CLEAR_OWNER_WAIT}, updated_at = :now WHERE id = :id""",
                        {"now": stamp, "u": int(user["id"]), "sha": sha, "id": int(ticket["id"])})
             result, status = "approved", "in_review"
         else:
@@ -1613,7 +1623,7 @@ def report_review(db: Connection, user: dict, run_id: str, outcome: str, merged:
                                  "url": "", "kind": "comment", "state": ""})
             boost = to_int(ticket.get("claim_boost") or 0) or int(time.time())
             db.execute(f"""UPDATE tickets SET status = 'todo', pr_comments = :c, claim_boost = :boost, queue_order = NULL,
-                           review_rounds = COALESCE(review_rounds, 0) + 1, ci_state = '', {CLEAR_REVIEWER},
+                           review_rounds = COALESCE(review_rounds, 0) + 1, ci_state = '', {CLEAR_REVIEWER}, {CLEAR_OWNER_WAIT},
                            updated_at = :now WHERE id = :id""",
                        {"c": review_comments_json(comments, members), "boost": boost, "now": stamp, "id": int(ticket["id"])})
             _place_returned_todo(db, key)
@@ -1624,10 +1634,44 @@ def report_review(db: Connection, user: dict, run_id: str, outcome: str, merged:
         from .email import notify_ticket_done_row
 
         notify_ticket_done_row(db, ticket)
+    if result == "approved":
+        _refresh_review_gates(db, project, urls, lookup)
+        current = fetch_one(db, "SELECT * FROM tickets WHERE ticket_key = :k", {"k": key})
+        if current is not None:
+            sync_owner_wait(db, current, now)
+            current = fetch_one(db, "SELECT * FROM tickets WHERE ticket_key = :k", {"k": key}) or current
+            if to_str(current.get("owner_wait_note") or "") != "":
+                notice = key + ": approved. " + to_str(current["owner_wait_note"])
+                return {"run_id": run_id, "key": key, "status": status, "notice": notice}
     notice = key + ": " + result.replace("_", " ") + "."
     if result == "approved":
         notice = key + ": approved. A merge job merges it when CI is green and it is mergeable."
     return {"run_id": run_id, "key": key, "status": status, "notice": notice}
+
+
+def _refresh_review_gates(db: Connection, project: dict, urls: list[str], lookup: Any) -> None:
+    """Read reviewDecision, requested reviewers and files for each pull request. Failures are ignored."""
+    from .github_app import GitHubAppError
+    from .github_sync import refresh_review_gate
+
+    try:
+        repo, _owner, _name, inst = _project_repo(project)
+    except ValueError:
+        return
+    if not inst:
+        return
+    try:
+        with _App(lookup) as client:
+            for url in urls:
+                parsed = _parse_pr_url(url)
+                if parsed is None or parsed[0].lower() != repo.lower():
+                    continue
+                try:
+                    refresh_review_gate(db, client, repo, parsed[1], inst)
+                except (GitHubAppError, AttributeError, TypeError, ValueError):
+                    pass
+    except (ValueError, GitHubAppError):
+        pass
 
 
 def report_merge(db: Connection, user: dict, run_id: str, merged: bool, error: str = "", usage: Any = None,
@@ -1661,6 +1705,20 @@ def report_merge(db: Connection, user: dict, run_id: str, merged: bool, error: s
             and _not_ready_merges(db, key, ticket) < MERGE_NOT_READY_LIMIT):
         return _merge_not_ready(db, user, run, ticket, project, error, cleaned, lookup, now)
     if not merged:
+        _refresh_review_gates(db, project, ticket_pr_list(to_str(ticket.get("pr_urls") or "")), lookup)
+        current = fetch_one(db, "SELECT * FROM tickets WHERE id = :id", {"id": int(ticket["id"])}) or ticket
+        if sync_owner_wait(db, current, now) == "owner_wait":
+            with transaction(db):
+                ticket = _run_ticket(db, run, "in_review", "merge_run_id")
+                _store_usage(db, run_id, cleaned)
+                db.execute("""UPDATE tickets SET merge_run_id = '', merge_lease_expires_at = '', updated_at = :now
+                              WHERE id = :id""", {"now": stamp, "id": int(ticket["id"])})
+                _close_run(db, run_id, "owner_wait", now, error)
+                log_event(db, int(project["id"]), key, user, "owner_wait", {"run_id": run_id, "error": error})
+            waited = fetch_one(db, "SELECT owner_wait_note FROM tickets WHERE id = :id", {"id": int(ticket["id"])})
+            note = to_str((waited or {}).get("owner_wait_note") or "")
+            return {"run_id": run_id, "key": key, "status": "in_review",
+                    "notice": key + ": " + (note or "waiting for a code owner to approve on GitHub.")}
         with transaction(db):
             ticket = _run_ticket(db, run, "in_review", "merge_run_id")
             _store_usage(db, run_id, cleaned)
@@ -1805,7 +1863,7 @@ def report_draft(db: Connection, user: dict, run_id: str, answer: Any, usage: An
 def _mark_done(db: Connection, ticket: dict, now: datetime) -> bool:
     """Merged: the ticket is done. No local worktree to apply: the merge happened on GitHub."""
     cur = db.execute(f"""UPDATE tickets SET status = 'done', claim_boost = 0, queue_order = NULL, {CLEAR_CLAIM}, {CLEAR_REVIEWER},
-                   {CLEAR_APPROVAL}, merge_failures = 0, updated_at = :now
+                   {CLEAR_APPROVAL}, {CLEAR_OWNER_WAIT}, merge_failures = 0, updated_at = :now
                    WHERE id = :id AND status IN ('in_review', 'todo', 'in_progress')""",
                      {"now": _stamp(now), "id": int(ticket["id"])})
     return cur.rowcount == 1
@@ -1969,7 +2027,7 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
             return "done"
         if any(str(r.get("state") or "") == "closed" and not r.get("merged") for r in rows):
             db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, blocked_from = 'in_review',
-                           {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, queue_order = NULL, claim_boost = 0, updated_at = :now
+                           {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, {CLEAR_OWNER_WAIT}, queue_order = NULL, claim_boost = 0, updated_at = :now
                            WHERE id = :id""",
                        {"note": _note_with(ticket.get("help_note"), CLOSED_NOTE), "now": stamp, "id": int(ticket["id"])})
             _close_review_run(db, ticket, "pr_closed", now)
@@ -1998,7 +2056,7 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
                                          [c for r in rows for c in r.get("comments") or []] + feedback, members)
             boost = to_int(ticket.get("claim_boost") or 0) or int(time.time())
             db.execute(f"""UPDATE tickets SET status = 'todo', pr_comments = :c, claim_boost = :boost, queue_order = NULL,
-                           ci_state = '', {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, updated_at = :now WHERE id = :id""",
+                           ci_state = '', {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, {CLEAR_OWNER_WAIT}, updated_at = :now WHERE id = :id""",
                        {"c": review_comments_json(comments, members), "boost": boost, "now": stamp, "id": int(ticket["id"])})
             _place_returned_todo(db, key)
             _close_review_run(db, ticket, "changes_requested_by_others", now)
@@ -2009,7 +2067,7 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
         approved = to_str(ticket.get("approved_head_sha") or "")
         if approved != "" and sha != approved:
             # A new commit after the approval: what was approved is not what would be merged. Review it again.
-            db.execute(f"""UPDATE tickets SET {CLEAR_APPROVAL}, ci_state = 'pending', ci_since = :now, head_sha = :sha,
+            db.execute(f"""UPDATE tickets SET {CLEAR_APPROVAL}, {CLEAR_OWNER_WAIT}, ci_state = 'pending', ci_since = :now, head_sha = :sha,
                            updated_at = :now WHERE id = :id""", {"now": stamp, "sha": sha, "id": int(ticket["id"])})
             merge_run = to_str(ticket.get("merge_run_id") or "")
             if merge_run != "":
@@ -2024,7 +2082,7 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
                     "and report done again. Keep the same pull request.")
             boost = to_int(ticket.get("claim_boost") or 0) or int(time.time())
             db.execute(f"""UPDATE tickets SET status = 'todo', help_note = :note, claim_boost = :boost, queue_order = NULL,
-                           ci_state = '', {CLEAR_APPROVAL}, updated_at = :now WHERE id = :id""",
+                           ci_state = '', {CLEAR_APPROVAL}, {CLEAR_OWNER_WAIT}, updated_at = :now WHERE id = :id""",
                        {"note": _note_with(ticket.get("help_note"), note), "boost": boost, "now": stamp, "id": int(ticket["id"])})
             _place_returned_todo(db, key)
             _close_review_run(db, ticket, "not_mergeable", now)
@@ -2051,7 +2109,7 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
                     + ". Fix the failures on the same branch and pull request, then report done again.")
             boost = to_int(ticket.get("claim_boost") or 0) or int(time.time())
             db.execute(f"""UPDATE tickets SET status = 'todo', ci_state = 'failed', help_note = :note, claim_boost = :boost,
-                           queue_order = NULL, head_sha = :sha, {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, updated_at = :now
+                           queue_order = NULL, head_sha = :sha, {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, {CLEAR_OWNER_WAIT}, updated_at = :now
                            WHERE id = :id""",
                        {"note": note, "boost": boost, "sha": sha, "now": stamp, "id": int(ticket["id"])})
             _place_returned_todo(db, key)
@@ -2065,7 +2123,11 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
                            {"sha": sha, "now": stamp, "id": int(ticket["id"])})
                 if to_str(ticket.get("ci_state")) != "passed":
                     log_event(db, pid, key, None, "ci_passed", {})
-                return "passed"
+                waited = sync_owner_wait(db, {**ticket, "ci_state": "passed", "head_sha": sha}, now)
+                return waited or "passed"
+            waited = sync_owner_wait(db, ticket, now)
+            if waited:
+                return waited
             return "approval_void" if voided else ""
         if "none" in states and states <= {"none", "passed"}:
             known = to_str(ticket.get("head_sha") or "")
@@ -2078,7 +2140,7 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
             since = _unix(to_str(ticket.get("ci_since") or "")) or now.timestamp()
             if now.timestamp() - since > ci_none_minutes() * 60:
                 db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, blocked_from = 'in_review',
-                               ci_state = 'none', {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, queue_order = NULL, updated_at = :now
+                               ci_state = 'none', {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, {CLEAR_OWNER_WAIT}, queue_order = NULL, updated_at = :now
                                WHERE id = :id""",
                            {"note": _note_with(ticket.get("help_note"), NO_CI_NOTE), "now": stamp, "id": int(ticket["id"])})
                 _close_review_run(db, ticket, "ci_none", now)
@@ -2090,8 +2152,97 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
                        {"sha": sha, "now": stamp, "id": int(ticket["id"])})
             return "pending"
         if voided:
+            sync_owner_wait(db, ticket, now)
             return "approval_void"
+        waited = sync_owner_wait(db, ticket, now)
+        if waited:
+            return waited
     return ""
+
+
+def owner_wait_note_for(db: Connection, ticket: dict, rows: list[dict], project: dict) -> str:
+    """The visible wait note, or '' when GitHub is not waiting for a required review."""
+    from .codeowners import matching_paths, owners_for_paths
+    from .github_sync import waiting_for_required_review
+
+    required = _required_checks(project)
+    waiting_rows = []
+    for row in rows:
+        ci_ok = ci_verdict(row.get("checks") or {}, required)[0] == "passed" or to_str(ticket.get("ci_state")) == "passed"
+        if waiting_for_required_review(row, ci_ok):
+            waiting_rows.append(row)
+    if not waiting_rows:
+        return ""
+    names: list[str] = []
+    paths: list[str] = []
+    files: list[str] = []
+    for row in waiting_rows:
+        for name in row.get("requested_reviewers") or []:
+            text = str(name)
+            if text and text not in names:
+                names.append(text)
+        for path in row.get("files") or []:
+            if str(path) not in files:
+                files.append(str(path))
+    codeowners = to_str(project.get("codeowners") or "")
+    if codeowners:
+        paths = matching_paths(codeowners, files)
+        if not names:
+            names = owners_for_paths(codeowners, paths or files)
+    if not paths:
+        paths = files[:5]
+    who = ", ".join(names) if names else "a code owner"
+    matched = ", ".join(paths[:5]) if paths else "protected files"
+    return ("Waiting for " + who + " to approve on GitHub: this change touches protected files (" + matched + ")")
+
+
+def sync_owner_wait(db: Connection, ticket: dict, now: datetime | None = None) -> str:
+    """Keep an approved ticket waiting while GitHub needs a person's review. Returns 'owner_wait',
+    'owner_ready', or ''."""
+    from .github_sync import pr_state_row
+    from .review import ticket_pr_list
+
+    now = _utc(now)
+    stamp = _stamp(now)
+    current = fetch_one(db, "SELECT * FROM tickets WHERE id = :id", {"id": int(ticket["id"])})
+    if current is None or to_str(current.get("status")) != "in_review":
+        return ""
+    ticket = current
+    if to_str(ticket.get("approved_head_sha") or "") == "":
+        if to_str(ticket.get("owner_wait_note") or "") != "":
+            db.execute(f"UPDATE tickets SET {CLEAR_OWNER_WAIT}, updated_at = :now WHERE id = :id",
+                       {"now": stamp, "id": int(ticket["id"])})
+        return ""
+    project = fetch_one(db, "SELECT * FROM projects WHERE id = :id", {"id": to_int(ticket.get("project_id") or 0)})
+    if project is None:
+        return ""
+    rows: list[dict] = []
+    for url in ticket_pr_list(to_str(ticket.get("pr_urls") or "")):
+        parsed = _parse_pr_url(url)
+        found = pr_state_row(db, parsed[0], parsed[1]) if parsed else None
+        if found is None:
+            return ""
+        rows.append(found)
+    note = owner_wait_note_for(db, ticket, rows, project)
+    previous = to_str(ticket.get("owner_wait_note") or "")
+    if note == "":
+        if previous == "":
+            return ""
+        db.execute(f"UPDATE tickets SET {CLEAR_OWNER_WAIT}, updated_at = :now WHERE id = :id",
+                   {"now": stamp, "id": int(ticket["id"])})
+        return "owner_ready"
+    notified = to_int(ticket.get("owner_wait_notified") or 0)
+    if previous == note and notified:
+        return "owner_wait"
+    db.execute("""UPDATE tickets SET owner_wait_note = :n, owner_wait_notified = 1, merge_failures = 0,
+                  updated_at = :now WHERE id = :id""",
+               {"n": note, "now": stamp, "id": int(ticket["id"])})
+    if not notified:
+        from .email import notify_owner_wait
+
+        notify_owner_wait(db, int(project["id"]), str(ticket["ticket_key"]), str(ticket.get("summary") or ""), note)
+        log_event(db, int(project["id"]), str(ticket["ticket_key"]), None, "owner_wait", {"note": note})
+    return "owner_wait"
 
 
 def ci_tick(db: Connection, now: datetime | None = None) -> str:
@@ -2139,9 +2290,20 @@ def review_stale_tick(db: Connection, now: datetime | None = None) -> str:
     return ", ".join(notes)
 
 
+def owner_wait_tick(db: Connection, now: datetime | None = None) -> str:
+    """Re-check approved in-review tickets: a missed webhook must not leave a wait stuck, or skip one."""
+    notes = []
+    for ticket in fetch_all(db, """SELECT t.* FROM tickets t JOIN projects p ON p.id = t.project_id
+                                   WHERE t.status = 'in_review' AND t.approved_head_sha <> '' AND p.github_repo <> ''"""):
+        result = sync_owner_wait(db, ticket, now)
+        if result:
+            notes.append(str(ticket["ticket_key"]) + " " + result)
+    return ", ".join(notes)
+
+
 def tick(db: Connection, now: datetime | None = None) -> str:
     """The worker's jobs step: expired leases, stale reviews, then the CI timeouts."""
-    bits = [b for b in (expire_leases(db, now), review_stale_tick(db, now), ci_tick(db, now)) if b]
+    bits = [b for b in (expire_leases(db, now), review_stale_tick(db, now), ci_tick(db, now), owner_wait_tick(db, now)) if b]
     return "; ".join(bits)
 
 
@@ -2190,6 +2352,7 @@ def board_fields(db: Connection, tickets: list[dict]) -> dict[str, dict]:
             "assignee": person(t.get("assignee_id")),
             "approved_by": person(t.get("approved_by_user_id")) if to_str(t.get("approved_head_sha") or "") != "" else None,
             "merging": to_str(t.get("merge_run_id") or "") != "",
+            "owner_wait_note": str(t.get("owner_wait_note") or ""),
             "ci_state": str(t.get("ci_state") or ""),
             "review_rounds": to_int(t.get("review_rounds") or 0),
             "usage_total": usage.get(key),

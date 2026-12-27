@@ -742,6 +742,7 @@ a.button-link:hover { background: var(--blue-hover); }
 .column-in_progress .status-dot { background: var(--dot-progress); }
 .column-ready_for_review .status-dot { background: var(--dot-review); }
 .column-in_review .status-dot { background: var(--blue); }
+.column-waiting_for_owner .status-dot { background: var(--dot-human); }
 .column-human_approval .status-dot { background: var(--dot-human); }
 .column-need_help .status-dot { background: var(--danger); }
 .column-done .status-dot { background: var(--dot-done); }

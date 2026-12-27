@@ -50,6 +50,9 @@ ${review_commands}
 7. Merge it: `gh pr merge ${pr_number} --${merge_method}`.
    If it cannot be merged yet (the branch is behind, CI still running), do not wait for it: report it approved.
    A merge job merges it later, as long as no new commit lands.
+   When the merge is refused because a code owner's review is required, report approved without merging:
+   ${owner_review_command}
+   and stop. Do not try to get around it, do not change CODEOWNERS or the rule, do not ask for the approval in a loop.
 8. Report:
 ${report_commands}
 

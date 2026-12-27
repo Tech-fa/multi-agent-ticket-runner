@@ -85,7 +85,7 @@ def set_project_repo(db: Connection, project_id: int, github_repo: str, installa
                    {"r": github_repo, "i": installation_id, "now": now_iso(), "id": project_id})
         if changed:
             db.execute("""UPDATE projects SET config_sha = '', config_json = '', config_error = '', config_warnings = '',
-                           config_checked_at = '', default_branch = '' WHERE id = :id""", {"id": project_id})
+                           config_checked_at = '', default_branch = '', codeowners = '' WHERE id = :id""", {"id": project_id})
             db.execute("DELETE FROM project_skill_cache WHERE project_id = :id", {"id": project_id})
             db.execute("DELETE FROM project_design_cache WHERE project_id = :id", {"id": project_id})
 
@@ -168,7 +168,7 @@ def handle_event(db: Connection, event: str, payload: dict, client: GitHubApp | 
     if event == "push":
         return _on_push(db, payload, client)
     if event in ("pull_request", "pull_request_review"):
-        return _on_pull_request(db, event, payload)
+        return _on_pull_request(db, event, payload, client)
     if event in ("check_run", "check_suite", "status"):
         return _on_checks(db, event, payload, client)
     if event in ("issue_comment", "pull_request_review_comment"):
@@ -261,6 +261,8 @@ def pr_state_row(db: Connection, repo: str, number: int, for_update: bool = Fals
     except ValueError:
         comments = []
     row["comments"] = [c for c in comments if isinstance(c, dict)] if isinstance(comments, list) else []
+    row["requested_reviewers"] = _loads_list(row.get("requested_reviewers"))
+    row["files"] = [str(p) for p in _loads_list(row.get("files")) if str(p)]
     return row
 
 
@@ -270,6 +272,16 @@ def _loads(text: Any) -> dict:
     except ValueError:
         value = {}
     return value if isinstance(value, dict) else {}
+
+
+def _loads_list(text: Any) -> list:
+    if isinstance(text, list):
+        return text
+    try:
+        value = json.loads(text) if isinstance(text, str) and text else []
+    except ValueError:
+        value = []
+    return value if isinstance(value, list) else []
 
 
 def _mergeable(value: Any) -> int | None:
@@ -377,21 +389,72 @@ def upsert_pr(db: Connection, repo: str, pr: dict) -> dict:
         return old  # an older snapshot delivered late: keep the newer state (GitHub's timestamps are ISO, UTC, Z)
     checks = old["checks"] if old is not None and old["head_sha"] == sha else summarize_checks({})
     reviews = old["reviews"] if old is not None else summarize_reviews({})
+    mergeable_state = str(pr.get("mergeable_state") or "")
+    if mergeable_state == "" and old is not None:
+        mergeable_state = str(old.get("mergeable_state") or "")
+    requested = requested_reviewers_from_pr(pr)
+    if not requested and old is not None and "requested_reviewers" not in pr and "requested_teams" not in pr:
+        requested = list(old.get("requested_reviewers") or [])
+    review_decision = str(pr.get("review_decision") or pr.get("reviewDecision") or "")
+    if review_decision == "" and old is not None:
+        review_decision = str(old.get("review_decision") or "")
+    files = old["files"] if old is not None else []
     db.execute(
         """INSERT INTO pr_state (repo, number, head_ref, head_sha, state, merged, mergeable, author_login, reviews, checks,
-                                 updated_at, gh_updated_at)
-         VALUES (:repo, :n, :ref, :sha, :state, :merged, :mergeable, :author, :reviews, :checks, :now, :gh)
+                                 updated_at, gh_updated_at, mergeable_state, review_decision, requested_reviewers, files)
+         VALUES (:repo, :n, :ref, :sha, :state, :merged, :mergeable, :author, :reviews, :checks, :now, :gh,
+                 :mstate, :decision, :requested, :files)
          ON CONFLICT(repo, number) DO UPDATE SET head_ref = excluded.head_ref, head_sha = excluded.head_sha,
             state = excluded.state, merged = excluded.merged, mergeable = excluded.mergeable,
             author_login = excluded.author_login, checks = excluded.checks, updated_at = excluded.updated_at,
+            mergeable_state = excluded.mergeable_state, review_decision = excluded.review_decision,
+            requested_reviewers = excluded.requested_reviewers,
             gh_updated_at = CASE WHEN excluded.gh_updated_at = '' THEN pr_state.gh_updated_at
                                  ELSE excluded.gh_updated_at END""",
         {"repo": repo, "n": number, "ref": str(head.get("ref") or ""), "sha": sha, "state": str(pr.get("state") or ""),
          "merged": 1 if pr.get("merged") or pr.get("merged_at") else 0, "mergeable": _mergeable(pr.get("mergeable")),
          "author": str(user.get("login") or ""), "reviews": json.dumps(reviews), "checks": json.dumps(checks), "now": now_iso(),
-         "gh": gh_updated},
+         "gh": gh_updated, "mstate": mergeable_state, "decision": review_decision,
+         "requested": json.dumps(requested), "files": json.dumps(files)},
     )
     return pr_state_row(db, repo, number) or {}
+
+
+def requested_reviewers_from_pr(pr: dict) -> list[str]:
+    """Logins and team slugs GitHub lists as requested reviewers on a REST pull request object."""
+    names: list[str] = []
+    for user in pr.get("requested_reviewers") or []:
+        login = str(user.get("login") or "") if isinstance(user, dict) else str(user or "")
+        if login and login not in names:
+            names.append(login)
+    for team in pr.get("requested_teams") or []:
+        if isinstance(team, dict):
+            slug = str(team.get("slug") or team.get("name") or "")
+        else:
+            slug = str(team or "")
+        if slug and slug not in names:
+            names.append(slug)
+    return names
+
+
+def waiting_for_required_review(row: dict, ci_passed: bool) -> bool:
+    """True when GitHub is waiting for a required review before the pull request can merge.
+
+    GraphQL `reviewDecision` REVIEW_REQUIRED is enough. Otherwise REST `mergeable_state` `blocked` with CI
+    passed and no changes requested."""
+    mergeable_state = str(row.get("mergeable_state") or "").lower()
+    # GitHub can merge: a stale REVIEW_REQUIRED from before the approval webhook must not keep waiting.
+    if mergeable_state in ("clean", "unstable", "has_hooks"):
+        return False
+    decision = str(row.get("review_decision") or "").upper()
+    if decision == "REVIEW_REQUIRED":
+        return True
+    if decision in ("APPROVED", "CHANGES_REQUESTED"):
+        return False
+    changes = (row.get("reviews") or {}).get("changes_requested") or []
+    if changes:
+        return False
+    return mergeable_state == "blocked" and ci_passed
 
 
 def _save_json(db: Connection, repo: str, number: int, field: str, value: dict) -> dict:
@@ -408,7 +471,7 @@ def on_pr_state_changed(db: Connection, row: dict) -> None:
     gate(db, row)
 
 
-def _on_pull_request(db: Connection, event: str, payload: dict) -> str:
+def _on_pull_request(db: Connection, event: str, payload: dict, client: GitHubApp | None = None) -> str:
     repo = _repo_name(payload)
     pr = payload.get("pull_request")
     if repo == "" or not isinstance(pr, dict) or not projects_for_repo(db, repo):
@@ -427,6 +490,12 @@ def _on_pull_request(db: Connection, event: str, payload: dict) -> str:
             if comment is not None and str(payload.get("action") or "") != "dismissed":
                 row = _save_comments(db, repo, int(row["number"]), merge_comments(row.get("comments") or [], [comment]))
                 _note_ignored_comments(db, repo, int(row["number"]), [comment])
+    inst = _installation_id(payload)
+    if client is not None and inst > 0:
+        try:
+            row = refresh_review_gate(db, client, repo, int(row["number"]), inst, pr)
+        except GitHubAppError:
+            pass
     on_pr_state_changed(db, row)
     return f"{event} #{row.get('number')}"
 
@@ -564,10 +633,43 @@ def refresh_pr(db: Connection, client: GitHubApp, repo: str, number: int, instal
         pass  # the comments stay as the webhooks left them
     row = _save_comments(db, repo, number, merge_comments(row.get("comments") or [], comments))
     _note_ignored_comments(db, repo, number, comments)
+    row = refresh_review_gate(db, client, repo, number, installation_id, pr)
     if row.get("head_sha"):
         row = refresh_checks(db, client, repo, number, str(row["head_sha"]), installation_id)
     on_pr_state_changed(db, row)
     return row
+
+
+def refresh_review_gate(db: Connection, client: GitHubApp, repo: str, number: int, installation_id: int,
+                        pr: dict | None = None) -> dict:
+    """Store GraphQL reviewDecision, requested reviewers, and the pull request's changed files."""
+    owner, name = split_repo(repo)
+    old = pr_state_row(db, repo, number)
+    decision = str((old or {}).get("review_decision") or "")
+    if pr is not None and ("requested_reviewers" in pr or "requested_teams" in pr):
+        requested = requested_reviewers_from_pr(pr)
+    else:
+        requested = list((old or {}).get("requested_reviewers") or [])
+    try:
+        gate = client.pull_request_review_decision(installation_id, owner, name, number)
+        decision = str(gate.get("review_decision") or "")
+        requested = [str(n) for n in (gate.get("requested_reviewers") or []) if str(n)]
+    except (GitHubAppError, AttributeError):
+        pass
+    files: list[str] = []
+    try:
+        files = [str(f.get("filename") or "") for f in client.pull_request_files(installation_id, owner, name, number)
+                 if isinstance(f, dict) and f.get("filename")]
+    except GitHubAppError:
+        old = pr_state_row(db, repo, number)
+        files = list((old or {}).get("files") or [])
+    db.execute(
+        """UPDATE pr_state SET review_decision = :d, requested_reviewers = :r, files = :f, updated_at = :now
+           WHERE repo = :repo AND number = :n""",
+        {"d": decision, "r": json.dumps(requested), "f": json.dumps(files), "now": now_iso(),
+         "repo": repo, "n": int(number)},
+    )
+    return pr_state_row(db, repo, number) or {}
 
 
 # --- polling fallback -----------------------------------------------------------------------------------

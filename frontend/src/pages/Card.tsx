@@ -206,6 +206,9 @@ export function CardView({
       {card.status === 'in_review' && !card.reviewer && (card.review_wait ?? '') !== '' && (
         <p className="review-wait">{card.review_wait}</p>
       )}
+      {(card.owner_wait_note ?? '') !== '' && (
+        <p className="review-wait">{card.owner_wait_note}</p>
+      )}
       {card.assignee && !card.claim && !card.reviewer && (
         <p className="deps" title="Assigned: this member's agent gets it first">for {card.assignee.login}</p>
       )}

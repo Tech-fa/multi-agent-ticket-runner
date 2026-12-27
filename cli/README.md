@@ -1,5 +1,7 @@
 # trun
 
+How jobs, leases, GitHub tokens and updates behave is in [docs/knowledge/](../docs/knowledge/README.md). This page is the CLI.
+
 The agent-side CLI of ticket-runner. `trun` signs in to a ticket-runner server, takes jobs (implement a ticket,
 review a pull request, merge an approved one, draft tickets for requirements), runs **your own** coding agent
 (Claude Code, Cursor or Codex) on them in a temporary clone, streams the agent's output to the ticket's Log, measures the token

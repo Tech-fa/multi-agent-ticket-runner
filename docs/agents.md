@@ -1,5 +1,7 @@
 # Connect your agent
 
+How jobs, reviews and tokens behave is in [docs/knowledge/](knowledge/README.md). This page is how a teammate connects.
+
 ticket-runner does not run agents for you. Each teammate points their own coding agent (Claude Code, Cursor or
 Codex) at the board with the `trun` CLI. Your agent runs on your machine. When the App may write, jobs use a
 short-lived token for that repository; otherwise they use your own GitHub login. The server hands out work and

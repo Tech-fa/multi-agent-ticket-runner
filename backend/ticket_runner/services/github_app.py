@@ -349,6 +349,52 @@ class GitHubApp:
         """The pull request (GitHub's object), or None when there is no such pull request."""
         return self._get_or_none(f"/repos/{owner}/{repo}/pulls/{int(number)}", installation_id)
 
+    def pull_request_review_decision(self, installation_id: int, owner: str, repo: str, number: int) -> dict:
+        """{review_decision, requested_reviewers} from GraphQL. Empty strings/lists when GitHub has none.
+
+        reviewDecision is REVIEW_REQUIRED, APPROVED, CHANGES_REQUESTED, or '' when the repository has no
+        required reviews. requested_reviewers are logins and team slugs GitHub is waiting on."""
+        query = """
+        query($owner: String!, $name: String!, $number: Int!) {
+          repository(owner: $owner, name: $name) {
+            pullRequest(number: $number) {
+              reviewDecision
+              reviewRequests(first: 50) {
+                nodes {
+                  requestedReviewer {
+                    __typename
+                    ... on User { login }
+                    ... on Bot { login }
+                    ... on Mannequin { login }
+                    ... on Team { slug name }
+                  }
+                }
+              }
+            }
+          }
+        }
+        """
+        data = self._call("POST", "/graphql", installation_id, json_body={
+            "query": query, "variables": {"owner": owner, "name": repo, "number": int(number)},
+        })
+        if not isinstance(data, dict):
+            return {"review_decision": "", "requested_reviewers": []}
+        repo_data = ((data.get("data") or {}) if isinstance(data.get("data"), dict) else {}).get("repository")
+        pr = repo_data.get("pullRequest") if isinstance(repo_data, dict) else None
+        if not isinstance(pr, dict):
+            return {"review_decision": "", "requested_reviewers": []}
+        names: list[str] = []
+        requests = pr.get("reviewRequests") if isinstance(pr.get("reviewRequests"), dict) else {}
+        for node in requests.get("nodes") or []:
+            if not isinstance(node, dict):
+                continue
+            who = node.get("requestedReviewer") if isinstance(node.get("requestedReviewer"), dict) else {}
+            name = str(who.get("login") or who.get("slug") or who.get("name") or "")
+            if name and name not in names:
+                names.append(name)
+        decision = pr.get("reviewDecision")
+        return {"review_decision": "" if decision is None else str(decision), "requested_reviewers": names}
+
     def pull_request_files(self, installation_id: int, owner: str, repo: str, number: int) -> list[dict]:
         return self._paginate(f"/repos/{owner}/{repo}/pulls/{int(number)}/files", installation_id)
 

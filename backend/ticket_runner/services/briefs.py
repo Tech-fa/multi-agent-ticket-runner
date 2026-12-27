@@ -158,8 +158,21 @@ def implement_brief(db: Connection, project: dict, ticket: dict, config: dict) -
         "repo": to_str(project.get("github_repo")), "base": base, "description": description, "blocks": blocks,
         "skills": skills_block(config), "rules": rules_block(key, base, config, ticket),
         "test_cmd": _test_cmd(config) or "<the test command>", "design": implement_design_line(db, project, ticket),
-        "security": template("security").template,
+        "security": template("security").template, "codeowners": codeowners_block(project),
     })
+
+
+def codeowners_block(project: dict) -> str:
+    """The implement brief's CODEOWNERS section, or '' when the repository has none."""
+    from .codeowners import protected_patterns
+
+    patterns = protected_patterns(to_str(project.get("codeowners") or ""))
+    if not patterns:
+        return ""
+    listed = ", ".join("`" + p + "`" for p in patterns)
+    return ("## Protected paths\n\n"
+            "This repository's CODEOWNERS protects " + listed + ". Keep changes to them out of the pull request "
+            "unless the ticket needs them, because they wait for a person.\n")
 
 
 def review_brief(db: Connection, project: dict, ticket: dict, config: dict, solo: bool) -> str:
@@ -183,18 +196,21 @@ def review_brief(db: Connection, project: dict, ticket: dict, config: dict, solo
             "   - approved and merged: `trun report review --commented-approve --merged`\n"
             "   - approved, not merged yet (the branch is behind, or CI still running): `trun report review --commented-approve`"
         )
+        owner_review_command = "   `trun report review --commented-approve`"
     else:
         review_commands = f"   - `gh pr review {number} --approve --body \"<what you checked, the user test, your fixes>\"`"
         report_commands = (
             "   - approved and merged: `trun report review --approved --merged`\n"
             "   - approved, not merged yet (the branch is behind, or CI still running): `trun report review --approved`"
         )
+        owner_review_command = "   `trun report review --approved`"
     return _render("review", {
         "key": key, "summary": to_str(ticket.get("summary")), "project": to_str(project.get("name")),
         "repo": to_str(project.get("github_repo")), "pr_urls": " ".join(urls) or "(none)", "pr_number": number,
         "description": description, "blocks": blocks, "skills": skills_block(config),
         "test_cmd": _test_cmd(config) or "the project's test suite",
         "merge_method": merge_method, "review_commands": review_commands, "report_commands": report_commands,
+        "owner_review_command": owner_review_command,
         "design": review_design_line(db, project, ticket), "user_test": _user_test(config, ticket),
         "security": template("security").template,
     })

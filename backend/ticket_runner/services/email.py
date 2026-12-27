@@ -111,6 +111,20 @@ def notify_proposal_created(db: Connection, project: dict, proposal_id: int, kin
     send_mail(to=owners, subject=f"[{name}] New proposal #{proposal_id}", text=text)
 
 
+def notify_owner_wait(db: Connection, project_id: int, ticket_key: str, summary: str, note: str) -> None:
+    owners = project_owner_addresses(db, project_id)
+    if not owners:
+        return
+    name = _project_name(db, project_id)
+    title = trim(summary) or ticket_key
+    text = (
+        f"{ticket_key} ({title}) on {name} waits for a person to approve on GitHub.\n\n"
+        f"{trim(note)}\n\n"
+        f"Open: {_board_ticket_url(project_id, ticket_key)}\n"
+    )
+    send_mail(to=owners, subject=f"[{name}] {ticket_key} needs a GitHub approval", text=text)
+
+
 def notify_human_approval(db: Connection, project_id: int, ticket_key: str, summary: str) -> None:
     owners = project_owner_addresses(db, project_id)
     if not owners:

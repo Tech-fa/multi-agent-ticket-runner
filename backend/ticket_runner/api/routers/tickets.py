@@ -185,6 +185,7 @@ def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict]
         "review_first": status == "todo" and coerce.to_int(ticket.get("claim_boost") or 0) > 0,
         "human_approval": coerce.to_int(ticket.get("human_approval") or 0) == 1,
         "needs_human_approval": _needs_human(ticket, epic_row),
+        "owner_wait_note": str(ticket.get("owner_wait_note") or ""),
         "depends_on": ticket_dependencies(ticket),
         "blockers": [{"key": k, "status": v} for k, v in blockers.items()],
         "spec": spec,

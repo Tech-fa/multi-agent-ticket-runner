@@ -462,7 +462,9 @@ TABLES: dict[str, str] = {
         test_needs TEXT NOT NULL DEFAULT '',
         test_instructions TEXT NOT NULL DEFAULT '',
         human_approval INTEGER NOT NULL DEFAULT 0,
-        blocked_from TEXT NOT NULL DEFAULT ''
+        blocked_from TEXT NOT NULL DEFAULT '',
+        owner_wait_note TEXT NOT NULL DEFAULT '',
+        owner_wait_notified INTEGER NOT NULL DEFAULT 0
     )""",
     "ticket_seq": """(
         id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -520,7 +522,8 @@ TABLES: dict[str, str] = {
         testing_branch TEXT NOT NULL DEFAULT '',
         public_board INTEGER NOT NULL DEFAULT 0,
         share_code TEXT NOT NULL DEFAULT '',
-        agents_direct INTEGER NOT NULL DEFAULT 0
+        agents_direct INTEGER NOT NULL DEFAULT 0,
+        codeowners TEXT NOT NULL DEFAULT ''
     )""",
     "project_documents": f"""(
         id {ID},
@@ -644,6 +647,10 @@ TABLES: dict[str, str] = {
         updated_at TEXT NOT NULL,
         comments TEXT NOT NULL DEFAULT '[]',
         gh_updated_at TEXT NOT NULL DEFAULT '',
+        mergeable_state TEXT NOT NULL DEFAULT '',
+        review_decision TEXT NOT NULL DEFAULT '',
+        requested_reviewers TEXT NOT NULL DEFAULT '[]',
+        files TEXT NOT NULL DEFAULT '[]',
         PRIMARY KEY (repo, number)
     )""",
     "change_requests": f"""(

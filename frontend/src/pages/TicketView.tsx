@@ -175,6 +175,7 @@ function TicketBody({ card, projectId, statusByKey, glossary, canEdit }: {
       {inProgress && card.claim && <JobLine who={card.claim} verb="is implementing" />}
       {card.status === 'in_review' && card.reviewer && <JobLine who={card.reviewer} verb="is reviewing" />}
       {card.status === 'in_review' && !card.reviewer && (card.review_wait ?? '') !== '' && <p className="review-wait">{card.review_wait}</p>}
+      {(card.owner_wait_note ?? '') !== '' && <p className="review-wait">{card.owner_wait_note}</p>}
       {card.status === 'need_help' && (card.blocked_from_label ?? '') !== '' && (
         <p className="blocked-from">Blocked from {card.blocked_from_label}</p>
       )}

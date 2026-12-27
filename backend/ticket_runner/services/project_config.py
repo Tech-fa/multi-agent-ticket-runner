@@ -429,6 +429,9 @@ def refresh_project_config(db: Connection, project: dict, client: Any) -> dict[s
         design, design_warning, design_known = fetch_design(client, installation_id, owner, name, ref, config)
         if design_warning:
             warnings.append(design_warning)
+        from .codeowners import fetch_codeowners
+
+        codeowners = fetch_codeowners(client, installation_id, owner, name, ref)
     except GitHubAppError as e:
         message = "Could not read the repository through the GitHub App: " + str(e)
         store(str(project.get("config_sha") or ""), "", message, [])
@@ -438,6 +441,7 @@ def refresh_project_config(db: Connection, project: dict, client: Any) -> dict[s
     with transaction(db):
         lock_project(db, project_id)
         store(sha, json.dumps(config_json(config), separators=(",", ":")), "", warnings)
+        db.execute("UPDATE projects SET codeowners = :c WHERE id = :id", {"c": codeowners, "id": project_id})
         db.execute("DELETE FROM project_skill_cache WHERE project_id = :id", {"id": project_id})
         for s in skills:
             db.execute(
