@@ -41,6 +41,14 @@ _CLAUDE_SESSION = re.compile(rf"You{_AP}ve hit your session limit", re.I)
 _CLAUDE_WEEKLY = re.compile(rf"You{_AP}ve hit your weekly limit", re.I)
 _CLAUDE_OPUS = re.compile(rf"You{_AP}ve hit your Opus limit", re.I)
 _CLAUDE_SONNET = re.compile(rf"You{_AP}ve hit your Sonnet limit", re.I)
+# Official errors page and Claude Code 2.1.358: spend / usage / generic account limits.
+_CLAUDE_OTHER = re.compile(
+    rf"You{_AP}ve hit your (?:"
+    r"monthly spend limit|individual spend limit|org's monthly spend limit|"
+    r"channel's monthly spend limit|individual usage limit|usage limit|limit\b)"
+    rf"|You{_AP}ve hit your team's shared budget",
+    re.I,
+)
 _CLAUDE_RESET = re.compile(
     r"resets\s+(?:(?P<dow>Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+)?"
     r"(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>am|pm)",
@@ -194,6 +202,8 @@ def claude_from_text(text: str, now: float | None = None) -> UsageLimit | None:
         kind, model = "other", "opus"
     elif _CLAUDE_SONNET.search(text):
         kind, model = "other", "sonnet"
+    elif _CLAUDE_OTHER.search(text):
+        kind, model = "other", ""
     else:
         return None
     return UsageLimit(kind, _claude_reset_from_text(text, now), model, text.strip()[:300])
@@ -422,12 +432,102 @@ def clear(agent: str) -> None:
             _write(data)
 
 
-def mark_said(agent: str) -> None:
-    with _locked():
-        data = _read()
-        if agent in data:
-            data[agent]["said"] = True
-            _write(data)
+def kept_limits_path() -> Path:
+    return config.home() / "kept-limits.json"
+
+
+def _kept_lock_path() -> Path:
+    return config.home() / ".kept-limits.lock"
+
+
+@contextlib.contextmanager
+def _kept_locked() -> Iterator[None]:
+    import fcntl
+
+    config.ensure_home()
+    with open(_kept_lock_path(), "a+") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def _read_kept() -> dict[str, str]:
+    try:
+        data = json.loads(kept_limits_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): str(v) for k, v in data.items() if isinstance(v, str) and v}
+
+
+def _write_kept(data: dict[str, str]) -> None:
+    config.ensure_home()
+    path = kept_limits_path()
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".kept-limits.")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(data, indent=2) + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    os.chmod(path, 0o600)
+
+
+def _inside_work(path: Path) -> bool:
+    try:
+        resolved = path.resolve()
+        resolved.relative_to(config.work_dir().resolve())
+    except (OSError, ValueError):
+        return False
+    return resolved != config.work_dir().resolve()
+
+
+def remember_kept(key: str, root: Path) -> None:
+    """Remember the workspace kept after a usage-limit give-back, so the next run of this job continues there."""
+    with _kept_locked():
+        data = _read_kept()
+        data[str(key)] = str(root)
+        _write_kept(data)
+
+
+def forget_kept(key: str) -> None:
+    with _kept_locked():
+        data = _read_kept()
+        if data.pop(str(key), None) is not None:
+            _write_kept(data)
+
+
+def kept_workspace(key: str) -> Path | None:
+    """The kept workspace for this job key, or None when it is gone or outside the work folder."""
+    with _kept_locked():
+        raw = _read_kept().get(str(key) or "")
+        if not raw:
+            return None
+        root = Path(raw)
+        if not root.is_dir() or not (root / "repo").is_dir() or not _inside_work(root):
+            data = _read_kept()
+            if data.pop(str(key), None) is not None:
+                _write_kept(data)
+            return None
+        return root
+
+
+def kept_roots() -> set[str]:
+    with _kept_locked():
+        found: set[str] = set()
+        for raw in _read_kept().values():
+            found.add(raw)
+            try:
+                found.add(str(Path(raw).resolve()))
+            except OSError:
+                pass
+        return found
 
 
 def until_iso(pause: dict | None) -> str:

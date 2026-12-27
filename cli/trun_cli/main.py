@@ -556,6 +556,7 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
     backoff = BACKOFF_START
     budget_said = False  # the "budget reached" line is printed once per pause, not at every re-check
     switched_said = False  # the when_limited switch line, once per pause
+    pause_said = False  # this session's own "limit is reached" line; another session still prints its own
     slug = project_slug(str(work_project.get("name") or ""))
     model_bit = config.work_model_bit(config.agent_settings(cfg, settings.agent))
     say(f"trun work: {settings.agent}{model_bit} on {settings.machine}, project {work_project.get('name')} ({slug}), "
@@ -641,6 +642,7 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
             paused = pause is not None and not retrying
             if not paused:
                 switched_said = False
+                pause_said = False
             run_settings = settings
             ask_base = kinds
             limit_until = ""
@@ -650,7 +652,9 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
                 if alt and alt != "wait" and alt != settings.agent and (
                         alt in config.AGENTS or custom.is_custom(alt, cfg)):
                     alt_bin = adapters.adapter(alt).find_bin(str(config.agent_settings(cfg, alt).get("bin") or ""))
-                    if alt_bin is not None:
+                    alt_pause = limits.current(alt, _now()) if alt_bin is not None else None
+                    alt_waiting = alt_pause is not None and not limits.ready_to_retry(alt, _now())
+                    if alt_bin is not None and not alt_waiting:
                         if not switched_said:
                             say(limits.status_line(settings.agent, pause, _now())
                                 + f" Using {alt} until then.")
@@ -660,9 +664,9 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
                         switched = True
                         paused = False
                 if paused:
-                    if not pause.get("said"):
+                    if not pause_said:
                         say(limits.reached_message(settings.agent, pause, _now()))
-                        limits.mark_said(settings.agent)
+                        pause_said = True
                     ask_base = kinds_while_limited(kinds, pause, settings)
                     if ask_base == [] or ask_base == merges_only(kinds) or (
                             kinds is None and ask_base == ["merge"]):

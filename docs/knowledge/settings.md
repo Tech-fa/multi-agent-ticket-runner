@@ -137,7 +137,7 @@ These are read by the image and release scripts, not by the running server.
 
 `trusted_builds` is not an environment variable. It lives in `~/.trun/config.toml` (default `Tech-fa/multi-agent-ticket-runner`) and is set only by `trun trust`. [`selfupdate.py`](../../cli/trun_cli/selfupdate.py)
 
-`when_limited` is also in `~/.trun/config.toml`. Default `wait`: when this agent reaches its own usage limit, `trun work` pauses that agent until the reset. A person may set it to another agent installed on this machine (`claude`, `grok`, `codex`, or a custom agent); trun then uses that agent until the reset and records the agent that ran each job. It never switches unless this is set. [`cli/trun_cli/config.py`](../../cli/trun_cli/config.py), [`main.py` `work`](../../cli/trun_cli/main.py)
+`when_limited` is also in `~/.trun/config.toml`. Default `wait`: when this agent reaches its own usage limit, `trun work` pauses that agent until the reset. A person may set it to another agent installed on this machine (`claude`, `grok`, `codex`, or a custom agent); trun then uses that agent until the reset and records the agent that ran each job. If that other agent is itself paused, trun waits. It never switches unless this is set. [`cli/trun_cli/config.py`](../../cli/trun_cli/config.py), [`main.py` `work`](../../cli/trun_cli/main.py)
 
 `HOME`, `PATH`, `DOCKER_HOST`, `PIPX_HOME`, `PIPX_BIN_DIR` and `PIPX_LOCAL_VENVS` are the machine's own; the sandbox uses them to know what a job must not write. [`sandbox.py`](../../cli/trun_cli/sandbox.py)
 

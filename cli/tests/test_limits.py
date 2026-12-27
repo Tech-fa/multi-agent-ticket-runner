@@ -82,6 +82,23 @@ def test_claude_codex_and_grok_limit_fixtures_are_recognised():
     assert grok.limit is not None
 
 
+def test_claude_documented_spend_and_usage_limit_wording_on_a_program_error():
+    # Official errors page (https://code.claude.com/docs/en/errors), Claude Code 2.1.358 also has these sentences.
+    for text, kind in (
+        ("You've hit your monthly spend limit · raise it at https://claude.ai/settings/usage", "other"),
+        ("You've hit your individual usage limit", "other"),
+        ("You've hit your usage limit", "other"),
+        ("You've hit your weekly limit · resets Mon 12:00am", "weekly"),
+    ):
+        claude = adapters.adapter("claude")
+        claude.feed(json.dumps({"type": "assistant", "is_api_error_message": True,
+                                "message": {"content": [{"type": "text", "text": text}]}}))
+        assert claude.limit is not None and claude.limit.kind == kind, text
+        spoken = adapters.adapter("claude")
+        spoken.feed(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}))
+        assert spoken.limit is None, text
+
+
 def test_limit_words_in_a_ticket_tool_result_or_normal_answer_do_not_count():
     words = "You've hit your session limit · resets 3pm"
     claude = adapters.adapter("claude")
@@ -216,6 +233,41 @@ def test_limit_words_in_the_brief_or_answer_do_not_pause(machine, monkeypatch):
     assert "release" not in api.kinds()
 
 
+def test_draft_limit_keeps_the_workspace_and_the_next_run_continues(machine, monkeypatch):
+    fake_clock(monkeypatch)
+    draft = {"run_id": "run_draft", "kind": "draft",
+             "project": {"id": 3, "name": "Shop", "github_repo": "acme/shop", "base_branch": "main"},
+             "lease_expires_at": "x", "config": {}, "brief": "# Draft\n",
+             "draft": {"id": 1, "requirement_ids": [], "note": ""}}
+    api = FakeApi()
+    body = """\
+        emit(usage(4, 2, "m1"))
+        open("progress.txt", "w").write("half done")
+        emit({"type": "system", "subtype": "init", "model": "claude-test"})
+        emit({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": %d,
+              "rateLimitType": "five_hour", "isUsingOverage": False}})
+        emit({"type": "assistant", "is_api_error_message": True, "error": "usage_limit_reached",
+              "message": {"content": [{"type": "text", "text": "You've hit your session limit · resets 3pm"}]}})
+        """ % int(RESET.timestamp())
+    first = runner(api, draft, body, machine)
+    first.run()
+    assert first.kept_for_limit
+    assert first.ws is not None and (first.ws.repo / "progress.txt").read_text() == "half done"
+    release = [c for c in api.calls if c[0] == "release"][0]
+    assert "workspace with the work so far was kept" in release[2]
+
+    api2 = FakeApi()
+    follow = """\
+        assert open("progress.txt").read() == "half done"
+        emit(usage(1, 1, "m2"))
+        open("../reported.json", "w").write("{}")
+        """
+    second = runner(api2, {**draft, "run_id": "run_draft_2"}, follow, machine)
+    second.run()
+    assert "release" not in api2.kinds()
+    assert second.ws is not None and second.ws.root == first.ws.root
+
+
 def test_review_is_never_pushed_on_a_limit(machine, monkeypatch):
     fake_clock(monkeypatch)
     api = FakeApi()
@@ -311,14 +363,14 @@ def test_work_takes_merges_during_the_pause_and_a_second_session_waits(tmp_path,
         stop.set()
         return True
 
-        monkeypatch.setattr(Api, "next_job",
-                            lambda self, machine, agent, kinds=None, project_id=None, **kw: asked.append((agent, kinds)))
-        monkeypatch.setattr(main, "_wait", wait)
-        out = run("work")
-        assert out.exit_code == 0, out.output
-        assert ran == []
-        assert asked and asked[0][1] == ["merge"]
-        assert "Claude's session limit is reached." in out.output
+    monkeypatch.setattr(Api, "next_job",
+                        lambda self, machine, agent, kinds=None, project_id=None, **kw: asked.append((agent, kinds)))
+    monkeypatch.setattr(main, "_wait", wait)
+    out = run("work")
+    assert out.exit_code == 0, out.output
+    assert ran == []
+    assert asked and asked[0][1] == ["merge"]
+    assert "Claude's session limit is reached." in out.output
 
 
 def test_unknown_reset_work_loop_waits_fifteen_minutes(tmp_path, monkeypatch):
@@ -419,6 +471,33 @@ def test_when_limited_switches_only_when_set(tmp_path, monkeypatch):
     assert agents == ["grok"] and ran == ["grok"]
     assert "Using grok until then." in out.output
     assert limits.current("claude") is not None  # the original agent stays paused
+
+
+def test_when_limited_does_not_start_an_agent_that_is_also_paused(tmp_path, monkeypatch):
+    ready(tmp_path, monkeypatch)
+    clock = fake_clock(monkeypatch)
+    grok = tmp_path / "bin" / "grok"
+    grok.write_text("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo grok; exit 0; fi\nexit 0\n")
+    grok.chmod(grok.stat().st_mode | stat.S_IXUSR)
+    config.update(when_limited="grok")
+    limits.record("claude", limits.UsageLimit("session", RESET.timestamp()), clock["t"])
+    limits.record("grok", limits.UsageLimit("other", RESET.timestamp()), clock["t"])
+    agents = []
+
+    def next_job(self, machine, agent, kinds=None, project_id=None, **kw):
+        agents.append(agent)
+        return None
+
+    def wait(stop, seconds):
+        stop.set()
+        return True
+
+    monkeypatch.setattr(Api, "next_job", next_job)
+    monkeypatch.setattr(main, "_wait", wait)
+    out = run("work")
+    assert out.exit_code == 0, out.output
+    assert agents and set(agents) == {"claude"}
+    assert "Using grok" not in out.output
 
 
 def test_ignore_limit_tries_now(tmp_path, monkeypatch):

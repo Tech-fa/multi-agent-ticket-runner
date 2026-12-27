@@ -224,9 +224,10 @@ session limit), `trun work` notices. A short "too many requests" or "overloaded"
 retries those itself. The same words in a ticket, in code, in a tool result or in a normal answer do not pause trun.
 
 It gives the job back once. Unfinished implement work is committed on the ticket branch with an "unfinished"
-message and pushed. A draft has no ticket branch, so the workspace is kept. A review of someone else's pull
-request is never pushed. The ticket note is one short line, such as "Claude's session limit was reached on
-laptop. The work so far is on the branch." Attempt counts do not change.
+message and pushed. A draft has no ticket branch, so the workspace is kept, and the next run of that draft
+continues there. If the unfinished implement work cannot be pushed, the workspace is kept the same way.
+A review of someone else's pull request is never pushed. The ticket note is one short line, such as "Claude's
+session limit was reached on laptop. The work so far is on the branch." Attempt counts do not change.
 
 `trun work` then takes no job that uses this agent until the reset, and says: "Claude's session limit is reached.
 It resets at 15:00. Continuing then." Times are local, with the date when it is not today. Merge jobs use no

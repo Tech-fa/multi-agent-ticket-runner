@@ -32,7 +32,7 @@ from typing import Any, Callable
 from . import adapters, approve, config, gh, limits, procs, projconf, sandbox
 from .client import Api, ApiError, UpdateRequired
 from .log_scrub import scrub_host_paths, secrets_from_env
-from .warm import Pool
+from .warm import MARKER, Pool
 from .workspace import GitError, Workspace, safe_filename
 
 HEARTBEAT_SECONDS = 60.0
@@ -357,10 +357,10 @@ def _sandbox_for(ws: Workspace, agent: str, cfg: dict | None = None, repo: str =
 
 def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[str], None],
             reused: bool = False, env: dict | None = None, agent: str = "",
-            sandbox_cfg: dict | None = None) -> Prepared:
+            sandbox_cfg: dict | None = None, resume: bool = False) -> Prepared:
     """Clone, check out, read the config, check `requires`, require approval of the project's commands, download
     the files, write the brief, run setup and services.up. Raises Released (after releasing the job) when this
-    machine cannot do it."""
+    machine cannot do it. resume: keep the clone as the usage-limit run left it."""
     kind = str(job["kind"])
     project = job.get("project") or {}
     repo = str(project.get("github_repo") or "")
@@ -370,16 +370,19 @@ def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[st
     notes: list[str] = []
     pgids: list[int] = []
     try:
-        log(f"Updating the kept clone of {repo} …" if reused else f"Cloning {repo} …")
-        ws.clone(repo, env)
-        if kind == "implement":
-            notes.append(ws.checkout_implement(str(job["ticket"]["key"]), base, env))
-        elif kind == "review":
-            urls = job["ticket"].get("pr_urls") or []
-            number = int(str(urls[0]).rstrip("/").rsplit("/", 1)[-1]) if urls else 0
-            notes.append(ws.checkout_pull_request(number, env))
+        if resume and ws.repo.is_dir():
+            log(f"Continuing the kept workspace of {repo} …")
         else:
-            notes.append(ws.checkout_base(base, env))
+            log(f"Updating the kept clone of {repo} …" if reused else f"Cloning {repo} …")
+            ws.clone(repo, env)
+            if kind == "implement":
+                notes.append(ws.checkout_implement(str(job["ticket"]["key"]), base, env))
+            elif kind == "review":
+                urls = job["ticket"].get("pr_urls") or []
+                number = int(str(urls[0]).rstrip("/").rsplit("/", 1)[-1]) if urls else 0
+                notes.append(ws.checkout_pull_request(number, env))
+            else:
+                notes.append(ws.checkout_base(base, env))
     except (GitError, gh.GhError, OSError, subprocess.SubprocessError, ValueError) as e:
         raise _release(api, job, "Could not prepare the clone on this machine: " + str(e)) from None
     cfg, note = projconf.read(ws.repo, job.get("config"), base)
@@ -518,6 +521,7 @@ class JobRunner:
         self.did_work = False
         self.usage_limit: limits.UsageLimit | None = None
         self.kept_for_limit = False
+        self.resumed_for_limit = False
         self.program_bin = ""
         self.reported = threading.Event()
         self.lost = threading.Event()
@@ -567,7 +571,15 @@ class JobRunner:
         self.log(f"{self.kind} job ({self.run_id[:12]}…)")
         reused = False
         try:
-            if self.kind == "merge" or self.pool is None:
+            kept = None if self.kind == "merge" else limits.kept_workspace(self.key)
+            if kept is not None:
+                self.ws = Workspace(kept)
+                self.ws.clear_job()
+                reused = True
+                self.resumed_for_limit = True
+                if self.pool is not None:
+                    (self.ws.root / MARKER).write_text(str(os.getpid()), encoding="utf-8")
+            elif self.kind == "merge" or self.pool is None:
                 self.ws = Workspace.create(self.key)
             else:
                 self.ws, reused = self.pool.take(self.repo_name)
@@ -617,7 +629,8 @@ class JobRunner:
             try:
                 self.prepared = prepare(self.api, self.job, self.ws, self.github.token, self.log, reused,
                                         env=self.github.env(self.ws, self.job),
-                                        agent=self.settings.agent, sandbox_cfg=self.settings.sandbox or None)
+                                        agent=self.settings.agent, sandbox_cfg=self.settings.sandbox or None,
+                                        resume=self.resumed_for_limit)
             except Released as e:
                 self.outcome = "released: " + str(e).splitlines()[0]
                 self.log(self.outcome)
@@ -660,9 +673,14 @@ class JobRunner:
         box = self.prepared.box if self.prepared else None
         pgids = (self.prepared.pgids if self.prepared else []) + ([self.proc.pid] if self.proc else [])
         stopped: list[int] = []
+        keep_limit = False
         try:
-            if self.kept_for_limit and self.ws is not None:
+            keep_limit = self.kept_for_limit or (
+                self.resumed_for_limit and not self.reported.is_set() and self.ws is not None
+                and workspace_has_unpushed_work(self.ws.root))
+            if keep_limit and self.ws is not None:
                 stopped = cleanup(self.ws, cfg, env, pgids, keep=True, services_down=False, box=box, say=self.log)
+                limits.remember_kept(self.key, self.ws.root)
                 self.log(f"workspace kept: {self.ws.root}")
             elif self.pool is not None and healthy and self._keep_in_pool():
                 stopped = cleanup(self.ws, cfg, env, pgids, keep=True, services_down=False, box=box, say=self.log)
@@ -687,6 +705,8 @@ class JobRunner:
                 _cleanup_step(self.log, "folder", self.ws.remove)
         if stopped:
             self.log(f"stopped {len(stopped)} leftover process(es)")
+        if not keep_limit:
+            limits.forget_kept(self.key)
         _cleanup_step(self.log, "runs.json", lambda: config.drop_run(self.run_id))
         if self.settings.keep and self.ws is not None:
             self.log(f"workspace kept: {self.ws.root}")
