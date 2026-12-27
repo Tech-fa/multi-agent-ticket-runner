@@ -135,6 +135,8 @@ These are read by the image and release scripts, not by the running server.
 | `GH_CONFIG_DIR` | set by trun for an App token | Folder of the job's short-lived GitHub token. trun never copies a leftover from the person's environment. [`cli/trun_cli/gh.py`](../../cli/trun_cli/gh.py) |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Where trun reads Claude transcripts. [`transcript.py`](../../cli/trun_cli/transcript.py) |
 
+`trusted_builds` is not an environment variable. It lives in `~/.trun/config.toml` (default `Tech-fa/multi-agent-ticket-runner`) and is set only by `trun trust`. [`selfupdate.py`](../../cli/trun_cli/selfupdate.py)
+
 `HOME`, `PATH`, `DOCKER_HOST`, `PIPX_HOME`, `PIPX_BIN_DIR` and `PIPX_LOCAL_VENVS` are the machine's own; the sandbox uses them to know what a job must not write. [`sandbox.py`](../../cli/trun_cli/sandbox.py)
 
 ## `ticket-runner.yml`
