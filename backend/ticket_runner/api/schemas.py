@@ -507,6 +507,10 @@ class TokensOut(BaseModel):
     tokens: list[TokenOut]
 
 
+class NotifyEmailIn(BaseModel):
+    email: str = Field("", description="The address for notifications. Empty uses the public GitHub email.")
+
+
 class TokenIn(BaseModel):
     machine: str = Field(description="A name for where the token is used, e.g. laptop.", examples=["laptop"])
 

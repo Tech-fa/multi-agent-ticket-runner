@@ -42,7 +42,7 @@ so client routes work. Everything under `/api/` is JSON. It replaces the PHP pag
 - **Notices:** a successful change often returns `notice`, the text the PHP page flashed.
 - **Bodies:** JSON, unless an endpoint says multipart. `confirm` is a query parameter: `?confirm=yes`
   (or `1`/`true`).
-- Every route needs a login except `/api/session*`, `/api/auth/*`, `POST /api/device/start`,
+- Every route needs a login except `/api/session*`, `/api/auth/*`, `GET /api/profile/email/confirm`, `POST /api/device/start`,
   `POST /api/device/token`, `POST /api/github/webhook` (signature-checked instead),
   `GET /api/public/projects`, `GET /api/public/projects/{id}/board`, `GET /api/share/{code}` and `GET /api/share/{code}/tickets/{key}`.
 
@@ -81,7 +81,9 @@ decision_note, requested_at, decided_at}` (memberships the user left are not lis
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/session` | | `{signed_in, csrf, configured, github_enabled, password_enabled, user: User\|null, memberships: Membership[]}` |
+| GET | `/api/session` | | `{signed_in, csrf, configured, github_enabled, password_enabled, user: User\|null, memberships: Membership[]}`. When signed in, also `email_enabled`, `notify_email`, `github_email`, `notify_email_pending`, `has_notify_address` (the caller's own addresses only) |
+| POST | `/api/profile/email` | `{email}` | Browser only. Empty clears the notification email. A new address is pending until `GET /api/profile/email/confirm?token=` |
+| GET | `/api/profile/email/confirm?token=` | | No login. 303 to `/profile`. The link is valid for 24 hours |
 | POST | `/api/session/login` | `{username, password}` | Break-glass login, only when `APP_USERNAME` and `APP_PASSWORD` are both set (else 404). Signs in as a local admin (no GitHub id). Same as GET. 401 `Invalid login.` |
 | POST | `/api/session/logout` | | same as GET, signed out with a new csrf |
 | GET | `/api/auth/github/start?next=/path` | | 303 to GitHub (`scope=read:user`, a random `state` kept in the session). 404 when `GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET` are not set |

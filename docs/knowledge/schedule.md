@@ -15,6 +15,7 @@ SIGTERM or SIGINT ends it after the current step, stops leftover legacy agents, 
 1. Settle stopping legacy projects. If any legacy project is started or still finishing, run one pass: drafts, the agent watch, cleanup, review and claiming. That pass only runs projects without a GitHub repository. [`worker.py` `tick_run`](../../backend/ticket_runner/worker.py)
 2. Poll GitHub through the App (skipped when the App is not configured): refresh a project's config when it was last checked more than 10 minutes ago, retry a knowledge-file check that could not read GitHub earlier, and refresh a tracked pull request when it was last read more than 5 minutes ago, at most 50 pull requests. This is the fallback for missed webhooks. [`github_sync.py` `poll_github`](../../backend/ticket_runner/services/github_sync.py), [`knowledge.py` `retry_pending_checks`](../../backend/ticket_runner/services/knowledge.py)
 3. Jobs step, whether or not a project is started: expire leases, free stale reviews, apply the no-CI timeout, re-check tickets waiting for a GitHub approval. [`jobs.py` `tick`](../../backend/ticket_runner/services/jobs.py)
+4. Count blocked tickets per project. When a project goes above 5, email its owners, at most once until the count is 5 or lower again, and at most once in 24 hours. [`email.py` `tick_blocked_alerts`](../../backend/ticket_runner/services/email.py)
 
 ### Every `UNSTICK_INTERVAL_SECONDS` (default 300), and once at start
 

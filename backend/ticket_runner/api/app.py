@@ -26,7 +26,7 @@ from ..db import Connection, close_pools
 from ..version import app_version
 from .deps import ApiError, Db, frontend_dist, ok, session_user
 from .routers import design as design_router
-from .routers import auth, budgets, files, github, imports, jobs, map as map_router, members, projects, proposals, requirements, session, sharing, style, tickets, tokens, usage
+from .routers import auth, budgets, files, github, imports, jobs, map as map_router, members, profile, projects, proposals, requirements, session, sharing, style, tickets, tokens, usage
 from . import openapi
 from .session import SessionMiddleware, secret_key
 
@@ -178,8 +178,9 @@ def create_app() -> FastAPI:
     # members first: its /api/projects/directory must win over /api/projects/{project_id}.
     app.include_router(github.webhook_router)
     app.include_router(github.install_router)
-    for module in (session, auth, members, tokens, github, projects, style, jobs, tickets, files, imports, requirements, proposals, map_router, usage, budgets):
+    for module in (session, auth, members, tokens, github, projects, style, jobs, tickets, files, imports, requirements, proposals, map_router, usage, budgets, profile):
         app.include_router(module.router)
+    app.include_router(profile.confirm_router)
     app.include_router(sharing.router)
     app.include_router(sharing.owner_router)
     app.include_router(tokens.device_router)

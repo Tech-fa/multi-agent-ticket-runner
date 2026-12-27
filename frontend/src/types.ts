@@ -37,6 +37,11 @@ export interface Session {
   memberships: Membership[]
   /** The server's app version (backend/pyproject.toml). */
   version?: string
+  email_enabled?: boolean
+  notify_email?: string
+  github_email?: string
+  notify_email_pending?: string
+  has_notify_address?: boolean
 }
 
 export interface UserSummary {

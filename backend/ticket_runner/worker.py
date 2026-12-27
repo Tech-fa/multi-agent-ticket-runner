@@ -11,8 +11,9 @@ bin/unstick.php and the pid files a web request used to manage.
   started or still finishing, runs run_once over the started ones: drafts, the agent watch, the cleanup
   sweep, review and claiming. It also polls GitHub through the App (github_sync.poll_github), the fallback
   for missed webhooks; that step is skipped when the App is not configured. Then the jobs step: expired job
-  leases go back to the queue and pull requests without CI are flagged (services/jobs.tick). run_once only
-  runs projects without a GitHub repository; a GitHub project's work is done by its members' agents.
+  leases go back to the queue and pull requests without CI are flagged (services/jobs.tick). Then it counts
+  blocked tickets per project and emails owners when a project goes above five (services/email.tick_blocked_alerts).
+  run_once only runs projects without a GitHub repository; a GitHub project's work is done by its members' agents.
 - Every UNSTICK_INTERVAL_SECONDS (300, and once at start) it runs the unstick duties (recover_stuck_runner):
   the agent watch, the cleanup sweep and release_runner_blocks.
 - SIGTERM or SIGINT ends it after the current step. Like the PHP loop when its app stopped, it stops the
@@ -118,6 +119,13 @@ def tick_jobs_step(db: Connection) -> str:
     return tick(db)
 
 
+def tick_blocked_step(db: Connection) -> str:
+    """Count blocked tickets per project and email owners when a project goes above the alert line."""
+    from .services.email import tick_blocked_alerts
+
+    return tick_blocked_alerts(db)
+
+
 def tick_unstick(db: Connection) -> str:
     return recover_stuck_runner(db)
 
@@ -182,6 +190,12 @@ def run_worker(
                         log.line("jobs: " + line)
                 except Exception as e:  # noqa: BLE001
                     log.error("jobs: " + str(e))
+                try:
+                    line = tick_blocked_step(db)
+                    if line:
+                        log.line("blocked: " + line)
+                except Exception as e:  # noqa: BLE001
+                    log.error("blocked: " + str(e))
                 next_run = time.monotonic() + every
             if stop.is_set():
                 break
