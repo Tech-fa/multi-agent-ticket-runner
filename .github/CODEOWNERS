@@ -1,0 +1,11 @@
+# Changes to these folders need approval from one of the people named here before they can be merged.
+# This works only while the "no-main" ruleset has "Require review from Code Owners" turned on.
+
+# trun runs on everyone's computers.
+/cli/      @loushiano @Tech-fa
+
+# How the server is set up.
+/deploy/   @loushiano @Tech-fa
+
+# The release and check workflows, and this file.
+/.github/  @loushiano @Tech-fa
