@@ -105,7 +105,8 @@ def world(client, app_env, tmp_path, monkeypatch):  # noqa: F811
     def gh_did(*words: str) -> bool:
         return any(json.loads(line)["args"][:len(words)] == list(words) for line in gh_log.read_text().splitlines())
 
-    app_env.routes.update(repo_routes(REPO, {"ticket-runner.yml": YML, "AGENTS.md": "# Shop\n"}))
+    app_env.routes.update(repo_routes(REPO, {"ticket-runner.yml": YML, "AGENTS.md": "# Shop\n",
+                                            "docs/knowledge/README.md": "# Now\n"}))
     app_env.routes.update(pr_routes(pr_obj(ref="S-1"), files=changed("cart.txt"), checks=[check("ci/test", "success")]))
     app_env.routes[f"GET /repos/{REPO}/pulls/5"] = lambda r: httpx.Response(
         200, json=pr_obj(ref="S-1", state="closed", merged=True) if gh_did("pr", "merge") else pr_obj(ref="S-1"))

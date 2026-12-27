@@ -110,7 +110,24 @@ def github_view(db: Connection, project: dict) -> dict:
         "design": design_state(db, project),
         "skills": [{"path": s["path"], "kind": s["kind"], "size": int(s["size"]), "sha": s["sha"]}
                    for s in project_skills(db, int(project["id"]))],
+        "knowledge": _knowledge_panel(db, project),
     }
+
+
+def _knowledge_panel(db: Connection, project: dict) -> dict:
+    from ...services.github_app import app_client
+    from ...services.knowledge import knowledge_panel, retry_project_check
+    from ...services.projects import project_by_id
+
+    client = app_client()
+    try:
+        if client is not None:
+            retry_project_check(db, project, client)
+            project = project_by_id(db, int(project["id"])) or project
+        return knowledge_panel(db, project, client)
+    finally:
+        if client is not None:
+            client.close()
 
 
 @router.get("/{project_id}/github", summary="A project's GitHub link and config", description=describe(MEMBER, "The repository, whether the App is installed, and the ticket-runner.yml read from it (or its errors)."))
@@ -124,8 +141,13 @@ def project_github(project_id: int, request: Request, db: Connection = Db):
 def project_knowledge_list(project_id: int, request: Request, db: Connection = Db):
     from ...services.knowledge import knowledge_view
 
-    project, _ = require_project_member(db, request, project_id)
-    return ok(knowledge_view(db, project))
+    project, role = require_project_member(db, request, project_id)
+    view = knowledge_view(db, project)
+    panel = _knowledge_panel(db, project)
+    view["missing_description"] = bool(panel["missing"])
+    view["ticket_added"] = bool(panel["ticket_added"])
+    view["can_add_ticket"] = bool(panel["can_add"]) and role in ("owner", "admin")
+    return ok(view)
 
 
 @router.get("/{project_id}/knowledge/{path:path}", summary="Read one knowledge page",
@@ -172,11 +194,35 @@ def project_github_refresh(project_id: int, request: Request, db: Connection = D
     client = app_client()
     if client is None:
         raise ApiError(503, "The GitHub App is not configured on this server.")
+    from ...services.knowledge import retry_project_check
+
     with client:
         result = refresh_project_config(db, project, client)
+        retry_project_check(db, project_by_id(db, project_id) or project, client)
     view = github_view(db, project_by_id(db, project_id) or project)
     notice = "Read ticket-runner.yml and " + str(result["skills"]) + " skill file(s)." if result["ok"] else "Checked: " + result["error"]
     return ok({**view, "notice": notice})
+
+
+@router.post("/{project_id}/knowledge-ticket", summary="Add the ticket that writes AGENTS.md and docs/knowledge",
+             description=describe(OWNER, "Owners only. Adds the first knowledge ticket when the repository lacks AGENTS.md or docs/knowledge/. Never a second ticket."))
+def project_knowledge_ticket(project_id: int, request: Request, db: Connection = Db):
+    from ...services.github_app import app_client
+    from ...services.knowledge import add_knowledge_ticket
+    from ...services.projects import project_by_id
+
+    require_web_session(request, db)
+    project, _ = require_project_owner(db, request, project_id)
+    client = app_client()
+    if client is None:
+        raise ApiError(503, "The GitHub App is not configured on this server.")
+    try:
+        with client:
+            result = add_knowledge_ticket(db, project, client)
+    except ValueError as e:
+        raise ApiError(400, str(e)) from None
+    view = github_view(db, project_by_id(db, project_id) or project)
+    return ok({**view, "key": result["key"], "notice": "Added " + result["key"] + "."})
 
 
 @router.get("/{project_id}/export", summary="Files to add to the repository", description=describe(MEMBER, "{files: [{path, content}]}: a first ticket-runner.yml, skills and docs. ?format=zip for a zip."))

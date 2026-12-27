@@ -69,7 +69,7 @@ def export_files(db: Connection, project: dict) -> list[dict[str, str]]:
 
     project_id = int(project["id"])
     rules = {r for r in (_runner_rules().replace("\r\n", "\n").strip(), DEFAULT_TICKET_SKILL.strip()) if r != ""}
-    taken: set[str] = {CONFIG_FILE}
+    taken: set[str] = {CONFIG_FILE, "AGENTS.md", "CLAUDE.md", "docs/knowledge/README.md"}
     files: list[dict[str, str]] = []
     skills: list[str] = []
     knowledge: list[str] = []
@@ -83,7 +83,7 @@ def export_files(db: Connection, project: dict) -> list[dict[str, str]]:
             path = _unique(".agents/skills/" + _slug(str(doc["title"])) + "/SKILL.md", taken)
             skills.append(path)
         else:
-            path = _unique("docs/" + _slug(str(doc["title"])) + ".md", taken)
+            path = _unique("docs/knowledge/" + _slug(str(doc["title"])) + ".md", taken)
             knowledge.append(path)
         files.append({"path": path, "content": body if body.endswith("\n") or body == "" else body + "\n"})
     style = project_style(db, project_id)
@@ -91,6 +91,22 @@ def export_files(db: Connection, project: dict) -> list[dict[str, str]]:
         path = _unique("docs/style.html", taken)
         knowledge.append(path)
         files.append({"path": path, "content": style})
+    from .knowledge import layout_text
+
+    layout = layout_text()
+    files.append({"path": "AGENTS.md", "content": (
+        "# " + str(project.get("name") or "Project") + "\n\n"
+        "How this project behaves now is in `docs/knowledge/`.\n\n"
+        "## Layout\n\n" + layout
+    )})
+    files.append({"path": "CLAUDE.md", "content": "@AGENTS.md\n"})
+    if not any(f["path"] == "docs/knowledge/README.md" for f in files):
+        listing = "\n".join("- [" + p.rsplit("/", 1)[-1] + "](" + p.rsplit("/", 1)[-1] + ")"
+                            for p in knowledge if p.startswith("docs/knowledge/") and p.endswith(".md"))
+        files.append({"path": "docs/knowledge/README.md", "content": (
+            "# How this project behaves now\n\n" + layout + ("\n" + listing + "\n" if listing else "")
+        )})
+        knowledge.append("docs/knowledge/README.md")
     checkout_body = _checkout_skill_body(project)
     if checkout_body != "":
         skill_bodies.append(checkout_body)

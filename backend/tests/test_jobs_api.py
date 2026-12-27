@@ -16,7 +16,8 @@ PR = f"https://github.com/{REPO}/pull/5"
 @pytest.fixture
 def shop(client, app_env):
     """acme/shop with the App installed, started, two members with API tokens, one ticket."""
-    app_env.routes.update(repo_routes(REPO, {"ticket-runner.yml": "test: npm test\n", "AGENTS.md": "# A\n"}))
+    app_env.routes.update(repo_routes(REPO, {"ticket-runner.yml": "test: npm test\n", "AGENTS.md": "# A\n",
+                                            "docs/knowledge/README.md": "# Now\n"}))
     h = sign_in(client)
     r = client.post("/api/projects", json={"name": "Shop", "key_prefix": "S", "github_repo": REPO}, headers=h)
     assert r.status_code == 201, r.text

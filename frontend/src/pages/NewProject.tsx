@@ -65,6 +65,7 @@ export function NewProjectForm() {
   const [name, setName] = useState('')
   const [nameTouched, setNameTouched] = useState(false)
   const [needsDesign, setNeedsDesign] = useState(true)
+  const [writeKnowledge, setWriteKnowledge] = useState(true)
   const [keyPrefix, setKeyPrefix] = useState('')
   const [prefixTouched, setPrefixTouched] = useState(false)
   const [baseBranch, setBaseBranch] = useState('main')
@@ -158,6 +159,7 @@ export function NewProjectForm() {
         base_branch: baseBranch.trim() === '' ? 'main' : baseBranch.trim(),
         review_threshold: Number(reviewThreshold),
         needs_design: needsDesign,
+        write_knowledge: writeKnowledge,
         human_interview: testing !== '',
         testing_branch: testing,
       })
@@ -271,6 +273,11 @@ export function NewProjectForm() {
             This project has screens people use
           </label>
           <p className="hint">When this is on, the project starts with a design theme and other tickets wait until that design is merged. Turn it off for an API or a library.</p>
+          <label className="check" htmlFor="write-knowledge">
+            <input id="write-knowledge" type="checkbox" checked={writeKnowledge} onChange={(e) => setWriteKnowledge(e.target.checked)} />
+            Have an agent write down how this project works
+          </label>
+          <p className="hint">Adds a first ticket that writes AGENTS.md and docs/knowledge from the repository, if they are missing.</p>
         </div>
         <details
           className="editor-more"

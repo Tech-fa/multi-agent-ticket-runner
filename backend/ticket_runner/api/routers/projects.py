@@ -267,6 +267,18 @@ async def project_create(request: Request, db: Connection = Db):
     if repo != "":
         set_project_repo(db, pid, repo, installation_id)
         _refresh_quietly(db, pid)
+        from ...services.knowledge import consider_knowledge_ticket, set_knowledge_wanted
+        from ...services.github_app import app_client
+
+        wanted = True if "write_knowledge" not in body else _flag(body.get("write_knowledge"))
+        set_knowledge_wanted(db, pid, wanted)
+        if wanted:
+            client = app_client()
+            try:
+                consider_knowledge_ticket(db, project_by_id(db, pid) or project, client)
+            finally:
+                if client is not None:
+                    client.close()
     request.session["project_id"] = pid
     return ok({"project": project_out(project_by_id(db, pid) or project, "admin" if admin else "owner"), "notice": "Created " + str(project["name"]) + "."}, 201)
 
@@ -355,6 +367,17 @@ async def project_save(project_id: int, request: Request, db: Connection = Db):
         set_project_human_interview(db, project_id, True, text(body, "testing_branch"))
     if repo_change is not None:
         set_project_repo(db, project_id, repo_change[0], repo_change[1])
+        if old_repo == "" and repo_change[0] != "":
+            from ...services.knowledge import consider_knowledge_ticket, set_knowledge_wanted
+            from ...services.github_app import app_client
+
+            set_knowledge_wanted(db, project_id, True)
+            client = app_client()
+            try:
+                consider_knowledge_ticket(db, project_by_id(db, project_id) or project, client)
+            finally:
+                if client is not None:
+                    client.close()
     saved = project_by_id(db, project_id) or project
     if str(saved.get("github_repo") or "") != "" and (
             repo_change is not None or str(saved.get("base_branch")) != str(project.get("base_branch"))):

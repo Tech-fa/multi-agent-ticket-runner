@@ -38,7 +38,8 @@ def pr_payload(action="opened", number=5, sha=SHA, state="open", merged=False, m
 @pytest.fixture
 def shop(client, app_env):
     """A project on acme/shop with the App installed."""
-    app_env.routes.update(repo_routes("acme/shop", {"ticket-runner.yml": "test: npm test\n", "AGENTS.md": "# A\n"}))
+    app_env.routes.update(repo_routes("acme/shop", {"ticket-runner.yml": "test: npm test\n", "AGENTS.md": "# A\n",
+                                                   "docs/knowledge/README.md": "# Now\n"}))
     h = sign_in(client)
     r = client.post("/api/projects", json={"name": "Shop", "key_prefix": "S", "github_repo": "acme/shop"}, headers=h)
     assert r.status_code == 201, r.text

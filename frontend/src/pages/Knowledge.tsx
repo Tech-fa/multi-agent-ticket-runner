@@ -8,6 +8,7 @@ import { Shell } from '../components/Shell'
 import { useNarrow, useTitle } from '../hooks'
 import { pageMatches, renderKnowledgeMarkdown } from '../knowledgeMarkdown'
 import type { KnowledgeList, KnowledgePage } from '../types'
+import { useRun } from '../useRun'
 
 const EMPTY_PAGES: KnowledgeList['pages'] = []
 
@@ -35,6 +36,7 @@ export function KnowledgePage() {
   const splat = useParams()['*'] ?? ''
   const navigate = useNavigate()
   const narrow = useNarrow()
+  const { run, busy } = useRun()
   const [query, setQuery] = useState('')
   const list = useQuery({
     queryKey: ['knowledge', projectId],
@@ -108,6 +110,18 @@ export function KnowledgePage() {
             </label>
             {list.isPending && <p className="hint">Loading…</p>}
             {list.isError && <p className="error" role="alert">{messageOf(list.error)}</p>}
+            {list.data?.missing_description && (
+              <div className="banner">
+                <p>Agents have no description of this project.</p>
+                {list.data.can_add_ticket && (
+                  <p>
+                    <button type="button" disabled={busy} onClick={() => void run(() => api.post(`/api/projects/${projectId}/knowledge-ticket`))}>
+                      Have an agent write down how this project works
+                    </button>
+                  </p>
+                )}
+              </div>
+            )}
             {list.data && pages.length === 0 && (
               <div className="knowledge-empty">
                 <p>These pages are for members to read how the project behaves without opening GitHub: which emails go out, what each status means, and who may do what.</p>

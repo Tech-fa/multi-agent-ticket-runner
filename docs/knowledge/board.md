@@ -35,3 +35,5 @@ On a narrow window the list and the page take turns: pick a page, then **All pag
 ## Empty state
 
 When the folder has no pages, the Knowledge tab says what the pages are for and which files to add, starting with `README.md` under the knowledge folder.
+
+When the repository has no `AGENTS.md` or no `docs/knowledge/`, the Knowledge tab says *Agents have no description of this project*. An owner can add the ticket that writes them. [`Knowledge.tsx`](../../frontend/src/pages/Knowledge.tsx), [`knowledge.py` `knowledge_panel`](../../backend/ticket_runner/services/knowledge.py)

@@ -525,7 +525,10 @@ TABLES: dict[str, str] = {
         public_board INTEGER NOT NULL DEFAULT 0,
         share_code TEXT NOT NULL DEFAULT '',
         agents_direct INTEGER NOT NULL DEFAULT 0,
-        codeowners TEXT NOT NULL DEFAULT ''
+        codeowners TEXT NOT NULL DEFAULT '',
+        knowledge_wanted INTEGER NOT NULL DEFAULT 0,
+        knowledge_ticket_added INTEGER NOT NULL DEFAULT 0,
+        knowledge_check_pending INTEGER NOT NULL DEFAULT 0
     )""",
     "project_documents": f"""(
         id {ID},
