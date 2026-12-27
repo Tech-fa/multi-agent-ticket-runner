@@ -72,9 +72,16 @@ def test_design_says_to_use_the_browser(world):
     assert "Design:" in trun(world, "olga", "design", "status", "--project", pid)
 
 
-def test_export_says_to_use_the_browser(world):
+def test_export_needs_a_github_repository(world):
+    from ticket_runner.db import open_database
+
+    db = open_database()
+    try:
+        db.execute("UPDATE projects SET github_repo = '' WHERE id = :id", {"id": world["pid"]})
+    finally:
+        db.close()
     said = trun(world, "olga", "export", "--project", str(world["pid"]), code=1)
-    assert "browser" in said.lower()
+    assert "no GitHub repository" in said
 
 
 def test_import_in_a_shared_project_is_a_proposal(world, tmp_path):

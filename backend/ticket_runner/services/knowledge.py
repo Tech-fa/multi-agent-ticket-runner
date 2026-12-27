@@ -33,9 +33,16 @@ _MD_LINK = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 _HEADING = re.compile(r"^#\s+(.+)$", re.M)
 
 
-def folder_of(path: str) -> str:
-    """The knowledge folder with a trailing slash."""
-    folder = (path or KNOWLEDGE_DEFAULT).strip() or KNOWLEDGE_DEFAULT
+def folder_of(path: Any) -> str:
+    """The knowledge folder with a trailing slash, or '' when knowledge is off."""
+    if path is False or path is None:
+        return ""
+    folder = str(path).strip()
+    if folder == "" or folder.lower() == "false":
+        return ""
+    if folder.lower().endswith(".md"):
+        parent = folder.rsplit("/", 1)[0] if "/" in folder else ""
+        return (parent + "/") if parent else ""
     return folder if folder.endswith("/") else folder + "/"
 
 
@@ -153,11 +160,12 @@ def knowledge_view(db: Connection, project: dict) -> dict[str, Any]:
     raw = str(project.get("config_json") or "")
     if raw:
         try:
-            folder = folder_of(parse_config_from_stored(raw).knowledge)
+            knowledge = parse_config_from_stored(raw).knowledge
+            folder = "" if knowledge is False else folder_of(knowledge if knowledge not in (None, "") else KNOWLEDGE_DEFAULT)
         except (ConfigError, ValueError, TypeError):
             folder = KNOWLEDGE_DEFAULT
     else:
-        folder = folder_of(default_config().knowledge)
+        folder = KNOWLEDGE_DEFAULT
     pages = cached_pages(db, int(project["id"]), content=True)
     ordered = order_pages(pages, folder)
     fetched = ""
@@ -190,7 +198,11 @@ def fetch_knowledge(client: Any, installation_id: int, owner: str, repo: str, re
     """([{path, title, sha, size, content}], warnings, commit sha, certain). Not certain: keep the cached copy."""
     from .github_app import GitHubAppError
 
-    folder = folder_of(config.knowledge)
+    raw = getattr(config, "knowledge", None)
+    if raw is False:
+        return [], [], "", True
+    single = raw if isinstance(raw, str) and raw.lower().endswith(".md") else ""
+    folder = folder_of(raw if raw not in (None, "") else KNOWLEDGE_DEFAULT)
     warnings: list[str] = []
     try:
         listing = client.tree(installation_id, owner, repo, ref, recursive=True)
@@ -210,16 +222,20 @@ def fetch_knowledge(client: Any, installation_id: int, owner: str, repo: str, re
         if entry.get("type") != "blob":
             continue
         if str(entry.get("mode") or "") == "120000":
-            if path.startswith(folder):
+            if (single and path == single) or (folder and path.startswith(folder)):
                 warnings.append(f"{path} is skipped: it is a link, not a file in the repository.")
             continue
-        if not path.startswith(folder):
-            continue
-        if not path.lower().endswith(".md"):
-            continue
-        if not inside_folder(path, folder):
-            warnings.append(f"{path} is skipped: it is outside the knowledge folder.")
-            continue
+        if single:
+            if path != single:
+                continue
+        else:
+            if not folder or not path.startswith(folder):
+                continue
+            if not path.lower().endswith(".md"):
+                continue
+            if not inside_folder(path, folder):
+                warnings.append(f"{path} is skipped: it is outside the knowledge folder.")
+                continue
         candidates.append(entry)
     candidates.sort(key=lambda e: str(e.get("path") or "").lower())
 
@@ -249,7 +265,7 @@ def fetch_knowledge(client: Any, installation_id: int, owner: str, repo: str, re
         pages.append({"path": path, "title": page_title(content, path), "sha": found["sha"],
                       "size": int(found.get("size") or nbytes), "content": content})
 
-    ordered = order_pages(pages, folder)
+    ordered = pages if single else order_pages(pages, folder)
     return ordered, warnings, commit, True
 
 

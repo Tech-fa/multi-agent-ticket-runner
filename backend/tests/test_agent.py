@@ -32,7 +32,7 @@ BASE_CONFIG = {
     "app_root": "/home/user/ticket-runner",
     "repo_path": "/home/user/repo",
     "base_branch": "main",
-    "skill_path": "/home/user/ticket-runner/docs/skill.md",
+    "skill_path": "/home/user/ticket-runner/backend/ticket_runner/briefs/rules.md",
     "log_path": "/home/user/ticket-runner/data/agent.log",
 }
 
@@ -74,8 +74,8 @@ def test_agent_command_names_the_ticket_the_github_helper_and_the_captured_test_
     assert "/home/user/ticket-runner/backend/.venv/bin/ticket-runner pr" in text, "pull request helper missing"
     assert "bin/report.php" not in text and "bin/pr.php" not in text and "bin/resource.php" not in text, "a PHP script is named"
     assert "--test-cmd" in text, "test command flag missing"
-    assert "docs/skill.md" in text, "skill path missing"
-    assert ".cursor/rules/skills.mdc" in text, "skills rule missing"
+    assert "briefs/rules.md" in text, "skill path missing"
+    assert "docs/knowledge/README.md" in text, "knowledge read missing"
     assert "~/.cursor/skills/" in text, "workflow skills missing"
     assert "using-agent-skills" in text, "skill index missing"
     assert "main" in text, "base branch missing"
@@ -93,31 +93,8 @@ def test_agent_command_names_the_ticket_the_github_helper_and_the_captured_test_
 def test_skills_rule_is_in_the_checkout_before_the_agent_opens_it(tmp_path):
     repo = tmp_path / "rule"
     repo.mkdir(mode=0o700)
-    config = {
-        "repo_path": str(repo),
-        "project_skill": ".cursor/skills/project/SKILL.md",
-        "skill_path": "/home/user/ticket-runner/docs/skill.md",
-        "skill_template": "/home/user/ticket-runner/templates/project-skill/SKILL.md",
-    }
-    install_skill_rule(config)
-    path = repo / ".cursor/rules/skills.mdc"
-    text = path.read_text()
-    assert "alwaysApply: true" in text, "rule is not always on"
-    assert ".cursor/skills/project/SKILL.md" in text, "project skill missing"
-    assert "docs/skill.md" in text, "ticket skill missing"
-    assert "~/.cursor/skills/" in text, "user skills missing"
-    assert "~/.agents/skills/" in text, "agents skills missing"
-    assert "using-agent-skills" in text, "skill index missing"
-    assert "/home/user/ticket-runner" not in text, "machine path was written into the rule"
-    path.chmod(0o400)
-    try:
-        install_skill_rule(config)
-        unchanged = True
-    except RuntimeError:
-        unchanged = False
-    assert unchanged, "unchanged rule was rewritten"
-    with pytest.raises(RuntimeError):
-        install_skill_rule(dict(config, repo_path=str(repo / "nope")))
+    install_skill_rule({"repo_path": str(repo), "project_skill": "AGENTS.md"})
+    assert not (repo / ".cursor/rules/skills.mdc").exists(), "a tool folder must not get project knowledge"
 
 
 def test_a_plain_ticket_prompt_names_its_dependencies():
@@ -151,7 +128,7 @@ def test_agent_command_carries_the_work_item_epic_and_project_skill():
     text = "\n".join(agent_command(config, ticket))
     for needle in ["work item WI-001", "E01 Foundations", "for reference only", "AC-1:", "AC-2:", "Threshold: 100%",
                    "Verification: unit: tests/x.py", "README checked", "CI is green.", "Out of scope", "Deploy", "REF-CPU",
-                   "## Acceptance criteria", ".cursor/skills/project/SKILL.md", ".cursor/rules/skills.mdc",
+                   "## Acceptance criteria", ".cursor/skills/project/SKILL.md", "docs/knowledge/README.md",
                    "~/.cursor/skills/", "templates/project-skill/SKILL.md", "docs/project-plan.md"]:
         assert needle in text, "prompt is missing " + needle
     ticket2 = row(db, "WI-002")

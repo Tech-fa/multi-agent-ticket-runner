@@ -1294,7 +1294,7 @@ def import_requirements(file: Path = typer.Argument(..., help="A requirements or
 @app.command()
 def export(project: int = typer.Option(..., "--project", help="The project to export."),
            branch: str = typer.Option("trun-export", "--branch")) -> None:
-    """Owner: put the project's skills, docs and a first ticket-runner.yml into the repository, in a pull request."""
+    """Owner: add the knowledge layout (and ticket-runner.yml only when settings differ) in a pull request. Never overwrites a file."""
     api = api_from_config()
     try:
         files = api.export_files(project)
@@ -1318,6 +1318,8 @@ def export(project: int = typer.Option(..., "--project", help="The project to ex
             if rel.is_absolute() or ".." in rel.parts or not rel.parts:
                 fail(f"The server sent an unsafe path: {rel}")
             target = ws.repo / rel
+            if target.exists():
+                continue
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(str(f.get("content") or ""), encoding="utf-8")
         git(["add", "-A"], cwd=ws.repo, env=env)
@@ -1326,9 +1328,11 @@ def export(project: int = typer.Option(..., "--project", help="The project to ex
             return
         git(["commit", "--quiet", "-m", "Add ticket-runner project files (trun export)"], cwd=ws.repo, env=env)
         git(["push", "--quiet", "-u", "origin", branch], cwd=ws.repo, env=env)
-        body = ("The project's skills, docs and a first `ticket-runner.yml`, exported from ticket-runner by "
-                "`trun export`. After this is merged, they are read from the repository.")
-        done = gh.run(["pr", "create", "--base", base, "--head", branch, "--title", "Add ticket-runner.yml, skills and docs",
+        body = ("The knowledge layout (`AGENTS.md`, `CLAUDE.md`, `docs/knowledge/`) and any saved documents that "
+                "differ from the defaults, exported from ticket-runner by `trun export`. "
+                "`ticket-runner.yml` is included only when a setting differs from the defaults. "
+                "Existing files are left as they are.")
+        done = gh.run(["pr", "create", "--base", base, "--head", branch, "--title", "Add project knowledge files",
                        "--body", body], env=env, cwd=str(ws.repo))
         if done.returncode != 0:
             fail("gh pr create failed: " + (done.stderr or done.stdout).strip())

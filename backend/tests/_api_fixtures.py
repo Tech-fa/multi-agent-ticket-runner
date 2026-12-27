@@ -4,12 +4,15 @@ GitHub is never called: `github_login` replaces services.users.github_identity f
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi.testclient import TestClient
 
 ADMIN_LOGIN = "boss"
+CHECKOUT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
@@ -17,6 +20,10 @@ def env(tmp_path, monkeypatch, pg_database):
     """A temp app root, database (pg_database: DATABASE_URL) and data folders. Nothing touches the checkout's data/ or its runner."""
     root = tmp_path / "root"
     (root / "data").mkdir(parents=True)
+    for name in ("docs", "templates"):
+        src = CHECKOUT / name
+        if src.exists() and not (root / name).exists():
+            os.symlink(src, root / name)
     values = {
         "TICKET_RUNNER_ROOT": str(root),
         "APP_USERNAME": "u",

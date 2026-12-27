@@ -4,10 +4,10 @@ Each project has a **Knowledge** tab. Members read how the project behaves there
 
 ## Where the files live
 
-`ticket-runner.yml` names the folder:
+`ticket-runner.yml` may name the folder or a single Markdown file. When the key is unset and the base branch has `docs/knowledge/`, that folder is used. `knowledge: false` turns the pages off.
 
 ```yaml
-knowledge: docs/knowledge/   # the default
+knowledge: docs/knowledge/
 ```
 
 The server reads that folder at the head of the project's base branch, together with `ticket-runner.yml` and the skills, and keeps a copy. A push to the base branch marks the copy stale; the worker reads it again. An owner can also use Refresh on Settings → GitHub. [`knowledge.py` `fetch_knowledge`](../../backend/ticket_runner/services/knowledge.py), [`project_config.py` `refresh_project_config`](../../backend/ticket_runner/services/project_config.py), [`github_sync.py`](../../backend/ticket_runner/services/github_sync.py)

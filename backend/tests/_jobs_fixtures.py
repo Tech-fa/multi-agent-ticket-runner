@@ -25,7 +25,8 @@ pull_request:
 review:
   merge_method: squash
 """
-GOOD_BODY = "Does the thing.\n\n## Testing\n\n`npm test`\n\n## Screenshots\n\nNone needed: no UI.\n"
+GOOD_BODY = ("Does the thing.\n\n## Testing\n\n`npm test`\n\n## Screenshots\n\nNone needed: no UI.\n"
+             "\n## Knowledge\n\nThis change does not alter how the project behaves.\n")
 
 
 def at(minutes: float = 0) -> datetime:

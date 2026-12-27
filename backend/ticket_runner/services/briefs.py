@@ -29,6 +29,42 @@ def _render(name: str, values: dict[str, Any]) -> str:
     return template(name).safe_substitute({k: to_str(v) for k, v in values.items()})
 
 
+def knowledge_path(config: dict) -> str:
+    """The knowledge folder or file, or '' when knowledge is off."""
+    from .project_config import knowledge_target
+
+    return knowledge_target(config)
+
+
+def knowledge_block(config: dict, kind: str) -> str:
+    """What the brief says about the project's knowledge pages."""
+    path = knowledge_path(config)
+    if path == "":
+        return ""
+    folder = path if path.endswith("/") or not path.lower().endswith(".md") else ""
+    if folder and not folder.endswith("/"):
+        folder += "/"
+    readme = (folder + "README.md") if folder else path
+    lines = [
+        "Read `" + readme + "` first, then the pages about what this ticket touches.",
+    ]
+    if kind == "implement":
+        lines.append(
+            "When this ticket changes how the project behaves (an email, a scheduled job, a status, a permission, "
+            "a setting, a screen, an API), update the matching page in the same pull request. Describe what exists now."
+        )
+        lines.append(
+            "The server accepts done when the pull request changes a file under `" + (folder or path)
+            + "`, or when its text has a `## Knowledge` section with one sentence saying why nothing needed to change. "
+            "An empty section does not count."
+        )
+    elif kind == "review":
+        lines.append("Check that the knowledge pages match the changed code, and fix them if they do not.")
+    elif kind == "draft":
+        lines.append("Use those pages so the tickets fit how the project behaves now.")
+    return "\n".join(lines)
+
+
 def skills_block(config: dict) -> str:
     """The skills ticket-runner.yml lists, paths in the clone."""
     skills = config.get("skills") if isinstance(config.get("skills"), dict) else {}
@@ -137,9 +173,11 @@ def rules_block(key: str, base: str, config: dict, ticket: dict | None = None) -
     build = [str(c) for c in config.get("build") or []]
     if build:
         skill_rule += "- The project must build. Run " + "; ".join("`" + c + "`" for c in build) + " and fix every error before you push.\n"
-    test_rule = ("- Run the project's tests: `" + test + "` (the `test` of ticket-runner.yml). Put it under `## Testing` and pass it as `--test-cmd`."
+    else:
+        skill_rule += "- Take the build commands from `AGENTS.md`. Run them and fix every error before you push.\n"
+    test_rule = ("- Run the project's tests: `" + test + "`. Put it under `## Testing` and pass it as `--test-cmd`."
                  if test else
-                 "- ticket-runner.yml names no test command. Use the project's real test suite (not `true` or `echo`), "
+                 "- Take the test command from `AGENTS.md`. Use the project's real test suite (not `true` or `echo`), "
                  "the smallest one that covers this ticket.")
     return _render("rules", {"key": key, "base": base, "sections": "\n".join(sections), "skill_rule": skill_rule,
                              "test_rule": test_rule})
@@ -156,7 +194,8 @@ def implement_brief(db: Connection, project: dict, ticket: dict, config: dict) -
     return _render("implement", {
         "key": key, "summary": to_str(ticket.get("summary")), "project": to_str(project.get("name")),
         "repo": to_str(project.get("github_repo")), "base": base, "description": description, "blocks": blocks,
-        "skills": skills_block(config), "rules": rules_block(key, base, config, ticket),
+        "skills": skills_block(config), "knowledge": knowledge_block(config, "implement"),
+        "rules": rules_block(key, base, config, ticket),
         "test_cmd": _test_cmd(config) or "<the test command>", "design": implement_design_line(db, project, ticket),
         "security": template("security").template, "codeowners": codeowners_block(project),
     })
@@ -208,6 +247,7 @@ def review_brief(db: Connection, project: dict, ticket: dict, config: dict, solo
         "key": key, "summary": to_str(ticket.get("summary")), "project": to_str(project.get("name")),
         "repo": to_str(project.get("github_repo")), "pr_urls": " ".join(urls) or "(none)", "pr_number": number,
         "description": description, "blocks": blocks, "skills": skills_block(config),
+        "knowledge": knowledge_block(config, "review"),
         "test_cmd": _test_cmd(config) or "the project's test suite",
         "merge_method": merge_method, "review_commands": review_commands, "report_commands": report_commands,
         "owner_review_command": owner_review_command,
@@ -253,6 +293,7 @@ def draft_brief(db: Connection, project: dict, draft: dict, config: dict) -> str
     return _render("draft", {
         "draft_id": to_int(draft.get("id")), "project": to_str(project.get("name")),
         "repo": to_str(project.get("github_repo")), "base": to_str(project.get("base_branch") or "main"),
-        "skills": skills_block(config), "context": context.replace("# Draft tickets for requirements\n", "", 1),
+        "skills": skills_block(config), "knowledge": knowledge_block(config, "draft"),
+        "context": context.replace("# Draft tickets for requirements\n", "", 1),
         "security": template("security").template,
     })

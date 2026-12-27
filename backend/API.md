@@ -159,7 +159,7 @@ POST /api/projects
 |---|---|---|---|
 | GET | `/api/projects` | | `{projects: Project[], current_id}`: the projects the user can see. current_id is the session's project, else the first, else null |
 | POST | `/api/projects` | `{name, github_repo?, base_branch="main", key_prefix="T", parallel?, review_threshold?, auto_approve?}`; legacy: `directory`, `checkout_skill`, `cypress_directory` | 201 `{project, notice}`. Admin; the creator becomes an owner. See above |
-| GET | `/api/projects/{id}` | | `{project, checkouts: [{field, label, path, problem, host}], documents: [{id, role, title, body, updated_at}], style, style_page_url}` |
+| GET | `/api/projects/{id}` | | `{project, checkouts: [{field, label, path, problem, host}], documents: [{id, role, title, body, updated_at, agents_read, default, can_move}], style, style_page_url}`. Saved documents are listed; agents do not read them |
 | PUT | `/api/projects/{id}` | any of the create fields. A field you leave out keeps its value. | `{project, notice}`. An unchanged `github_repo` is not checked again |
 | DELETE | `/api/projects/{id}?confirm=yes` | | `{notice}`. Admin. 400 while it has tickets |
 | PUT | `/api/projects/{id}/parallel` | `{parallel: 1-8}` | `{project}` |
@@ -167,7 +167,7 @@ POST /api/projects
 | PUT | `/api/projects/{id}/cypress-directory` | `{cypress_directory}` (`""` clears it) | `{project}` |
 | POST | `/api/projects/{id}/start` | | `{project}`. Only turns the project on; the worker (`ticket-runner worker`) claims on its next tick. A GitHub project instead starts handing out jobs to its members' agents (see Jobs); a worker restart does not turn it off |
 | POST | `/api/projects/{id}/stop` | | `{project}`. `runner` is `stopping` while a ticket is still in progress, else `off` |
-| POST | `/api/projects/{id}/documents` | `{role: "skill"\|"knowledge", title, body}` | 201 `{id, notice}` |
+| POST | `/api/projects/{id}/documents` | `{role: "skill"\|"knowledge", title, body}` | 400. Instructions and knowledge live in the repository |
 | PUT | `/api/projects/{id}/documents/{doc_id}` | `{role, title, body}` | `{id, notice}` |
 | DELETE | `/api/projects/{id}/documents/{doc_id}?confirm=yes` | | `{notice}` |
 | GET | `/api/projects/{id}/style` | | `{style}` (raw HTML, `""` when none) |
@@ -211,7 +211,9 @@ projects the server runs itself.
           json: object|null,   // the normalised config (defaults filled in); null when invalid or not read yet
           error: "",       // e.g. "ticket-runner.yml line 3 (review.merge_method): must be 'merge', 'squash' or 'rebase'"
           warnings: [],    // e.g. "missing.md was not found on main."
-          checked_at},
+          checked_at,
+          from_file: [],   // top-level keys the file names; empty when there is no file
+          defaults: bool}, // true when there is no file and no error
  skills: [{path, kind, size, sha}],
  design}   // the project's design state, as GET /api/projects/{id}/design (docs/design.md)
 ```
@@ -223,7 +225,7 @@ version: 1                       # must be 1
 base_branch: main
 requires: [git, node >= 20]      # "tool" or "tool OP version"; OP is one of >= <= == != > <
 skills: {always: [AGENTS.md], when_relevant: [docs/skills/]}   # default always: [AGENTS.md]; "dir/" = every .md under it
-knowledge: docs/knowledge/       # folder of Markdown pages the board shows; default docs/knowledge/
+knowledge: docs/knowledge/       # folder or file of Markdown pages; unset: docs/knowledge/ when that folder is on the base branch; false turns it off
 setup: [npm ci]                  # a string is a one-item list
 test: npm test                   # default unset: the agent names its own
 build: [npm run build]           # must pass before push (was "Required build command:" in a skill)
@@ -244,11 +246,12 @@ review: {merge_method: merge|squash|rebase,     # default merge
 - Knowledge pages are capped at 50 `.md` files of at most 200 KB each. The Knowledge page lists anything left out.
 - An invalid file clears `config.json` and keeps the skills from the last good read.
 
-**Export** files:
-- `ticket-runner.yml`, generated from the project's settings and the declarations in its skill documents;
-- each skill document as `.agents/skills/<title-slug>/SKILL.md`, except the runner's own ticket rules;
-- each knowledge document as `docs/<title-slug>.md`;
-- the style page as `docs/style.html`.
+**Export** files (`trun export` commits them and never overwrites a file already in the clone):
+- `AGENTS.md`, `CLAUDE.md` (`@AGENTS.md`), `docs/knowledge/README.md` and `docs/knowledge/overview.md` from `templates/knowledge/`;
+- each saved skill document that is not the old default, as `docs/<title-slug>.md`, linked from `AGENTS.md`;
+- each saved knowledge document that is not the old default, as `docs/knowledge/<title-slug>.md`;
+- the style page as `docs/style.html`;
+- `ticket-runner.yml` only when a saved setting differs from the defaults, and only those keys.
 
 ## GitHub webhook
 
@@ -602,7 +605,7 @@ ticket moved on) gets 409.
 **Server checks on `report done`** (through the App): each URL is an open pull request of the project's
 repository whose head branch is the ticket key; the body has `## Testing` with the exact `test_cmd`, and
 `## Acceptance criteria` / `## Requirements` when the ticket has them, plus `pull_request.required_sections`;
-`pull_request.skill_must_change` is among the changed files; no paths that differ only by case; no conflict markers
+`pull_request.skill_must_change` is among the changed files; when knowledge is on, a file under that path changed or the body has a non-empty `## Knowledge` section; no paths that differ only by case; no conflict markers
 in the added lines. The test output is stored as the ticket's evidence, labelled "Agent-reported test run (not
 proof; CI is)".
 

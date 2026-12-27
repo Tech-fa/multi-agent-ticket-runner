@@ -75,16 +75,23 @@ def test_project_and_ticket_lifecycle(client):
     assert client.get("/api/projects/999").status_code == 404
 
     detail = client.get(f"/api/projects/{pid}").json()
-    assert [d["role"] for d in detail["documents"]] == ["skill", "knowledge"]
+    assert detail["documents"] == []
     r = client.put(f"/api/projects/{pid}", json={"name": "Alpha 2", "auto_approve": False, "parallel": 2}, headers=h)
     assert r.status_code == 200 and r.json()["project"]["name"] == "Alpha 2" and r.json()["project"]["auto_approve"] is False
     assert client.put(f"/api/projects/{pid}/parallel", json={"parallel": "9"}, headers=h).status_code == 400
     assert client.put(f"/api/projects/{pid}/parallel", json={"parallel": "4"}, headers=h).json()["project"]["parallel"] == 4
     assert client.put(f"/api/projects/{pid}/auto-approve", json={"auto_approve": True}, headers=h).json()["project"]["auto_approve"]
 
-    doc = client.post(f"/api/projects/{pid}/documents", json={"role": "knowledge", "title": "Glossary", "body": "Words."}, headers=h)
-    assert doc.status_code == 201
-    doc_id = doc.json()["id"]
+    refused = client.post(f"/api/projects/{pid}/documents", json={"role": "knowledge", "title": "Glossary", "body": "Words."}, headers=h)
+    assert refused.status_code == 400
+    from ticket_runner.db import open_database
+    from ticket_runner.services.projects import save_project_document
+
+    db = open_database()
+    doc_id = save_project_document(db, pid, 0, "knowledge", "Glossary", "Words.")
+    db.close()
+    listed = client.get(f"/api/projects/{pid}").json()["documents"]
+    assert listed[0]["title"] == "Glossary" and listed[0]["agents_read"] is False
     assert client.put(f"/api/projects/{pid}/documents/{doc_id}", json={"role": "skill", "title": "G2", "body": "B"}, headers=h).status_code == 200
     assert client.delete(f"/api/projects/{pid}/documents/{doc_id}", headers=h).json()["error"] == "Tick the box to delete the document."
     assert client.delete(f"/api/projects/{pid}/documents/{doc_id}?confirm=yes", headers=h).status_code == 200

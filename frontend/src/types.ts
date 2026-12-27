@@ -167,6 +167,9 @@ export interface ProjectDocument {
   title: string
   body: string
   updated_at: string
+  agents_read?: boolean
+  default?: boolean
+  can_move?: boolean
 }
 
 /** The project's GitHub panel: the repository, the App install, ticket-runner.yml and the cached skills. */
@@ -184,6 +187,8 @@ export interface GitHubView {
     error: string
     warnings: string[]
     checked_at: string
+    from_file?: string[]
+    defaults?: boolean
   }
   skills: SkillFile[]
   knowledge?: {

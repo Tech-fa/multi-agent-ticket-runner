@@ -65,6 +65,8 @@ def test_defaults_when_missing_or_empty():
     d = config_json(default_config())
     assert d["skills"] == {"always": ["AGENTS.md"], "when_relevant": []}
     assert d["setup"] == [] and d["test"] is None and d["requires"] == [] and d["review"]["merge_method"] == "merge"
+    assert d["knowledge"] is None
+    assert d["cleanup"] == [] and d["after_merge"] == [] and d["services"] == {"up": None, "down": None}
     assert config_json(parse_config("")) == d
     assert config_json(parse_config("# only a comment\n")) == d
 
@@ -145,9 +147,16 @@ def test_refresh_missing_file_stores_defaults():
     result = refresh_project_config(db, project, make_client(fake))
     assert result["ok"] is True and result["sha"] == ""
     row = db.execute("SELECT * FROM projects WHERE id = :id", {"id": project["id"]}).fetchone()
-    assert json.loads(row["config_json"]) == config_json(default_config()) and row["config_error"] == ""
+    stored = json.loads(row["config_json"])
+    expected = config_json(default_config())
+    expected["knowledge"] = False
+    assert stored == expected and row["config_error"] == ""
     assert row["config_checked_at"] != "" and row["default_branch"] == "main"
-    assert "not in the repository yet" in json.loads(row["config_warnings"])[0]
+    assert json.loads(row["config_warnings"]) == []
+    stored = json.loads(row["config_json"])
+    assert stored["knowledge"] is False
+    assert stored["setup"] == [] and stored["cleanup"] == [] and stored["after_merge"] == []
+    assert stored["services"] == {"up": None, "down": None}
     assert [s["path"] for s in project_skills(db, int(project["id"]))] == ["AGENTS.md"]
     assert project_skill(db, int(project["id"]), "AGENTS.md")["content"] == "# hi\n"
 

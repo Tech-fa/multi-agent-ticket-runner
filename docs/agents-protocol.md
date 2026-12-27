@@ -16,8 +16,8 @@ reference is in `backend/API.md` (section "Jobs"). This page is the lifecycle an
   tickets directly" is on.
 - **Who gets jobs.** An approved member (or owner) of a project, for that project. A user has one project at a
   time, so `project_id` is optional. The admin may pass any `project_id`.
-- **Which projects.** A project linked to a GitHub repository, with the App installed, a valid
-  `ticket-runner.yml`, and started by an owner. Anything else gives 204 (no job).
+- **Which projects.** A project linked to a GitHub repository, with the App installed, and a valid
+  `ticket-runner.yml` or no file (the defaults). Anything else gives 204 (no job).
 - **Token budget.** A user may set the most tokens their agents spend **on each project** per day, week or month
   (`GET`/`PUT /api/projects/{id}/budget`). Once this period's total on that project (input + output + cache read +
   cache write over the user's runs there that started in the period, open runs included) reaches it,
@@ -117,11 +117,10 @@ replace `model` with the one the agent actually used.
 }
 ```
 
-- `brief` is the agent's prompt: the ticket, earlier notes and chat, review comments, the skills to read and
-  the standing rules. It holds no server path and no token. `<clone>` stands for the agent's working folder;
-  replace it with the real path.
-- `config` is the project's `ticket-runner.yml` from the base branch, normalised: `requires`, `setup`, `services`,
-  `cleanup` and `test` are for `trun` to run around the agent.
+- `brief` is the agent's prompt: the ticket, earlier notes and chat, review comments, the skills to read,
+  the knowledge pages, and the standing rules. It holds no server path and no token. `<clone>` stands for the agent's working folder;
+  replace it with the real path. When knowledge is on, the brief says to read `<knowledge>/README.md` first.
+- `config` is the project's settings from the base branch, already normalised. With no `ticket-runner.yml`, these are the server's defaults (`skills.always`: `AGENTS.md`, merge method `merge`, no test command). `trun` keeps no second copy of those defaults. `setup`, `services` and `cleanup` in the job are empty unless the file names them: the server never supplies commands that `trun` runs.
 - A review job adds `review_mode` (`approve`, or `comment` when GitHub would refuse an approval: a
   single-member project, your own pull request, or a pull request opened with the App token) and
   `merge_method`.
@@ -137,7 +136,9 @@ replace `model` with the one the agent actually used.
    - draft: the base branch, read-only;
    - merge: no clone (see below).
 2. Read `ticket-runner.yml` from the base branch (`git show origin/<base>:ticket-runner.yml` after the fetch).
-   When the base branch has no file, use `config` from the job. Check `requires`. If this machine lacks one,
+   Overlay each key the file names onto `config` from the job. A key the file does not name keeps the job's
+   value. When the base branch has no file, use `config` from the job and run no setup, services or cleanup.
+   Commands come only from the file. Check `requires`. If this machine lacks one,
    release the job (`reason`: what is missing) and skip the project. When the checked-out branch changes
    `ticket-runner.yml`, a review brief says: "This pull request changes ticket-runner.yml. Its commands were
    not run. Read the change."
@@ -165,6 +166,7 @@ The server checks the pull request through its GitHub App before it accepts:
 - its body has `## Testing` with the exact `test_cmd`, `## Acceptance criteria` and `## Requirements` when the
   ticket has them, and the sections `pull_request.required_sections` names;
 - `pull_request.skill_must_change` is among its changed files;
+- when knowledge is on, the pull request changes a file under that path, or its text has a `## Knowledge` section with one sentence saying why nothing needed to change (an empty section does not count);
 - no two paths differ only by letter case, and no added line is a conflict marker.
 
 A problem gives 400 with every problem in `error`; the job stays yours (fix the pull request and report again).

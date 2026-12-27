@@ -15,6 +15,8 @@ ${blocks}
 
 ${skills}
 
+${knowledge}
+
 ${design}
 ## How to review
 

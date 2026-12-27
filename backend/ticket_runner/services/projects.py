@@ -213,11 +213,9 @@ def create_project(db: Connection, name: str, directory: str, base_branch: str, 
         },
     )
     id = int(cur.fetchone()["id"])
-    seed_project_documents(db, id, copy_static_knowledge)
     project = project_by_id(db, id)
     if project is None:
         raise RuntimeError("Could not create the project.")
-    materialize_project_documents(db, id)
     return project
 
 
@@ -490,7 +488,7 @@ def agent_config_for_project(db: Connection, project: dict) -> dict:
     """Agent settings for one project. Skills and knowledge are files, not the app's fixed docs."""
     root = app_root()
     documents = materialize_project_documents(db, to_int(project["id"]))
-    skill_path = root + "/docs/skill.md"
+    skill_path = root + "/backend/ticket_runner/briefs/rules.md"
     for doc in documents:
         if doc["role"] == "skill":
             skill_path = doc["path"]

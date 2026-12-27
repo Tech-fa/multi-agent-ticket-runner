@@ -16,7 +16,7 @@ from typing import Any
 
 from ..db import Connection
 from ..config import app_root, data_dir, cli_command, env_value, now_iso
-from ..coerce import lower, rtrim, to_int, to_str, trim
+from ..coerce import lower, to_int, to_str, trim
 from .evidence import capture_command
 from .projects import list_project_documents, project_by_id
 from .prverify import (
@@ -42,7 +42,7 @@ def agent_config() -> dict:
         "app_root": root,
         "repo_path": env_value("REPO_PATH"),
         "base_branch": env_value("BASE_BRANCH", "main"),
-        "skill_path": root + "/docs/skill.md",
+        "skill_path": root + "/backend/ticket_runner/briefs/rules.md",
         "project_skill": project_skill_path(),
         "skill_template": root + "/templates/project-skill/SKILL.md",
         "plan_path": root + "/docs/project-plan.md",
@@ -74,60 +74,9 @@ def _safe_key(key: str) -> str:
     return safe if safe != "" else "ticket"
 
 
-def skill_rule_markdown(config: dict) -> str:
-    """Always-on rule for the checkout. Paths in here are portable: Cursor loads this file when the
-    workspace opens, and the agent may commit it."""
-    project = to_str(_get(config, "project_skill"))
-    project_bullet = (
-        "- Project skill: none for this checkout.\n"
-        if project == ""
-        else f"- Project skill: `{project}` in this checkout. What this repo is, how it is built, and the rules that must not be broken. If it is missing, create it from the template path in the task prompt, on the ticket branch. Update it before you report and commit it.\n"
-    )
-    return (
-        "---\n"
-        "description: Where to find skills when this workspace opens\n"
-        "alwaysApply: true\n"
-        "---\n\n"
-        "# Skills\n\n"
-        "Before changing code, read the skills below. Cursor loads them from these folders when the workspace opens.\n\n"
-        + project_bullet
-        + "- Ticket skill: `docs/skill.md` in the ticket-runner root (the other workspace; the task prompt has its path). Branch, pull request, tests, and how to report.\n"
-        "- This project's skills and knowledge hub are listed in the task prompt. Read them before you change code.\n"
-        "- Workflow skills on this machine: `~/.cursor/skills/` and `~/.agents/skills/`. Read `using-agent-skills` first, then the skill that matches the work.\n\n"
-        "This checkout's skill folders are `.cursor/skills/` and `.agents/skills/`.\n\n"
-        "This file is `.cursor/rules/skills.mdc`. Commit it on the ticket branch when it is new.\n"
-    )
-
-
-def skill_rule_path(config: dict) -> str:
-    return rtrim(to_str(config["repo_path"]), "/") + "/.cursor/rules/skills.mdc"
-
-
 def install_skill_rule(config: dict) -> None:
-    """Write the skills rule into the checkout so it is there when the agent opens the workspace."""
-    repo = to_str(_get(config, "repo_path"))
-    if repo == "" or not os.path.isdir(repo):
-        raise RuntimeError("REPO_PATH is not a directory.")
-    path = skill_rule_path(config)
-    directory = os.path.dirname(path)
-    if not os.path.isdir(directory):
-        try:
-            os.makedirs(directory, mode=0o755, exist_ok=True)
-        except OSError:
-            raise RuntimeError("Could not create .cursor/rules in the checkout.") from None
-    body = skill_rule_markdown(config)
-    if os.path.isfile(path):
-        try:
-            with open(path, encoding="utf-8", newline="") as fh:
-                if fh.read() == body:
-                    return
-        except OSError:
-            pass
-    try:
-        with open(path, "w", encoding="utf-8", newline="") as fh:
-            fh.write(body)
-    except OSError:
-        raise RuntimeError("Could not write the skills rule.") from None
+    """Project knowledge lives in AGENTS.md and docs/knowledge/, not in a tool folder. Nothing is written."""
+    return
 
 
 def ticket_prompt_blocks(ticket: dict, remote: bool = False, members: set[str] | None = None) -> dict[str, str]:
@@ -298,7 +247,7 @@ def agent_command(config: dict, ticket: dict) -> list[str]:
         )
     project_skill = to_str(_get(config, "project_skill"))
     skill_block = (
-        "\n`.cursor/rules/skills.mdc` is already in this checkout and applies as soon as the workspace opens. It lists where skills are. Follow it.\n"
+        "\nRead `AGENTS.md` and `docs/knowledge/README.md` before you change code. Project knowledge does not live in a tool folder.\n"
         "Workflow skills on this machine live in `~/.cursor/skills/` and `~/.agents/skills/`. Read `using-agent-skills` before you start.\n"
     )
     if project_skill != "":

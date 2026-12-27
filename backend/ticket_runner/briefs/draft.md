@@ -8,6 +8,8 @@ ${security}
 
 ${skills}
 
+${knowledge}
+
 ${context}
 
 ## Finish

@@ -1188,6 +1188,32 @@ def _project_repo(project: dict) -> tuple[str, str, str, int]:
     return repo, owner, name, to_int(project.get("installation_id") or 0)
 
 
+def knowledge_update_problems(changed: list[str] | None, bodies: list[str], config: dict) -> list[str]:
+    """Done needs a knowledge file change, or a ## Knowledge section that says why nothing changed."""
+    from .project_config import knowledge_target
+    from .prverify import declared_section_problems
+
+    target = knowledge_target(config)
+    if target == "":
+        return []
+    files = changed or []
+    if target.lower().endswith(".md"):
+        touched = target in files
+        where = target
+    else:
+        folder = target if target.endswith("/") else target + "/"
+        touched = any(p == folder.rstrip("/") or p.startswith(folder) for p in files)
+        where = folder
+    if touched:
+        return []
+    section = declared_section_problems(["Knowledge"], bodies)
+    if not section:
+        return []
+    return ["The pull request does not change a file under " + where
+            + ", and its text has no ## Knowledge section saying in one sentence why nothing needed to change. "
+            + "Update the knowledge pages, or add that section, then report again."]
+
+
 def pull_request_check(client: Any, project: dict, ticket: dict, urls: list[str], test_cmd: str,
                        config: dict) -> tuple[list[str], list[dict]]:
     """The server's checks of a finished ticket, read through the App: ([problems], [pull request objects]).
@@ -1196,6 +1222,7 @@ def pull_request_check(client: Any, project: dict, ticket: dict, urls: list[str]
     - the body has `## Testing` with the exact test command, `## Acceptance criteria` and `## Requirements`
       when the ticket has them, and the config's pull_request.required_sections;
     - pull_request.skill_must_change is among the changed files;
+    - a file under knowledge changed, or the body has a ## Knowledge section with a reason;
     - no paths that differ only by case, and no conflict markers in the added lines."""
     from .github_app import GitHubAppError
     from .prverify import case_clash_problems, declared_section_problems, pull_request_problems
@@ -1262,6 +1289,8 @@ def pull_request_check(client: Any, project: dict, ticket: dict, urls: list[str]
     if not problems:
         problems = project_skill_problems(changed, str(pr_config.get("skill_must_change") or ""))
         problems = [p.replace("The branch does not update", "The pull request does not change") for p in problems]
+    if not problems:
+        problems = knowledge_update_problems(changed, bodies, config)
     if not problems:
         problems = case_clash_problems(paths)
     if not problems and markers:

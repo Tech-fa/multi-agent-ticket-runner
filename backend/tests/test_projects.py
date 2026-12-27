@@ -36,8 +36,9 @@ def test_a_project_has_its_own_board_skills_and_knowledge_hub(tmp_path):
     id = int(project["id"])
     assert project["directory"] == directory and project["key_prefix"] == "A", "project fields"
     roles = [d["role"] for d in list_project_documents(db, id)]
-    assert "skill" in roles and "knowledge" in roles, "starter documents missing"
+    assert roles == [], "new projects get no default documents"
     save_project_document(db, id, 0, "knowledge", "Architecture", "The sandbox is the trust boundary.\n")
+    save_project_document(db, id, 0, "skill", "Ticket skill", "Branch name is the ticket key.\n")
     arch = ""
     for file in materialize_project_documents(db, id):
         if file["title"] == "Architecture":
