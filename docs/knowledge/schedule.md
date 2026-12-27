@@ -71,7 +71,7 @@ The image carries the `trun` wheel built from the same commit. Every API respons
 
 ## trun updates
 
-When the server refuses an older `trun` with HTTP 426, `trun` downloads the wheel from that same server (`/api/cli/trun-<version>-py3-none-any.whl`), installs it, and starts the same command again. When that version is a published release of the upstream repository, the SHA-256 must match the checksum on that release. [`cli/trun_cli/selfupdate.py`](../../cli/trun_cli/selfupdate.py)
+When the server refuses an older `trun` with HTTP 426, `trun` downloads the wheel from that same server (`/api/cli/trun-<version>-py3-none-any.whl`), installs it, and starts the same command again. It installs only a signed, unyanked GitHub release of the repository in `trusted_builds` (`~/.trun/config.toml`, default `Tech-fa/multi-agent-ticket-runner`): the SHA-256 must match `SHA256SUMS`, the release must not have a `YANKED` file, and `attestation.sigstore.json` must prove the wheel was built by `.github/workflows/cli-release.yml` of that repository on `main`. A version with no such release is refused. The server cannot set `trusted_builds`; a person sets it with `trun trust <owner>/<repo>`. [`cli/trun_cli/selfupdate.py`](../../cli/trun_cli/selfupdate.py)
 
 Updating is a choice per server (`auto_update` in `~/.trun/config.toml`: `ask`, `on` or `off`, default `ask`). `TRUN_NO_AUTO_UPDATE` means off. `trun` does not update while a job of this `trun` is running, or from a command an agent runs inside a job, or from a source checkout. Every attempt is appended to `~/.trun/updates.log`. [`selfupdate.py`](../../cli/trun_cli/selfupdate.py)
 

@@ -128,7 +128,6 @@ These are read by the image and release scripts, not by the running server.
 | `TRUN_TOKEN` | empty | API token, instead of the keychain. [`config.py`](../../cli/trun_cli/config.py) |
 | `TRUN_NO_KEYRING` | empty | Non-empty and not `0`: do not use the OS keychain. [`config.py`](../../cli/trun_cli/config.py) |
 | `TRUN_NO_AUTO_UPDATE` | empty | Set: do not update trun from the server. [`selfupdate.py`](../../cli/trun_cli/selfupdate.py) |
-| `TRUN_UPSTREAM_REPO` or `UPSTREAM_REPO` | `Tech-fa/multi-agent-ticket-runner` | GitHub repository whose `cli-v*` releases publish wheel checksums. [`selfupdate.py`](../../cli/trun_cli/selfupdate.py) |
 | `TRUN_MACHINE` | hostname | Machine name sent with jobs. [`cli/trun_cli/main.py`](../../cli/trun_cli/main.py) |
 | `TRUN_GIT_URL_TEMPLATE` | `https://github.com/{repo}.git` | Clone URL. Tests use a `file://` template. [`workspace.py`](../../cli/trun_cli/workspace.py) |
 | `TRUN_RUN_ID`, `TRUN_WORKSPACE` | set by trun during a job | Marks a process as inside a job; blocks self-update. [`selfupdate.py`](../../cli/trun_cli/selfupdate.py) |
