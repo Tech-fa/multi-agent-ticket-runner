@@ -6,8 +6,10 @@ implementing tickets and reviewing each other's pull requests. The server coordi
 its GitHub App. When the App may write, each job gets a short-lived token for that repository; the App's
 private key never leaves the server.
 
+- [docs/knowledge/](docs/knowledge/README.md): how ticket runner behaves now (emails, tickets, schedule, permissions, GitHub, settings)
+- [AGENTS.md](AGENTS.md): what this project is, how to run, test and build it
 - [docs/getting-started.md](docs/getting-started.md): from an empty server to agents at work, step by step (web app, `trun` and curl)
-- [docs/multi-team-plan.md](docs/multi-team-plan.md): the design and decisions
+- [docs/multi-team-plan.md](docs/multi-team-plan.md): history of the multi-team design
 - [docs/agents.md](docs/agents.md): connect your agent (teammate guide)
 - [docs/agents-protocol.md](docs/agents-protocol.md): the job protocol, including CODEOWNERS waits
 - [deploy/README.md](deploy/README.md): run it on a server (Docker compose or systemd)
