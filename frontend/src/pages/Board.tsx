@@ -71,7 +71,6 @@ export function BoardPage() {
   const projectId = Number(useParams().id)
   const [params] = useSearchParams()
   const epic = params.get('epic') ?? ''
-  const q = params.get('q') ?? ''
   const editKey = params.get('edit') ?? ''
   const formOpen = params.get('form') === '1'
   const isNew = params.get('new') === '1'
@@ -195,9 +194,6 @@ export function BoardPage() {
     if (epic !== '') {
       nextParams.set('epic', epic)
     }
-    if (q !== '') {
-      nextParams.set('q', q)
-    }
     for (const [k, v] of Object.entries(next)) {
       nextParams.set(k, v)
     }
@@ -214,6 +210,17 @@ export function BoardPage() {
     pickedColumn.current = false
     setActiveColumn('')
   }, [projectId, epic])
+
+  // The old Search tickets bar wrote ?q=. Filter search replaced it, so drop a leftover q.
+  useEffect(() => {
+    if (!params.has('q')) {
+      return
+    }
+    const next = new URLSearchParams(params)
+    next.delete('q')
+    const search = next.toString()
+    navigate({ pathname: location.pathname, search: search === '' ? '' : '?' + search, hash: location.hash }, { replace: true })
+  }, [params, location.pathname, location.hash, navigate])
 
   useEffect(() => {
     if (!data) {
@@ -382,7 +389,7 @@ export function BoardPage() {
                 projectId={projectId}
                 column={col}
                 epic={epic}
-                q={q}
+                q=""
                 canEdit={canEdit}
                 designKey={designKey}
                 statusByKey={statusByKey}

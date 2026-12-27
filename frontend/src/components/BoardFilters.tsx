@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { api } from '../api'
 import type { ColumnTickets, Epic } from '../types'
 
@@ -21,13 +21,10 @@ interface BoardFiltersProps {
   onOpenTicket: (key: string) => void
 }
 
-function boardPath(projectId: number, epic: string, q: string): string {
+function boardPath(projectId: number, epic: string): string {
   const params = new URLSearchParams()
   if (epic !== '') {
     params.set('epic', epic)
-  }
-  if (q !== '') {
-    params.set('q', q)
   }
   const search = params.toString()
   const base = `/projects/${projectId}/board`
@@ -52,8 +49,6 @@ export function BoardFilters({ projectId, epics, epicFilter, tickets, onOpenTick
   const ticketListId = useId()
   const epicListId = useId()
   const selected = epics.find((e) => e.id === epicFilter)
-  const [params] = useSearchParams()
-  const q = params.get('q') ?? ''
   const [ticketSearch, setTicketSearch] = useState('')
 
   useEffect(() => {
@@ -185,7 +180,7 @@ export function BoardFilters({ projectId, epics, epicFilter, tickets, onOpenTick
         <span className="board-filter-chip">
           <span className="epic-link" data-hue={selected.hue}>{selected.id}</span>
           <span className="board-filter-chip-name">{selected.name}</span>
-          <Link to={boardPath(projectId, '', q)} className="board-filter-clear" aria-label={'Clear epic filter ' + selected.id}>×</Link>
+          <Link to={boardPath(projectId, '')} className="board-filter-clear" aria-label={'Clear epic filter ' + selected.id}>×</Link>
         </span>
       )}
       {open && (
@@ -232,7 +227,7 @@ export function BoardFilters({ projectId, epics, epicFilter, tickets, onOpenTick
               <ul id={epicListId} className="board-filter-list board-filter-epics" aria-label="Epics">
                 <li>
                   <Link
-                    to={boardPath(projectId, '', q)}
+                    to={boardPath(projectId, '')}
                     aria-current={epicFilter === '' ? 'page' : undefined}
                     onClick={() => close()}
                   >
@@ -243,7 +238,7 @@ export function BoardFilters({ projectId, epics, epicFilter, tickets, onOpenTick
                 {epicHits.map((e) => (
                   <li key={e.id}>
                     <Link
-                      to={boardPath(projectId, e.id, q)}
+                      to={boardPath(projectId, e.id)}
                       aria-current={epicFilter === e.id ? 'page' : undefined}
                       title={e.description !== '' ? e.description : undefined}
                       onClick={() => close()}
