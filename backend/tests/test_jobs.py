@@ -403,6 +403,20 @@ def test_release_keeps_the_branch_and_frees_reviews(team):
         jobs.release(db, team["alice"], job["run_id"], now=at(3))
 
 
+def test_usage_limit_release_writes_one_short_note_and_does_not_count_attempts(team):
+    db = team["db"]
+    ticket(db, team["pid"], "S-1")
+    job = nxt(db, team["alice"])
+    before = row(db, "S-1")
+    reason = "Claude's session limit was reached on laptop. The work so far is on the branch."
+    jobs.release(db, team["alice"], job["run_id"], reason, now=at(2), usage_limit=True)
+    t = row(db, "S-1")
+    assert t["status"] == "todo" and t["help_note"] == reason
+    assert t["help_attempts"] == before["help_attempts"] and t["quiet_returns"] == before["quiet_returns"]
+    jobs.release(db, team["alice"], nxt(db, team["alice"], now=at(3))["run_id"], reason, now=at(4), usage_limit=True)
+    assert row(db, "S-1")["help_note"] == reason  # the same line is not repeated
+
+
 # --- report done -----------------------------------------------------------------------------------------------
 
 def claimed(team):

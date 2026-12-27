@@ -261,7 +261,7 @@ class Api:
 
     def next_job(self, machine: str, agent: str, kinds: list[str] | None = None, project_id: int | None = None,
                  interactive: bool = False, can: list[str] | None = None, model: str = "",
-                 review_model: str = "") -> dict | None:
+                 review_model: str = "", usage_limit_until: str = "") -> dict | None:
         body: dict[str, Any] = {"machine": machine, "agent": agent}
         if can:
             body["can"] = [str(c) for c in can]  # reviews whose ticket needs these are offered too
@@ -275,6 +275,8 @@ class Api:
             body["model"] = str(model)[:100]
         if review_model:
             body["review_model"] = str(review_model)[:100]
+        if usage_limit_until:
+            body["usage_limit_until"] = str(usage_limit_until)[:40]
         try:
             return self._request("POST", "/api/jobs/next", body)
         except ApiError as e:
@@ -306,8 +308,11 @@ class Api:
             scrubbed = self.scrub("\n".join(raw)).split("\n")
         return self._request("POST", f"/api/jobs/{run_id}/log", {"lines": scrubbed})
 
-    def release(self, run_id: str, reason: str, usage: dict | None = None) -> dict:
-        return self._request("POST", f"/api/jobs/{run_id}/release", _with_usage({"reason": str(reason)[:1000]}, usage))
+    def release(self, run_id: str, reason: str, usage: dict | None = None, usage_limit: bool = False) -> dict:
+        body: dict[str, Any] = {"reason": str(reason)[:1000]}
+        if usage_limit:
+            body["usage_limit"] = True
+        return self._request("POST", f"/api/jobs/{run_id}/release", _with_usage(body, usage))
 
     def final_usage(self, run_id: str, usage: dict | None) -> dict | None:
         body = _with_usage({}, usage)

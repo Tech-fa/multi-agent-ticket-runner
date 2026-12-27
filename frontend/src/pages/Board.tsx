@@ -12,7 +12,7 @@ import { GetStarted } from '../components/GetStarted'
 import { MoreMenu } from '../components/MoreMenu'
 import { Shell } from '../components/Shell'
 import { useMyAgent, useNarrow, useSession, useTitle } from '../hooks'
-import type { Board, Card, JoinRequest, ProjectAgents } from '../types'
+import type { Board, Card, JoinRequest, ProjectAgent, ProjectAgents } from '../types'
 import { useRun } from '../useRun'
 import { useDesign } from '../design'
 import { designBannerDismissed, dismissDesignBanner } from '../designBanner'
@@ -449,6 +449,26 @@ export function BoardPage() {
 /** An owner's buttons: import tickets or add one. Agents pick up work on their own: there is no start or stop. */
 const STATE_WORDS: Record<string, string> = { active: 'working', idle: 'idle', limited: 'token budget reached' }
 
+function untilClock(iso: string): string {
+  const when = new Date(iso)
+  if (Number.isNaN(when.getTime())) return iso
+  const clock = `${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}`
+  const today = new Date()
+  if (when.toDateString() === today.toDateString()) return clock
+  const y = when.getFullYear()
+  const m = String(when.getMonth() + 1).padStart(2, '0')
+  const d = String(when.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d} ${clock}`
+}
+
+function agentStateWords(agent: ProjectAgent): string {
+  if (agent.state === 'usage_limit') {
+    const until = agent.limit_until ? untilClock(agent.limit_until) : ''
+    return until ? `waiting for its usage limit, until ${until}` : 'waiting for its usage limit'
+  }
+  return STATE_WORDS[agent.state] || agent.state
+}
+
 interface NeedRow {
   key: string
   text: string
@@ -590,11 +610,12 @@ function AgentsBar({ agents }: { agents: ProjectAgents | undefined }) {
         <span className="agents-count agents-active">{agents.active} working</span>
         <span className="agents-count agents-idle">{agents.idle} idle</span>
         {agents.limited > 0 && <span className="agents-count agents-limited" title="Their owner's token budget is reached: they only merge until it resets">{agents.limited} paused by the token budget</span>}
+        {(agents.waiting || 0) > 0 && <span className="agents-count agents-waiting" title="Waiting for the agent's own usage limit to reset">{agents.waiting} waiting for a usage limit</span>}
       </summary>
       <ul>
         {agents.agents.map((a) => (
           <li key={a.user_id + a.machine + a.agent}>
-            <strong>{a.login}</strong> · {a.agent} on {a.machine}: <span className={'agents-' + a.state}>{STATE_WORDS[a.state]}</span>
+            <strong>{a.login}</strong> · {a.agent} on {a.machine}: <span className={'agents-' + a.state}>{agentStateWords(a)}</span>
             {a.jobs.length > 0 && <> ({a.jobs.map((j) => j.kind + ' ' + j.key).join(', ')})</>}
           </li>
         ))}

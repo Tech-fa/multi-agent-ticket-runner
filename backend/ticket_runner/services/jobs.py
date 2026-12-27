@@ -414,7 +414,7 @@ def last_finished_kind(db: Connection, user_id: int, project_id: int) -> str:
 
 def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = KINDS,
              project_id: int | None = None, now: datetime | None = None, interactive: bool = False,
-             can: Any = None, model: Any = "", review_model: Any = "") -> dict | None:
+             can: Any = None, model: Any = "", review_model: Any = "", usage_limit_until: Any = "") -> dict | None:
     """Claim the next job for this user, or None when there is nothing to do. One transaction, so two agents
     never get the same job.
 
@@ -451,14 +451,22 @@ def next_job(db: Connection, user: dict, machine: str, agent: str, kinds: Any = 
     # Asked of GitHub before the handout locks anything: projects whose repository this person cannot push to.
     cannot_push = _projects_without_push(db, user, project_id)
     if not interactive:
-        from .presence import BUDGET, READY, seen
+        from .presence import BUDGET, READY, USAGE_LIMIT, seen
 
         over = budget["exceeded"] if budget is not None else False
         if project_id is None:  # whatever it asks for: over budget, trun asks for merges only
             projects = [p for p in _job_projects(db, user, None) if int(p["id"]) not in cannot_push]
             working = [p for p in projects if project_takes_jobs(p)]
             over = bool(working) and all(token_jobs_blocked(db, uid, int(p["id"]), now) for p in working)
-        seen(db, uid, machine, agent, now, project_id=project_id, state=BUDGET if over else READY, can=clean_can(can))
+        until = to_str(usage_limit_until or "").strip()[:40]
+        if until:
+            state = USAGE_LIMIT
+        elif over:
+            state = BUDGET
+        else:
+            state = READY
+        seen(db, uid, machine, agent, now, project_id=project_id, state=state, can=clean_can(can),
+             limit_until=until)
     token = _HANDOUT_LEASE.set(interactive_lease_seconds() if interactive else None)
     try:
         job = _next_job(db, user, machine, agent, wanted, project_id, now, clean_can(can), cannot_push,
@@ -937,9 +945,10 @@ def append_log(db: Connection, user: dict, run_id: str, lines: Any, now: datetim
 
 
 def release(db: Connection, user: dict, run_id: str, reason: str = "", usage: Any = None,
-            now: datetime | None = None) -> dict:
+            now: datetime | None = None, usage_limit: bool = False) -> dict:
     """Give a job back: an implementation goes back to to-do (its branch and pull request stay), a review frees
-    the ticket for another reviewer, a draft goes back to the queue, a merge waits for the next member's trun."""
+    the ticket for another reviewer, a draft goes back to the queue, a merge waits for the next member's trun.
+    A usage-limit release writes the short reason as the note and does not count as a failed attempt."""
     now = _utc(now)
     cleaned = clean_usage(usage)
     from .log_scrub import scrub_shared
@@ -949,8 +958,11 @@ def release(db: Connection, user: dict, run_id: str, reason: str = "", usage: An
         run = _own_run(db, user, run_id)
         _store_usage(db, run_id, cleaned)
         login = to_str(user.get("login") or "")
-        line = ("Released by " + login + (": " + reason if reason else "") + ". "
-                "Continue the existing branch and pull request. Do not start the ticket over.")
+        if usage_limit:
+            line = reason or "The agent's usage limit was reached."
+        else:
+            line = ("Released by " + login + (": " + reason if reason else "") + ". "
+                    "Continue the existing branch and pull request. Do not start the ticket over.")
         _put_back(db, run, now, line, user)
         _close_run(db, run_id, "released", now, reason)
         log_event(db, int(run["project_id"]), to_str(run["ticket_key"]), user, "job_released",

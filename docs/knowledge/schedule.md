@@ -64,6 +64,10 @@ The budget is soft. A job already running finishes. `trun work` reads the budget
 
 Only the user sets their own budget, in the browser. The admin can read anyone's status and cannot change it. [`budgets.py` router](../../backend/ticket_runner/api/routers/budgets.py)
 
+## The agent's own usage limit
+
+This is not the weekly token budget. When Claude Code, Codex or Grok Build reports that the account cannot continue, `trun work` gives that job back once, keeps the work, and takes no job that uses that agent until the reset. Merge jobs still run. Every `trun work` on the machine that uses the same agent shares the pause (`limits.json` under `TRUN_HOME`). After a known reset it starts again with a small random delay. An unknown reset waits 15 minutes, then longer, up to 1 hour. `when_limited` in `config.toml` is `wait` unless a person names another agent. While paused, trun keeps asking for merges (and pinging) so the board shows the machine as waiting for its usage limit, until the reset time. [`cli/trun_cli/limits.py`](../../cli/trun_cli/limits.py), [`main.py` `work`](../../cli/trun_cli/main.py), [`presence.py`](../../backend/ticket_runner/services/presence.py)
+
 ## Server updates
 
 The server does not update itself. An operator pulls a new image (`TICKET_RUNNER_VERSION`, default `latest`) and restarts compose. A merge to `main` builds and pushes the image. [`deploy/docker-compose.yml`](../../deploy/docker-compose.yml), [`.github/workflows/image.yml`](../../.github/workflows/image.yml)
@@ -88,6 +92,6 @@ A job already running can still heartbeat, upload logs and usage, release, repor
 
 - A trun API token unused for 30 days stops working. [`tokens.py` `IDLE_SECONDS`](../../backend/ticket_runner/services/tokens.py)
 - A browser session expires 14 days after login. [`session.py` `MAX_AGE_SECONDS`](../../backend/ticket_runner/api/session.py)
-- An agent is "connected" if it was seen in the last 7 minutes. [`presence.py` `CONNECTED_SECONDS`](../../backend/ticket_runner/services/presence.py)
+- An agent is "connected" if it was seen in the last 7 minutes. A paused usage-limit wait still pings at least every 5 minutes. [`presence.py` `CONNECTED_SECONDS`](../../backend/ticket_runner/services/presence.py)
 - A job may ask for a new GitHub token at most once every 5 minutes. [`jobs.py` `GITHUB_TOKEN_MIN_SECONDS`](../../backend/ticket_runner/services/jobs.py)
 - GitHub App installation tokens used by the server are cached until shortly before they expire (GitHub gives one hour). [`github_app.py`](../../backend/ticket_runner/services/github_app.py)

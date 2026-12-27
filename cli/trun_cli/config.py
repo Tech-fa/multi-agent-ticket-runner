@@ -18,6 +18,7 @@ config.toml:
     sandbox_write = []          # extra paths the sandbox may write
     auto_update = "ask"         # ask | on | off. Whether this server may replace trun on this machine
     trusted_builds = "Tech-fa/multi-agent-ticket-runner"  # GitHub owner/repo whose signed CLI releases this machine installs
+    when_limited = "wait"       # wait, or the name of another agent set up on this machine
 
     [agents.claude]
     bin = "/usr/local/bin/claude"   # default: found on PATH
@@ -72,7 +73,7 @@ def abilities(cfg: dict[str, Any]) -> list[str]:
     return [name for name in ABILITIES if name in chosen]
 DEFAULTS: dict[str, Any] = {"server": "", "agent": "claude", "at_a_time": 1, "quiet_seconds": 300, "max_minutes": 60,
                             "env_keep": [], "sandbox": "auto", "auto_update": "ask",
-                            "trusted_builds": "Tech-fa/multi-agent-ticket-runner"}
+                            "trusted_builds": "Tech-fa/multi-agent-ticket-runner", "when_limited": "wait"}
 KEYRING_SERVICE = "trun"
 
 

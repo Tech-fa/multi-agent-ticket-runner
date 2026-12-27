@@ -185,7 +185,7 @@ def test_a_blocked_ticket_is_answered_by_an_owner_or_whose_agent_ran_it(client, 
 def test_the_board_counts_connected_agents_and_says_why_a_review_waits(client, shop):
     a, b = shop["alice"]["h"], shop["bob"]["h"]
     board = client.get(f"/api/projects/{shop['pid']}/board", headers=a).json()
-    assert board["agents"] == {"connected": 0, "active": 0, "idle": 0, "limited": 0, "agents": []}
+    assert board["agents"] == {"connected": 0, "active": 0, "idle": 0, "limited": 0, "waiting": 0, "agents": []}
     assert client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude"}, headers=a).status_code == 200
     assert client.post("/api/jobs/next", json={"machine": "box", "agent": "codex"}, headers=b).status_code == 204
     # A one-off `trun next` is no connected loop.
@@ -195,6 +195,14 @@ def test_the_board_counts_connected_agents_and_says_why_a_review_waits(client, s
     by = {x["login"]: x for x in agents["agents"]}
     assert by["alice"]["state"] == "active" and by["alice"]["jobs"] == [{"kind": "implement", "key": "S-1"}]
     assert by["bob"]["state"] == "idle" and by["bob"]["machine"] == "box"
+
+    until = "2026-12-16T15:00:00+01:00"
+    assert client.post("/api/jobs/next", json={"machine": "box", "agent": "codex", "kinds": ["merge"],
+                                               "usage_limit_until": until}, headers=b).status_code == 204
+    waiting = client.get(f"/api/projects/{shop['pid']}/board", headers=a).json()["agents"]
+    bob = next(x for x in waiting["agents"] if x["login"] == "bob")
+    assert bob["state"] == "usage_limit" and bob["limit_until"] == until
+    assert waiting["waiting"] == 1
 
     db = open_database()
     try:

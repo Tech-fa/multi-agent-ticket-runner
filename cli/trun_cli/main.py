@@ -18,7 +18,7 @@ from typing import Any, List, Optional
 import click
 import typer
 
-from . import adapters, approve, config, gh, jobrun, projconf, sandbox
+from . import adapters, approve, config, gh, jobrun, limits, projconf, sandbox
 from . import selfupdate, warm
 from .client import Api, ApiError, BudgetReached, UpdateRequired, server_url_problem
 from .relay import RelayApi, parent_alive
@@ -391,6 +391,10 @@ def _settings(cfg: dict, keep: bool) -> jobrun.Settings:
     name = str(cfg.get("agent") or "claude")
     if name not in config.AGENTS:
         fail(f"config.toml names the agent {name!r}; use claude, grok or codex (`trun agent …`).")
+    return _settings_named(cfg, keep, name)
+
+
+def _settings_named(cfg: dict, keep: bool, name: str) -> jobrun.Settings:
     s = config.agent_settings(cfg, name)
     flags = s.get("flags")
     return jobrun.Settings(
@@ -405,6 +409,17 @@ def _settings(cfg: dict, keep: bool) -> jobrun.Settings:
         can=config.abilities(cfg) if config.can_is_set(cfg) else [],
         sandbox=cfg,
     )
+
+
+def kinds_while_limited(kinds: list[str] | None, pause: dict, settings: jobrun.Settings) -> list[str] | None:
+    """Job kinds this session may still take while `settings.agent` is paused. Merge jobs always stay."""
+    base = list(kinds) if kinds is not None else ["implement", "review", "draft", "merge"]
+    model = settings.agent_model
+    review = settings.agent_review_model or model
+    kept = [k for k in base if not limits.job_blocked(pause, k, model, review)]
+    if kinds is None and kept == ["implement", "review", "draft", "merge"]:
+        return None
+    return kept
 
 
 def _resolve_can(cfg: dict) -> tuple[list[str], str, str]:
@@ -460,7 +475,9 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
          once: bool = typer.Option(False, "--once", help="Take one job (or none), finish it and exit."),
          keep: bool = typer.Option(False, "--keep", help="Keep each job's workspace (for debugging)."),
          yes: bool = typer.Option(False, "--yes", "-y", help="Accept the unattended-permissions warning without asking "
-                                                              "(for a service).")) -> None:
+                                                              "(for a service)."),
+         ignore_limit: bool = typer.Option(False, "--ignore-limit",
+                                           help="Try a job now even if this agent's usage limit is paused.")) -> None:
     """Take jobs one after another and run your agent on them, until Ctrl-C. The first time on a machine, trun
     explains that the agent runs with its permission prompts off, and asks you to confirm."""
     cfg = config.load()
@@ -512,6 +529,7 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
     early_failures = 0
     backoff = BACKOFF_START
     budget_said = False  # the "budget reached" line is printed once per pause, not at every re-check
+    switched_said = False  # the when_limited switch line, once per pause
     slug = project_slug(str(work_project.get("name") or ""))
     model_bit = config.work_model_bit(config.agent_settings(cfg, settings.agent))
     say(f"trun work: {settings.agent}{model_bit} on {settings.machine}, project {work_project.get('name')} ({slug}), "
@@ -530,8 +548,11 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
                     continue
                 if runner.update_required is not None:
                     pending_update = runner.update_required
-                if runner.did_work or runner.reported.is_set():
+                if runner.usage_limit is not None:
                     early_failures = 0
+                elif runner.did_work or runner.reported.is_set():
+                    early_failures = 0
+                    limits.clear(runner.settings.agent)
                 elif runner.early_failure == "machine":
                     say(runner.outcome.split("released: ", 1)[-1] if runner.outcome else
                         "The agent failed on this machine before doing any work.")
@@ -585,6 +606,38 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
                     break
                 _wait(stop, max(1.0, min(wait, BACKOFF_MAX)))
                 continue
+            # The agent's own usage limit: wait (or switch, when when_limited names another agent), take merges,
+            # and keep pinging so the board shows the wait. --ignore-limit tries now.
+            pause = None if ignore_limit else limits.current(settings.agent, _now())
+            retrying = bool(pause) and limits.ready_to_retry(settings.agent, _now())
+            paused = pause is not None and not retrying
+            if not paused:
+                switched_said = False
+            run_settings = settings
+            ask_base = kinds
+            limit_until = ""
+            switched = False
+            if paused and pause is not None:
+                alt = str(cfg.get("when_limited") or "wait").strip()
+                if alt and alt != "wait" and alt in config.AGENTS and alt != settings.agent:
+                    alt_bin = adapters.adapter(alt).find_bin(str(config.agent_settings(cfg, alt).get("bin") or ""))
+                    if alt_bin is not None:
+                        if not switched_said:
+                            say(limits.status_line(settings.agent, pause, _now())
+                                + f" Using {alt} until then.")
+                            switched_said = True
+                        run_settings = _settings_named(cfg, keep, alt)
+                        run_settings.can = settings.can
+                        switched = True
+                        paused = False
+                if paused:
+                    if not pause.get("said"):
+                        say(limits.reached_message(settings.agent, pause, _now()))
+                        limits.mark_said(settings.agent)
+                    ask_base = kinds_while_limited(kinds, pause, settings)
+                    if ask_base == [] or ask_base == merges_only(kinds) or (
+                            kinds is None and ask_base == ["merge"]):
+                        limit_until = limits.until_iso(pause)
             # The token budget, before every job: once it is reached, take no job that runs an agent until it
             # resets (or is raised). Merge jobs use no tokens, so they still run. Running jobs are not touched:
             # the budget is soft.
@@ -595,10 +648,10 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
                 budget_said = True
             if not over:
                 budget_said = False
-            ask = merges_only(kinds) if over else kinds
+            ask = merges_only(ask_base) if over else ask_base
             try:
-                job = api.next_job(settings.machine, settings.agent, ask, project_id, can=settings.can,
-                                   **_job_models(settings)) \
+                job = api.next_job(run_settings.machine, run_settings.agent, ask, project_id, can=run_settings.can,
+                                   usage_limit_until=limit_until, **_job_models(run_settings)) \
                     if ask != [] else None
             except BudgetReached as e:  # the server's own check (another machine spent the rest meanwhile)
                 if not budget_said:
@@ -606,9 +659,9 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
                     budget_said = True
                 over, budget = True, e.budget
                 try:
-                    job = api.next_job(settings.machine, settings.agent, merges_only(kinds), project_id,
-                                       **_job_models(settings)) \
-                        if merges_only(kinds) != [] else None
+                    job = api.next_job(run_settings.machine, run_settings.agent, merges_only(ask_base), project_id,
+                                       usage_limit_until=limit_until, **_job_models(run_settings)) \
+                        if merges_only(ask_base) != [] else None
                 except (BudgetReached, ApiError):
                     job = None
             except ApiError as e:
@@ -620,14 +673,18 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
                 _wait(stop, backoff)
                 backoff = min(backoff * 2, BACKOFF_MAX)
                 continue
-            if job is None and over:
+            if job is None and (over or (paused and not switched)):
                 if once:
                     if not running:
+                        if paused and not over:
+                            say("No merge job right now.")
                         break
                     _wait(stop, 1.0)
                     continue
-                # Look for merges now and then; the budget itself is re-read every time round.
-                _wait(stop, min(budget_pause(budget or {}, _now()), BACKOFF_MAX))
+                wait_for = (limits.wait_seconds(pause, _now()) if paused and pause is not None and not over
+                            else min(budget_pause(budget or {}, _now()), BACKOFF_MAX) if over
+                            else backoff)
+                _wait(stop, wait_for)
                 continue
             if job is None:
                 if once:
@@ -641,7 +698,7 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
                 continue
             backoff = BACKOFF_START
             claimed += 1
-            runner = jobrun.JobRunner(api, job, settings, stop, say, pool)
+            runner = jobrun.JobRunner(api, job, run_settings, stop, say, pool)
             thread = threading.Thread(target=runner.run, name="job-" + jobrun.job_key(job), daemon=False)
             thread.start()
             running.append(thread)
@@ -1020,6 +1077,9 @@ def status() -> None:
     runs = config.runs()
     cfg = config.load()
     say(_agent_status_line(cfg))
+    pause = limits.current(str(cfg.get("agent") or "claude"))
+    if pause:
+        say(limits.status_line(str(cfg.get("agent") or "claude"), pause))
     if str(cfg.get("agent") or "") == "cursor":
         say(config.CURSOR_MOVE_NOTE)
     server_runs: dict[str, dict] = {}
