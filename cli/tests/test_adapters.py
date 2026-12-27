@@ -32,6 +32,8 @@ def test_argv_for_each_agent():
         "/bin/claude", "-p", "BRIEF", "--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions"]
     assert adapters.adapter("cursor").argv("/bin/cursor-agent", "BRIEF", extra=["--model", "x"]) == [
         "/bin/cursor-agent", "-p", "--force", "--trust", "--output-format", "stream-json", "--model", "x", "BRIEF"]
+    assert adapters.adapter("grok").argv("/bin/grok", "BRIEF", extra=["--model", "x"]) == [
+        "/bin/grok", "-p", "BRIEF", "--always-approve", "--trust", "--output-format", "stream-json", "--model", "x"]
     assert adapters.adapter("codex").argv("/bin/codex", "BRIEF") == [
         "/bin/codex", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "BRIEF"]
     assert adapters.adapter("claude").argv("c", "B", flags=["--x"], extra=["--y"]) == ["c", "-p", "B", "--x", "--y"]
@@ -111,3 +113,19 @@ def test_codex_legacy_token_count_and_real_failure():
 def test_plain_text_lines_are_notes():
     assert adapters.adapter("claude").feed("npm WARN deprecated") == ["npm WARN deprecated"]
     assert adapters.adapter("claude").feed("   ") == []
+
+
+def test_grok_documented_stream_json_and_cursor_recordings():
+    chat, usage = feed(adapters.adapter("grok"), "grok_documented_session.jsonl")
+    assert (usage["input_tokens"], usage["output_tokens"], usage["cache_read_tokens"], usage["cache_write_tokens"]) == (30, 7, 60, 10)
+    assert usage["model"] == "grok-4" and usage["source"] == "measured"
+    events = [json.loads(c) for c in chat]
+    assert events[0] == {"type": "assistant", "message": {"content": [{"type": "text", "text": "Listing them."}]}}
+    assert {"type": "tool_call", "tool_call": {"shellToolCall": {"args": {"command": "ls"}}}} in events
+    assert {"type": "tool_call", "tool_call": {"readToolCall": {"args": {"path": "src/main.rs"}}}} in events
+    assert any("web_search" in c for c in chat)
+    assert events[-1]["type"] == "result"
+    chat, usage = feed(adapters.adapter("grok"), "cursor_real_ok.jsonl")
+    assert (usage["input_tokens"], usage["output_tokens"], usage["cache_read_tokens"]) == (7647, 39, 4608)
+    chat, usage = feed(adapters.adapter("cursor"), "cursor_real_tool.jsonl")
+    assert usage["output_tokens"] == 125

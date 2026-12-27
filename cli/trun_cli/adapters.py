@@ -2,9 +2,10 @@
 chat lines (for the board's chat view) and token usage.
 
 The flags were checked against the installed CLIs' --help on 2026-12-16 (Claude Code 2.1.349, cursor-agent
-2026.12.14, codex-cli 0.44.0). The output formats are pinned by the fixtures in tests/fixtures (see the README
-there for which are real recordings). The default flags can be replaced per agent in config.toml
-([agents.<name>] flags = [...]); extra arguments go in args = [...].
+2026.12.14, codex-cli 0.44.0) and against Grok Build's headless guide (stream-json, --always-approve, --trust).
+The output formats are pinned by the fixtures in tests/fixtures (see the README there for which are real
+recordings). The default flags can be replaced per agent in config.toml ([agents.<name>] flags = [...]);
+extra arguments go in args = [...].
 
 Chat lines sent to the server are JSON lines the chat view understands:
   {"type":"assistant","message":{"content":[{"type":"text","text":...}]}}   -> the agent's words
@@ -33,6 +34,19 @@ BROWSER_CHECK_SECONDS = 15.0  # `trun work` / `trun next`: ask the agent for its
 KNOWN_BROWSER_SERVERS = ("chrome-devtools", "playwright")
 _OPEN_PAGE = re.compile(r"(navigate|new[_-]?page|open[_-]?page|goto)", re.I)
 _CLICK = re.compile(r"(^|[_-])click$", re.I)
+_GROK_VERSION = re.compile(r"^grok\s+\S+", re.I)
+_NOT_SIGNED_IN = re.compile(
+    r"not signed in|not logged in|please (?:sign|log) in|authentication required|"
+    r"failed to authenticate|login required|unauthenticated",
+    re.I,
+)
+_SIGNED_IN = re.compile(r"logged in|signed in|authenticated", re.I)
+SIGN_IN_HINT = {
+    "claude": "claude auth login",
+    "grok": "grok login",
+    "codex": "codex login",
+    "cursor": "cursor-agent login",
+}
 
 
 def _loads(line: str) -> dict | None:
@@ -93,6 +107,9 @@ class Adapter:
 
     def find_bin(self, configured: str = "") -> str | None:
         if configured:
+            path = Path(configured).expanduser()
+            if path.is_file() and os.access(path, os.X_OK):
+                return str(path)
             return shutil.which(configured) or None
         for name in self.bins:
             found = shutil.which(name)
@@ -121,6 +138,17 @@ class Adapter:
     def state_dirs(self) -> list[Path]:
         """Folders this agent writes for sign-in and session state. The sandbox allows writes here."""
         return [Path.home() / f".{self.name}"]
+
+    def no_write_dirs(self) -> list[Path]:
+        """State subfolders a job must not write (the program itself, downloads)."""
+        return []
+
+    def sign_in_command(self) -> str:
+        return SIGN_IN_HINT.get(self.name, self.name + " login")
+
+    def sign_in_argv(self, binary: str) -> list[str] | None:
+        """A no-token command that reports whether this agent is signed in, or None when it has none."""
+        return None
 
     # --- MCP servers (browser check at start; list commands only, never a prompt) -----------------------------
 
@@ -167,6 +195,9 @@ class ClaudeAdapter(Adapter):
     sign_in_prefixes = ("CLAUDE_",)
     default_flags = ["--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions"]
     verified = "claude 2.1.349 --help: -p/--print, --output-format stream-json, --verbose, --permission-mode bypassPermissions"
+
+    def sign_in_argv(self, binary: str) -> list[str] | None:
+        return [binary, "auth", "status", "--text"]
 
     def __init__(self) -> None:
         super().__init__()
@@ -284,6 +315,9 @@ class CursorAdapter(Adapter):
     default_flags = ["--force", "--trust", "--output-format", "stream-json"]
     verified = "cursor-agent 2026.12.14 --help: -p/--print, --output-format stream-json, -f/--force, --trust"
 
+    def sign_in_argv(self, binary: str) -> list[str] | None:
+        return [binary, "status"]
+
     def argv(self, binary: str, prompt: str, flags: list[str] | None = None, extra: list[str] | None = None) -> list[str]:
         return [binary, "-p", *(self.default_flags if flags is None else flags), *(extra or []), prompt]
 
@@ -334,6 +368,88 @@ class CursorAdapter(Adapter):
         return []  # thinking deltas, the echoed prompt, tool results
 
 
+def grok_home() -> Path:
+    value = os.environ.get("GROK_HOME", "").strip()
+    return Path(value).expanduser() if value else Path.home() / ".grok"
+
+
+class GrokAdapter(CursorAdapter):
+    """Grok Build: `grok -p <brief> --always-approve --trust --output-format stream-json`.
+
+    Headless stream-json matches the Cursor-shaped events trun already reads: assistant text, tool_call
+    started, and a final result with usage {inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens}.
+    A failed run writes no result line. --always-approve turns permission prompts off; --trust skips the
+    folder-trust prompt on a fresh clone."""
+
+    name = "grok"
+    bins = ("grok",)
+    sign_in = ("XAI_API_KEY", "GROK_CODE_XAI_API_KEY", "CURSOR_API_KEY", "GROK_HOME")
+    sign_in_prefixes = ("GROK_",)
+    default_flags = ["--always-approve", "--trust", "--output-format", "stream-json"]
+    verified = ("Grok Build headless guide: -p/--single, --output-format stream-json, --always-approve, --trust; "
+                "result.usage uses inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens")
+
+    def find_bin(self, configured: str = "") -> str | None:
+        found = super().find_bin(configured)
+        if found or configured:
+            return found
+        for candidate in (grok_home() / "bin" / "grok", grok_home() / "bin" / "agent-host",
+                          Path.home() / ".grok" / "bin" / "agent-host"):
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+        return None
+
+    def argv(self, binary: str, prompt: str, flags: list[str] | None = None, extra: list[str] | None = None) -> list[str]:
+        return [binary, "-p", prompt, *(self.default_flags if flags is None else flags), *(extra or [])]
+
+    def state_dirs(self) -> list[Path]:
+        return [grok_home()]
+
+    def no_write_dirs(self) -> list[Path]:
+        home = grok_home()
+        return [home / "bin", home / "downloads"]
+
+    def sign_in_argv(self, binary: str) -> list[str] | None:
+        # The Grok Build guide documents `grok login` and `~/.grok/auth.json`, not a status command.
+        # A bare word such as `status` can be taken as a prompt and spend tokens.
+        return None
+
+    def mcp_list_argv(self, binary: str) -> list[str]:
+        return [binary, "mcp", "list", "--json"]
+
+    def mcp_tools_argv(self, binary: str, server: str) -> list[str] | None:
+        return [binary, "mcp", "list-tools", server]
+
+    def parse_mcp_servers(self, text: str) -> list[tuple[str, str]] | None:
+        parsed = _parse_codex_mcp_list(text)
+        if parsed is not None:
+            return parsed
+        return _parse_cursor_mcp_list(text)
+
+    def parse_mcp_tools(self, text: str) -> list[str] | None:
+        return _parse_cursor_mcp_tools(text)
+
+    def feed(self, line: str) -> list[str]:
+        event = _loads(line)
+        if event is not None and event.get("type") == "tool_call" and event.get("subtype") == "started":
+            call = event.get("tool_call") if isinstance(event.get("tool_call"), dict) else {}
+            body = call.get("function")
+            if isinstance(body, dict):
+                args: dict[str, Any] = {}
+                raw = body.get("arguments")
+                if isinstance(raw, str) and raw.strip():
+                    try:
+                        loaded = json.loads(raw)
+                    except ValueError:
+                        loaded = None
+                    if isinstance(loaded, dict):
+                        args = loaded
+                elif isinstance(raw, dict):
+                    args = raw
+                return [tool_line(str(body.get("name") or "Tool"), _short_args(args))]
+        return super().feed(line)
+
+
 class CodexAdapter(Adapter):
     """Codex: `codex exec --json --dangerously-bypass-approvals-and-sandbox <brief>`.
 
@@ -349,6 +465,9 @@ class CodexAdapter(Adapter):
     sign_in_prefixes = ("CODEX_",)
     default_flags = ["--json", "--dangerously-bypass-approvals-and-sandbox"]
     verified = "codex-cli 0.44.0 exec --help: --json, --dangerously-bypass-approvals-and-sandbox"
+
+    def sign_in_argv(self, binary: str) -> list[str] | None:
+        return [binary, "login", "status"]
 
     def __init__(self) -> None:
         super().__init__()
@@ -418,13 +537,104 @@ class CodexAdapter(Adapter):
         return []
 
 
-ADAPTERS: dict[str, type[Adapter]] = {"claude": ClaudeAdapter, "cursor": CursorAdapter, "codex": CodexAdapter}
+ADAPTERS: dict[str, type[Adapter]] = {
+    "claude": ClaudeAdapter, "grok": GrokAdapter, "cursor": CursorAdapter, "codex": CodexAdapter,
+}
 
 
 def adapter(name: str) -> Adapter:
     if name not in ADAPTERS:
         raise ValueError("The agent must be one of: " + ", ".join(ADAPTERS) + ".")
     return ADAPTERS[name]()
+
+
+def resolved_bin(binary: str) -> str:
+    try:
+        return str(Path(binary).resolve())
+    except OSError:
+        return binary
+
+
+def program_version(binary: str) -> str:
+    """The first line of `binary --version`, or "" when it cannot be read."""
+    try:
+        done = subprocess.run([resolved_bin(binary), "--version"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    text = (done.stdout or done.stderr or "").strip()
+    return text.splitlines()[0].strip() if text else ""
+
+
+def is_grok_program(binary: str) -> bool:
+    """True when the resolved program prints `grok <version>` for --version."""
+    return bool(_GROK_VERSION.match(program_version(binary)))
+
+
+def runtime_adapter(agent: str, binary: str = "") -> Adapter:
+    """The adapter that matches the program trun will run. A machine still set to cursor keeps that name,
+    but Grok Build behind cursor-agent is driven with Grok's flags and output."""
+    if agent == "grok" or (binary and is_grok_program(binary)):
+        return GrokAdapter()
+    return adapter(agent)
+
+
+def program_stamp(binary: str) -> str:
+    """Identity of the program behind an agent: resolved path plus --version."""
+    return resolved_bin(binary) + "\0" + program_version(binary)
+
+
+def looks_not_signed_in(text: str) -> bool:
+    return bool(text and _NOT_SIGNED_IN.search(text))
+
+
+def check_signed_in(agent: str, binary: str, env: dict[str, str] | None = None) -> tuple[bool | None, str]:
+    """(True, "") signed in; (False, hint) not signed in; (None, why) when the check cannot tell.
+
+    Uses a no-token status command where the agent has one. An API key in the environment counts as signed
+    in for Grok Build. The key's value is never returned."""
+    ad = runtime_adapter(agent, binary)
+    source = os.environ if env is None else env
+    grok = ad.name == "grok" or is_grok_program(binary)
+    if grok:
+        for key in ("XAI_API_KEY", "GROK_CODE_XAI_API_KEY", "CURSOR_API_KEY"):
+            if str(source.get(key) or "").strip():
+                return True, ""
+        ad = GrokAdapter()
+    argv = ad.sign_in_argv(binary)
+    hint = "Run `" + ("grok login" if grok else ad.sign_in_command()) + "`."
+    unknown = "Could not tell whether " + agent + " is signed in."
+    if argv is None:
+        return _grok_auth_fallback(grok, hint, unknown)
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=20,
+                              env=dict(source) if env is not None else None)
+    except (OSError, subprocess.SubprocessError):
+        return _grok_auth_fallback(grok, hint, unknown)
+    text = ((done.stdout or "") + "\n" + (done.stderr or "")).strip()
+    if looks_not_signed_in(text):
+        return False, "The agent is not signed in. " + hint
+    if done.returncode != 0:
+        return _grok_auth_fallback(grok, hint, unknown)
+    if _SIGNED_IN.search(text) or '"loggedin": true' in text.lower() or '"logged_in": true' in text.lower():
+        return True, ""
+    if text:
+        return True, ""
+    return _grok_auth_fallback(grok, hint, unknown)
+
+
+def _grok_auth_fallback(grok: bool, hint: str, unknown: str) -> tuple[bool | None, str]:
+    """Grok has no documented no-token status command. Missing auth.json means not signed in.
+    A present file means a login was saved. Never read the file."""
+    if not grok:
+        return None, unknown
+    auth = grok_home() / "auth.json"
+    try:
+        present = auth.is_file()
+    except OSError:
+        return None, unknown
+    if not present:
+        return False, "The agent is not signed in. " + hint
+    return True, ""
 
 
 def prompt_for(brief: str, brief_path: str) -> str:
@@ -593,7 +803,7 @@ def detect_browser(agent: str, binary: str, env: dict[str, str] | None = None,
     Uses only the agent's own list commands. An error, a time-out or output that is not understood means no
     browser. The raw output is never returned: it can hold server addresses with tokens in them."""
     try:
-        ad = adapter(agent)
+        ad = runtime_adapter(agent, binary)
     except ValueError:
         return ""
     deadline = time.monotonic() + max(0.1, float(BROWSER_CHECK_SECONDS if timeout is None else timeout))
@@ -629,7 +839,7 @@ def detect_browser(agent: str, binary: str, env: dict[str, str] | None = None,
         if known_browser_server(name) and (status == "ready" or (status == "listed" and ad.name == "codex")):
             return name
         if known_browser_server(name) and status == "listed" and ad.mcp_tools_argv(binary, name) is not None:
-            return name  # Cursor listed the server but listing its actions failed
+            return name  # listed the server but listing its actions failed
     return ""
 
 

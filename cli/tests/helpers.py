@@ -131,6 +131,12 @@ def fake_agent(bin_dir: Path, name: str, body: str) -> Path:
     return executable(bin_dir / name, f"#!{sys.executable}\n" + textwrap.dedent("""\
         import json, os, subprocess, sys, time
         args = sys.argv[1:]
+        if args == ["--version"]:
+            print("fake-agent 0")
+            sys.exit(0)
+        if args[:2] == ["auth", "status"] or args[:1] == ["status"] or args[:2] == ["login", "status"]:
+            print("Logged in")
+            sys.exit(0)
         if args[:2] == ["mcp", "list"] or args[:3] == ["mcp", "list", "--json"]:
             print("[]" if "--json" in args else "No MCP servers configured.")
             sys.exit(0)
