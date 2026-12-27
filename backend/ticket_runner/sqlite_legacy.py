@@ -289,6 +289,7 @@ def _migrate_github(db: sqlite3.Connection) -> None:
         "config_json": "TEXT NOT NULL DEFAULT ''",
         "config_error": "TEXT NOT NULL DEFAULT ''",
         "config_warnings": "TEXT NOT NULL DEFAULT ''",
+        "config_file_keys": "TEXT NOT NULL DEFAULT '[]'",
         "config_checked_at": "TEXT NOT NULL DEFAULT ''",
     })
     db.execute(

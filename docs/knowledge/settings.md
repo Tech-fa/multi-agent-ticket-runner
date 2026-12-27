@@ -81,7 +81,7 @@ Used only for a project with no GitHub repository, and to adopt an existing boar
 | `GH_TOKEN` | empty | Token the legacy runner's `gh` uses. [`github.py`](../../backend/ticket_runner/services/github.py) |
 | `TEST_TIMEOUT_SECONDS` | `600` | How long a legacy test command may run. [`agent.py`](../../backend/ticket_runner/services/agent.py) |
 | `WORK_ITEMS_PATH` | `<app root>/work-items.json` | Import file for the legacy import command. [`workitems.py`](../../backend/ticket_runner/services/workitems.py) |
-| `PROJECT_SKILL_PATH` | `.cursor/skills/project/SKILL.md` | Legacy project skill path. [`workitems.py`](../../backend/ticket_runner/services/workitems.py) |
+| `PROJECT_SKILL_PATH` | empty | Legacy project skill path. Empty: the check is off. `none` also turns it off. A project that saved the old path still uses it. [`workitems.py`](../../backend/ticket_runner/services/workitems.py) |
 | `TICKET_RUNNER_CLI` | venv `ticket-runner` | Command a legacy agent runs for report. [`config.py`](../../backend/ticket_runner/config.py) |
 | `SKIP_PR_VERIFY` | empty | `1`: skip pull request checks on the legacy report command. [`report_cli.py`](../../backend/ticket_runner/report_cli.py) |
 | `CURSOR_CHATS_DIR` | empty | Cursor chat folder for the legacy watchdog. [`watchdog.py`](../../backend/ticket_runner/services/watchdog.py) |
@@ -143,7 +143,7 @@ These are read by the image and release scripts, not by the running server.
 
 The file sits at the repository root and is changed through pull requests. Unknown keys are refused. A missing file means the defaults. An invalid file is shown on the project's GitHub panel and the project hands out no jobs. [`project_config.py`](../../backend/ticket_runner/services/project_config.py), [`jobs.py` `project_takes_jobs`](../../backend/ticket_runner/services/jobs.py)
 
-This repository has no `ticket-runner.yml`. The defaults apply: read `AGENTS.md`, no setup, no test command (the agent names its own).
+This repository has no `ticket-runner.yml`. The defaults apply: read `AGENTS.md` and `docs/knowledge/README.md`, no setup, no test command (the agent takes it from `AGENTS.md`). Commands that `trun` runs have no server default.
 
 | Key | Default | Effect |
 | --- | --- | --- |
@@ -152,7 +152,7 @@ This repository has no `ticket-runner.yml`. The defaults apply: read `AGENTS.md`
 | `requires` | `[]` | Tools `trun` checks (`git`, or `node >= 20`). A missing tool: the job is released and the project skipped. [`cli/trun_cli/projconf.py`](../../cli/trun_cli/projconf.py) |
 | `skills.always` | `["AGENTS.md"]` | Files the agent always reads. A path ending in `/` is every `.md` file under it. Named in the brief. [`briefs.py` `skills_block`](../../backend/ticket_runner/services/briefs.py) |
 | `skills.when_relevant` | `[]` | Files the agent reads when the work touches them. Named in the brief. |
-| `knowledge` | `docs/knowledge/` | Folder of Markdown pages the board shows on the Knowledge tab. Only `.md` files inside it. At most 50 files of 200 KB each. [`knowledge.py`](../../backend/ticket_runner/services/knowledge.py), [board.md](board.md) |
+| `knowledge` | unset | Folder or file of Markdown pages. Unset: `docs/knowledge/` when that folder is on the base branch, otherwise off. `false` turns it off. A path already saved in a file stays valid. Only `.md` files. At most 50 files of 200 KB each. [`project_config.py` `resolve_knowledge`](../../backend/ticket_runner/services/project_config.py), [`knowledge.py`](../../backend/ticket_runner/services/knowledge.py), [board.md](board.md) |
 | `setup` | `[]` | Commands `trun` runs before the agent. [`cli/trun_cli/jobrun.py`](../../cli/trun_cli/jobrun.py) |
 | `test` | unset | Test command named in the brief. Unset: the brief says the agent names its own. [`briefs.py`](../../backend/ticket_runner/services/briefs.py) |
 | `build` | `[]` | Stored. `trun` reads the list and does not run it. [`cli/trun_cli/projconf.py`](../../cli/trun_cli/projconf.py) |

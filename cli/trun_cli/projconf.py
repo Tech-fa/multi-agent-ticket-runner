@@ -3,8 +3,8 @@
 The schema is the server's (backend services/project_config.py); this is a small local reader of the fields
 trun uses around the agent: requires, setup, services, cleanup, test. Commands always come from
 origin/<base>, never from the checked-out branch: a pull request must not choose what runs on the
-reviewer's machine. The server already refuses work for a project whose file is invalid, so here a
-problem only falls back to the job's own copy of the config.
+reviewer's machine. Defaults other than commands come from the job. The server never supplies commands
+that trun runs. When the file cannot be read, those other fields fall back to the job's copy and commands stay empty.
 """
 
 from __future__ import annotations
@@ -55,14 +55,18 @@ def _list(value: Any) -> list[str]:
     raise ValueError("must be a list of commands")
 
 
+def _empty_commands() -> dict:
+    return {"setup": [], "services": {"up": None, "down": None}, "cleanup": []}
+
+
 def normalise(data: dict) -> dict:
-    """The fields trun uses, in the server's normalised shape. Raises ValueError."""
+    """The fields trun uses. Defaults come from the job, not from a second copy here. Raises ValueError."""
     if not isinstance(data, dict):
         raise ValueError("the file must be a mapping of fields")
     services = data.get("services") or {}
     if not isinstance(services, dict):
         raise ValueError("services must be a mapping with up and down")
-    review = data.get("review") or {}
+    review = data.get("review") if isinstance(data.get("review"), dict) else {}
     requires = data.get("requires") or []
     if not isinstance(requires, list):
         raise ValueError("requires must be a list")
@@ -73,18 +77,63 @@ def normalise(data: dict) -> dict:
         "build": _list(data.get("build")),
         "services": {"up": services.get("up"), "down": services.get("down")},
         "cleanup": _list(data.get("cleanup")),
-        "review": {"merge_method": str((review or {}).get("merge_method") or "merge")},
+        "review": {"merge_method": str(review.get("merge_method") or "merge")},
         "skills": data.get("skills") or {},
         "pull_request": data.get("pull_request") or {},
+        "knowledge": data.get("knowledge"),
     }
 
 
 def from_job(job_config: Any) -> dict:
+    """The job's already-normalised config. Commands are cleared: they come only from the clone's file."""
     data = job_config if isinstance(job_config, dict) else {}
     try:
-        return normalise(data)
+        cfg = normalise(data)
     except ValueError:
-        return normalise({})
+        cfg = normalise({})
+    cfg.update(_empty_commands())
+    return cfg
+
+
+def overlay_file(job: dict, data: dict) -> dict:
+    """Job defaults, with each key the file names replaced. Commands come only from the file."""
+    if not isinstance(data, dict):
+        raise ValueError("the file must be a mapping of fields")
+    out = dict(job)
+    if "requires" in data:
+        requires = data.get("requires") or []
+        if not isinstance(requires, list):
+            raise ValueError("requires must be a list")
+        out["requires"] = [parse_requirement(r) for r in requires]
+    if "test" in data:
+        out["test"] = None if data.get("test") is None else str(data["test"])
+    if "build" in data:
+        out["build"] = _list(data.get("build"))
+    if "skills" in data:
+        out["skills"] = data.get("skills") or {}
+    if "pull_request" in data:
+        out["pull_request"] = data.get("pull_request") or {}
+    if "review" in data:
+        review = data.get("review") if isinstance(data.get("review"), dict) else {}
+        current = dict(out.get("review") or {})
+        if "merge_method" in review:
+            current["merge_method"] = str(review.get("merge_method") or "merge")
+        if "user_test" in review:
+            current["user_test"] = review.get("user_test")
+        out["review"] = current
+    if "knowledge" in data:
+        out["knowledge"] = data.get("knowledge")
+    # Commands: only from the file, never from the server's job copy.
+    out["setup"] = _list(data.get("setup")) if "setup" in data else []
+    if "services" in data:
+        services = data.get("services") or {}
+        if not isinstance(services, dict):
+            raise ValueError("services must be a mapping with up and down")
+        out["services"] = {"up": services.get("up"), "down": services.get("down")}
+    else:
+        out["services"] = {"up": None, "down": None}
+    out["cleanup"] = _list(data.get("cleanup")) if "cleanup" in data else []
+    return out
 
 
 def _git_show(repo: Path, spec: str) -> bytes | None:
@@ -105,7 +154,7 @@ def read(repo: Path, job_config: Any, base: str) -> tuple[dict, str]:
         return from_job(job_config), ""
     try:
         data = yaml.safe_load(raw.decode("utf-8")) or {}
-        return normalise(data), ""
+        return overlay_file(from_job(job_config), data if isinstance(data, dict) else {}), ""
     except (UnicodeDecodeError, yaml.YAMLError, ValueError) as e:
         return from_job(job_config), f"{CONFIG_FILE} in the clone could not be read ({e}); using the server's copy."
 

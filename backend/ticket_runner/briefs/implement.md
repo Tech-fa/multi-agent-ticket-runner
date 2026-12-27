@@ -11,6 +11,8 @@ ${blocks}
 
 ${skills}
 
+${knowledge}
+
 ${design}
 ${codeowners}
 ${rules}

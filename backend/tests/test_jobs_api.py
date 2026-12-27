@@ -69,7 +69,7 @@ def test_next_heartbeat_log_and_chat(client, shop):
 def test_report_done_through_the_api_and_release(client, shop):
     a = shop["alice"]["h"]
     job = client.post("/api/jobs/next", json={"machine": "mbp", "agent": "claude"}, headers=a).json()
-    shop["fake"].routes.update(pr_routes(pr_obj(body="## Testing\n\n`npm test`\n"), files=[{"filename": "x.py", "status": "added"}],
+    shop["fake"].routes.update(pr_routes(pr_obj(body="## Testing\n\n`npm test`\n\n## Knowledge\n\nNo behaviour changed.\n"), files=[{"filename": "x.py", "status": "added"}],
                                          checks=[check("test", "success")]))
     r = client.post(f"/api/jobs/{job['run_id']}/report", json={"kind": "done", "pr_urls": [PR], "test_cmd": "npm test",
                                                                "test_output": "ok", "usage": {"output_tokens": 3}}, headers=a)
@@ -271,7 +271,7 @@ def test_an_open_run_can_report_on_the_previous_cli_but_cannot_take_a_new_job(cl
     assert beat.status_code == 200, beat.text
     log = client.post(f"/api/jobs/{job['run_id']}/log", json={"lines": ["still uploading"]}, headers=a)
     assert log.status_code == 200, log.text
-    shop["fake"].routes.update(pr_routes(pr_obj(body="## Testing\n\n`npm test`\n"),
+    shop["fake"].routes.update(pr_routes(pr_obj(body="## Testing\n\n`npm test`\n\n## Knowledge\n\nNo behaviour changed.\n"),
                                          files=[{"filename": "x.py", "status": "added"}],
                                          checks=[check("test", "success")]))
     reported = client.post(f"/api/jobs/{job['run_id']}/report",

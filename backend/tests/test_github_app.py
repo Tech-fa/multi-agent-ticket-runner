@@ -329,9 +329,14 @@ def shop_team(client, app_env, monkeypatch):
     ah = sign_in(admin)
     r = admin.post("/api/projects", json={"name": "Shop", "key_prefix": "S", "github_repo": "acme/shop"}, headers=ah)
     pid = r.json()["project"]["id"]
-    admin.post(f"/api/projects/{pid}/documents", json={"role": "skill", "title": "Project skill",
-               "body": "Required pull request section: `## Screenshots`\nRequired build command: `npm run build`\n"
-                       "Ticket cleanup command: `pkill -f vite`\nAfter merge command: `make migrate`\n"}, headers=ah)
+    from ticket_runner.db import open_database
+    from ticket_runner.services.projects import save_project_document
+
+    db = open_database()
+    save_project_document(db, pid, 0, "skill", "Project skill",
+                          "Required pull request section: `## Screenshots`\nRequired build command: `npm run build`\n"
+                          "Ticket cleanup command: `pkill -f vite`\nAfter merge command: `make migrate`\n")
+    db.close()
     admin.put(f"/api/projects/{pid}/style", json={"style": "<html><body>style</body></html>"}, headers=ah)
     alice = new_client(client)
     alh = login_as(alice, monkeypatch, "alice", 11)
@@ -366,16 +371,13 @@ def test_export_returns_files_and_zip(shop_team):
     r = admin.get(f"/api/projects/{pid}/export")
     assert r.status_code == 200, r.text
     files = {f["path"]: f["content"] for f in r.json()["files"]}
-    assert ".agents/skills/project-skill/SKILL.md" in files
-    assert "docs/knowledge/big-picture.md" in files and files["docs/style.html"] == "<html><body>style</body></html>"
+    assert "docs/project-skill.md" in files
+    assert files["docs/style.html"] == "<html><body>style</body></html>"
     assert files["CLAUDE.md"] == "@AGENTS.md\n" and "docs/knowledge/README.md" in files
-    # The seeded runner rules (docs/skill.md) are served by the server, not exported.
-    assert not any(p.startswith(".agents/skills/ticket-skill") for p in files)
+    assert not any(p.startswith(".agents/skills/") for p in files)
     config = parse_config(files["ticket-runner.yml"])
     assert config.pull_request.required_sections == ["Screenshots"]
     assert config.build == ["npm run build"] and config.cleanup == ["pkill -f vite"] and config.after_merge == ["make migrate"]
-    assert config.skills.always == [".agents/skills/project-skill/SKILL.md"]
-    assert config.skills.when_relevant == ["docs/knowledge/big-picture.md", "docs/style.html", "docs/knowledge/README.md"]
     z = admin.get(f"/api/projects/{pid}/export", params={"format": "zip"})
     assert z.status_code == 200 and z.headers["content-type"] == "application/zip"
     assert "attachment" in z.headers["content-disposition"]
@@ -392,7 +394,7 @@ def test_export_uses_checkout_skill_as_skill_must_change(client):
 
     config = parse_config(files["ticket-runner.yml"])
     assert config.pull_request.skill_must_change == ".cursor/skills/p/SKILL.md"
-    assert config.skills.always == [".cursor/skills/p/SKILL.md"]
+    assert "ticket-runner.yml" in files
 
 
 def test_refresh_without_app_is_503(client):

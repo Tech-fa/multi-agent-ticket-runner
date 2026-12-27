@@ -286,12 +286,14 @@ async def project_create(request: Request, db: Connection = Db):
 @router.get("/{project_id}", summary="Get a project", response_model=s.ProjectDetailOut,
             description=describe(MEMBER, "The project, your role in it, its skill and knowledge documents, and its style guide."))
 def project_get(project_id: int, request: Request, db: Connection = Db):
+    from ...services.project_export import is_default_document
     from ...services.projects import list_project_documents, project_style
 
     project, role = require_project_member(db, request, project_id, remember=True)
     docs = [
         {"id": int(d["id"]), "role": str(d["role"]), "title": str(d["title"]), "body": str(d["body"]),
-         "updated_at": str(d.get("updated_at") or "")}
+         "updated_at": str(d.get("updated_at") or ""), "agents_read": False,
+         "default": is_default_document(d), "can_move": not is_default_document(d)}
         for d in list_project_documents(db, project_id)
     ]
     style = project_style(db, project_id)
@@ -474,13 +476,9 @@ def project_stop(project_id: int, request: Request, db: Connection = Db):
 @router.post("/{project_id}/documents", status_code=201, summary="Add a skill or knowledge document",
              response_model=s.DocumentSaved, openapi_extra=json_body(s.DocumentIn), description=describe(OWNER))
 async def document_add(project_id: int, request: Request, db: Connection = Db):
-    from ...services.projects import save_project_document
-
     require_web_session(request, db)
     require_project_owner(db, request, project_id)
-    body, _ = await read_body(request)
-    doc_id = save_project_document(db, project_id, 0, text(body, "role"), text(body, "title"), text(body, "body"))
-    return ok({"id": doc_id, "notice": "Saved the document."}, 201)
+    raise ValueError("Instructions and knowledge live in the repository. Agents do not read documents saved here.")
 
 
 @router.put("/{project_id}/documents/{doc_id}", summary="Change a document", response_model=s.DocumentSaved,

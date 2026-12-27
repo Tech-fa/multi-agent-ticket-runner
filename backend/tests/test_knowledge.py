@@ -62,7 +62,8 @@ def _project(db, repo=REPO) -> int:
 
 
 def test_knowledge_setting_defaults_and_refuses_a_path_outside_the_repo():
-    assert parse_config("").knowledge == "docs/knowledge/"
+    assert parse_config("").knowledge is None
+    assert parse_config("knowledge: false\n").knowledge is False
     assert parse_config("knowledge: docs/guide\n").knowledge == "docs/guide/"
     with pytest.raises(Exception):
         parse_config("knowledge: ../secret\n")

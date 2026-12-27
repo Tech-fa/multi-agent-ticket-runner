@@ -416,7 +416,7 @@ function ProjectForm({ project, checkouts = [], readOnly = false, isAdmin = fals
               <FieldHint>The checkout the agent edits.</FieldHint>
             </label>
             <label className="span-2" htmlFor="checkout-skill">Checkout skill
-              <input id="checkout-skill" placeholder=".cursor/skills/project/SKILL.md" value={fields.checkout_skill} onChange={set('checkout_skill')} />
+              <input id="checkout-skill" placeholder="AGENTS.md" value={fields.checkout_skill} onChange={set('checkout_skill')} />
               <FieldHint>A path inside that directory. Leave it empty to skip the check that the branch changes it.</FieldHint>
             </label>
             <label className="span-2" htmlFor="cypress-directory">Cypress tests directory
@@ -469,7 +469,7 @@ function CheckoutForm({ project, checkouts }: { project: Project; checkouts: Pro
               <FieldHint>The checkout the agent edits.</FieldHint>
             </label>
             <label className="span-2" htmlFor="checkout-skill">Checkout skill
-              <input id="checkout-skill" placeholder=".cursor/skills/project/SKILL.md" value={fields.checkout_skill} onChange={set('checkout_skill')} />
+              <input id="checkout-skill" placeholder="AGENTS.md" value={fields.checkout_skill} onChange={set('checkout_skill')} />
               <FieldHint>A path inside that directory. Leave it empty to skip the check that the branch changes it.</FieldHint>
             </label>
             <label className="span-2" htmlFor="cypress-directory">Cypress tests directory
@@ -618,11 +618,16 @@ function GitHubPanel({ projectId, canEdit }: { projectId: number; canEdit: boole
               <h3>ticket-runner.yml</h3>
               <p className="hint">
                 Last checked: {when(data.config.checked_at)}
-                {data.config.sha !== '' ? ' · blob ' + data.config.sha.slice(0, 10) : ' · no file in the repository, so the defaults apply'}
+                {data.config.sha !== '' ? ' · blob ' + data.config.sha.slice(0, 10) : ''}
               </p>
+              {data.config.defaults && data.config.error === '' && (
+                <p className="hint">Using ticket runner&apos;s defaults</p>
+              )}
               {data.config.error !== '' && <pre className="evidence config-error" role="alert">{data.config.error}</pre>}
               {data.config.warnings.map((w) => <p key={w} className="hint">{w}</p>)}
-              {data.config.json !== null && <pre className="evidence">{JSON.stringify(data.config.json, null, 2)}</pre>}
+              {data.config.json !== null && (
+                <ConfigInEffect config={data.config.json} fromFile={data.config.from_file ?? []} />
+              )}
               {canEdit && (
                 <p><button type="button" className="secondary" disabled={busy} onClick={() => void run(() => api.post(`/api/projects/${projectId}/github/refresh`))}>Refresh</button></p>
               )}
@@ -643,6 +648,21 @@ function GitHubPanel({ projectId, canEdit }: { projectId: number; canEdit: boole
         </>
       )}
     </section>
+  )
+}
+
+function ConfigInEffect({ config, fromFile }: { config: Record<string, unknown>; fromFile: string[] }) {
+  const named = new Set(fromFile)
+  return (
+    <ul className="skill-list">
+      {Object.entries(config).map(([key, value]) => (
+        <li key={key}>
+          <code>{key}</code>
+          <span className="hint"> {named.has(key) ? 'from the file' : 'default'}</span>
+          <pre className="evidence">{JSON.stringify(value, null, 2)}</pre>
+        </li>
+      ))}
+    </ul>
   )
 }
 
@@ -675,7 +695,7 @@ function ExportPanel({ projectId }: { projectId: number }) {
   return (
     <section className="editor" id="export">
       <h2>Export to repo</h2>
-      <p className="hint">The skills, knowledge hub and style page held here, as files to add to the repository, plus a first ticket-runner.yml built from these settings. The server does not commit them: put them in a pull request (a later <code>trun export</code> does this).</p>
+      <p className="hint">The knowledge layout, saved documents that differ from the defaults, and <code>ticket-runner.yml</code> only when a setting differs. The server does not commit them: put them in a pull request (<code>trun export</code> does this, and never overwrites a file).</p>
       <p>
         <a className="button-link" href={`/api/projects/${projectId}/export?format=zip`} download>Download zip</a>{' '}
         <button type="button" className="secondary" disabled={busy} onClick={() => void preview()}>Preview files</button>
@@ -691,86 +711,52 @@ function ExportPanel({ projectId }: { projectId: number }) {
 }
 
 function Documents({ projectId, documents, readOnly }: { projectId: number; documents: ProjectDocument[]; readOnly: boolean }) {
+  const github = useQuery({
+    queryKey: ['project-github', projectId],
+    queryFn: () => api.get<GitHubView>(`/api/projects/${projectId}/github`),
+    refetchOnWindowFocus: false,
+  })
+  const repo = github.data?.github_repo ?? ''
+  const branch = github.data?.base_branch || 'main'
   return (
     <section className="editor" id="documents">
       <h2>Agent instructions</h2>
       <ReadOnlyNote show={readOnly} />
-      <p className="hint">Skills are instructions the agent follows. Knowledge is what the agent reads so it understands the project. Both are saved with the project and handed to the agent as files.</p>
-      {documents.length === 0 && <p className="hint">No documents yet.</p>}
-      {readOnly
-        ? documents.map((doc) => (
-            <details key={doc.id} className="spec">
-              <summary>{doc.title} <span className="hint">({doc.role === 'skill' ? 'Skill' : 'Knowledge'})</span></summary>
-              <pre className="evidence">{doc.body}</pre>
-            </details>
-          ))
-        : documents.map((doc) => <DocumentForm key={doc.id} projectId={projectId} doc={doc} />)}
-      {!readOnly && (
-        <>
-          <h2>Add a document</h2>
-          <DocumentForm key={'new' + documents.length} projectId={projectId} />
-        </>
-      )}
+      <p className="hint">The repository is the one place for instructions and knowledge. Agents read the files below from the base branch. Documents saved on this page are not handed to them.</p>
+      <h3>Files agents read</h3>
+      {github.isPending && <p className="hint">Loading…</p>}
+      {github.data && github.data.skills.length === 0 && <p className="hint">No skill files found.</p>}
+      <ul className="skill-list">
+        {(github.data?.skills ?? []).map((s) => (
+          <li key={s.path}>
+            <code>{s.path}</code>
+            <span className="hint"> {s.kind === 'always' ? 'always' : 'when relevant'}</span>
+            {repo !== '' && (
+              <>
+                {' '}
+                <a href={'https://github.com/' + repo + '/edit/' + encodeURIComponent(branch) + '/' + s.path.split('/').map(encodeURIComponent).join('/')} target="_blank" rel="noopener noreferrer">Edit on GitHub</a>
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
+      <h3>Saved on the server</h3>
+      {documents.length === 0 && <p className="hint">No saved documents.</p>}
+      {documents.map((doc) => (
+        <details key={doc.id} className="spec">
+          <summary>
+            {doc.title} <span className="hint">({doc.role === 'skill' ? 'Skill' : 'Knowledge'}) · Agents do not read this</span>
+          </summary>
+          <pre className="evidence">{doc.body}</pre>
+          {doc.can_move && (
+            <p className="hint">
+              This differs from the default the server used to create. <code>trun export --project {projectId}</code> puts it
+              {doc.role === 'knowledge' ? ' under docs/knowledge/' : " in AGENTS.md's linked pages"}.
+            </p>
+          )}
+        </details>
+      ))}
     </section>
-  )
-}
-
-function DocumentForm({ projectId, doc }: { projectId: number; doc?: ProjectDocument }) {
-  const [title, setTitle] = useState(doc?.title ?? '')
-  const [role, setRole] = useState<string>(doc?.role ?? 'skill')
-  const [body, setBody] = useState(doc?.body ?? '')
-  const [confirmDelete, setConfirmDelete] = useState(false)
-  const { run, busy } = useRun()
-  const flash = useFlash()
-  const client = useQueryClient()
-  const id = doc ? String(doc.id) : 'new'
-
-  function save(event: FormEvent) {
-    event.preventDefault()
-    const payload = { title, role, body }
-    void run(() => (doc ? api.put(`/api/projects/${projectId}/documents/${doc.id}`, payload) : api.post(`/api/projects/${projectId}/documents`, payload)))
-  }
-
-  return (
-    <>
-      <form className={doc ? 'edit doc' : 'edit'} onSubmit={save}>
-        <div className="editor-grid">
-          <label htmlFor={'title-' + id}>Title
-            <input id={'title-' + id} maxLength={120} required value={title} onChange={(e) => setTitle(e.target.value)} />
-          </label>
-          <label htmlFor={'role-' + id}>Kind
-            <select id={'role-' + id} value={role} onChange={(e) => setRole(e.target.value)}>
-              <option value="skill">Skill</option>
-              <option value="knowledge">Knowledge</option>
-            </select>
-            <FieldHint>{role === 'skill' ? 'A skill is an instruction the agent follows.' : 'Knowledge is what the agent reads so it understands the project.'}</FieldHint>
-          </label>
-          <label className="span-2" htmlFor={'body-' + id}>Text
-            <textarea id={'body-' + id} rows={doc ? 12 : 8} value={body} onChange={(e) => setBody(e.target.value)} />
-          </label>
-        </div>
-        <button type="submit" disabled={busy}>{doc ? 'Save document' : 'Add document'}</button>
-      </form>
-      {doc && (
-        <p className="delete">
-          <button type="button" className="danger" disabled={busy} onClick={() => setConfirmDelete(true)}>Delete document</button>
-        </p>
-      )}
-      {doc && confirmDelete && (
-        <ConfirmDialog
-          title={`Delete ${doc.title}?`}
-          confirmLabel="Delete document"
-          onClose={() => setConfirmDelete(false)}
-          onConfirm={async () => {
-            const result = await api.del<{ notice: string }>(`/api/projects/${projectId}/documents/${doc.id}`, { confirm: 'yes' })
-            flash.showNotice(result.notice)
-            await client.invalidateQueries()
-          }}
-        >
-          <p><strong>{doc.title}</strong> will be deleted. Agents will no longer read it.</p>
-        </ConfirmDialog>
-      )}
-    </>
   )
 }
 

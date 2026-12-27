@@ -812,7 +812,7 @@ def requirement_coverage(catalogue: dict, tickets: list[dict]) -> dict[str, dict
 
 def project_skill_path() -> str:
     """The project skill path inside the checkout, or '' when the check is off (PROJECT_SKILL_PATH=none)."""
-    value = env_value("PROJECT_SKILL_PATH", ".cursor/skills/project/SKILL.md")
+    value = env_value("PROJECT_SKILL_PATH", "")
     return "" if coerce.lower(value) == "none" else value.lstrip("/")
 
 

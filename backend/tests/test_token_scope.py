@@ -97,7 +97,6 @@ def test_rule1_routes_refuse_a_token_and_accept_a_session(client, monkeypatch):
         (cli.post, f"/api/admin/requests/{req}/approve", admin, {"json": {}}),
         (cli.post, f"/api/admin/requests/{req}/reject", admin, {"json": {}}),
         (cli.post, "/api/projects", admin, {"json": {"name": "Nope", "key_prefix": "N"}}),
-        (cli.get, f"/api/projects/{pid}/export", owner, {}),
     ]
     for method, path, headers, kwargs in refused:
         r = method(path, headers=headers, **kwargs)
@@ -123,10 +122,14 @@ def test_rule1_routes_refuse_a_token_and_accept_a_session(client, monkeypatch):
     r = cli.delete(f"/api/projects/{pid}/share-link", headers=owner)
     assert r.status_code == 403 and r.json()["error"] == BROWSER
     assert team["olive"].delete(f"/api/projects/{pid}/share-link", headers=oh).status_code == 200
-    doc = team["olive"].post(f"/api/projects/{pid}/documents",
-                             json={"role": "knowledge", "title": "K", "body": "Body"}, headers=oh)
-    assert doc.status_code == 201, doc.text
-    doc_id = doc.json()["id"]
+    refused_add = team["olive"].post(f"/api/projects/{pid}/documents",
+                                     json={"role": "knowledge", "title": "K", "body": "Body"}, headers=oh)
+    assert refused_add.status_code == 400
+    from ticket_runner.services.projects import save_project_document
+
+    db = open_database()
+    doc_id = save_project_document(db, pid, 0, "knowledge", "K", "Body")
+    db.close()
     r = cli.put(f"/api/projects/{pid}/documents/{doc_id}",
                 json={"role": "knowledge", "title": "K2", "body": "Body"}, headers=owner)
     assert r.status_code == 403 and r.json()["error"] == BROWSER

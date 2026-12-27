@@ -7,7 +7,9 @@ project_skill_cache so the project tab can show them, the knowledge pages (`know
 in project_knowledge_cache so the board can show them (services/knowledge.py), and the design page (`design:`,
 default docs/design.html) in project_design_cache so the board can show it and gate work on it (services/design.py).
 
-A missing file means the defaults: read AGENTS.md, no setup, and no test command (the agent names its own).
+A missing file means the defaults: read AGENTS.md (and the knowledge README when that folder is on the
+base branch), no setup, and no test command (the agent names its own). Commands that trun runs
+(`setup`, `services`, `cleanup`, `after_merge`) have no server default: they come only from the file.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ SKILL_MAX_BYTES = 512 * 1024
 DESIGN_DEFAULT_PATH = "docs/design.html"
 DESIGN_MAX_BYTES = 1024 * 1024
 KNOWLEDGE_DEFAULT_PATH = "docs/knowledge/"
+COMMAND_KEYS = ("setup", "services", "cleanup", "after_merge")
 REQUIRE_OPS = (">=", "<=", "==", "!=", ">", "<")
 _REQUIRE_RE = re.compile(r"\s*([A-Za-z0-9][A-Za-z0-9._+-]*)\s*(?:([<>=!~^]+)\s*(\S+))?\s*")
 _VERSION_RE = re.compile(r"[0-9][0-9A-Za-z.+-]*")
@@ -150,19 +153,30 @@ class ProjectConfig(_Strict):
     review: Review = Field(default_factory=Review)
     # The project's design page: one self-contained HTML file that is the reference for every UI change.
     design: str = DESIGN_DEFAULT_PATH
-    # Folder of Markdown pages the board shows as Knowledge. Default docs/knowledge/.
-    knowledge: str = KNOWLEDGE_DEFAULT_PATH
+    # Folder or file of Markdown pages. Unset: docs/knowledge/ when that folder is on the base branch.
+    # false turns knowledge off. Existing files that set a path stay valid.
+    knowledge: bool | str | None = None
 
     @field_validator("design", mode="after")
     @classmethod
     def _design(cls, v: str) -> str:
         return _repo_path(v)
 
-    @field_validator("knowledge", mode="after")
+    @field_validator("knowledge", mode="before")
     @classmethod
-    def _knowledge(cls, v: str) -> str:
-        path = _repo_path(v[:-1] if isinstance(v, str) and v.endswith("/") else v)
-        return path + "/"
+    def _knowledge(cls, v: Any) -> Any:
+        if v is None or v is False:
+            return v
+        if v is True:
+            raise ValueError("must be a path in the repository, or false")
+        if not isinstance(v, str):
+            raise ValueError("must be a path in the repository, or false")
+        raw = v.strip()
+        folder = raw.endswith("/")
+        path = _repo_path(raw[:-1] if folder else raw)
+        if folder or not path.lower().endswith(".md"):
+            return path + "/"
+        return path
 
     @field_validator("requires", mode="before")
     @classmethod
@@ -252,6 +266,12 @@ def _message(err: dict) -> str:
 
 def parse_config(text: str) -> ProjectConfig:
     """Parse and check ticket-runner.yml. Raises ConfigError with precise messages (line and field)."""
+    config, _keys = parse_config_with_keys(text)
+    return config
+
+
+def parse_config_with_keys(text: str) -> tuple[ProjectConfig, list[str]]:
+    """parse_config, plus the top-level keys the file actually names."""
     try:
         node = yaml.compose(text, Loader=yaml.SafeLoader)
         data = yaml.load(text, Loader=yaml.SafeLoader)
@@ -269,7 +289,7 @@ def parse_config(text: str) -> ProjectConfig:
     if not isinstance(data, dict):
         raise ConfigError([{"path": "", "line": 1, "message": "the file must be a mapping of fields (version, skills, ...)"}])
     try:
-        return ProjectConfig.model_validate(data)
+        return ProjectConfig.model_validate(data), [str(k) for k in data]
     except ValidationError as e:
         errors = []
         for err in e.errors():
@@ -301,6 +321,69 @@ def default_config() -> ProjectConfig:
 def config_json(config: ProjectConfig) -> dict[str, Any]:
     """The normalised config (every field, defaults filled in)."""
     return config.model_dump(mode="json")
+
+
+def tree_paths(tree: list[dict] | None) -> set[str]:
+    return {str(e.get("path") or "") for e in (tree or []) if e.get("path")}
+
+
+def knowledge_folder_present(paths: set[str], folder: str = KNOWLEDGE_DEFAULT_PATH) -> bool:
+    prefix = folder if folder.endswith("/") else folder + "/"
+    bare = prefix.rstrip("/")
+    return any(p == bare or p.startswith(prefix) for p in paths)
+
+
+def resolve_knowledge(value: bool | str | None, paths: set[str] | None) -> bool | str:
+    """The knowledge path in effect, or False when it is off."""
+    if value is False:
+        return False
+    if isinstance(value, str) and value != "":
+        return value
+    if paths is None:
+        return False
+    return KNOWLEDGE_DEFAULT_PATH if knowledge_folder_present(paths) else False
+
+
+def apply_resolved_knowledge(config: ProjectConfig, paths: set[str] | None, named: list[str] | None = None) -> ProjectConfig:
+    """Fill knowledge from the base branch when the file left it unset, and add the default reads."""
+    named = named or []
+    data = config.model_dump()
+    data["knowledge"] = resolve_knowledge(config.knowledge, paths)
+    resolved = ProjectConfig.model_validate(data)
+    if "skills" in named:
+        return resolved
+    knowledge = resolved.knowledge
+    if not knowledge or knowledge is False:
+        return resolved
+    always = list(resolved.skills.always)
+    relevant = list(resolved.skills.when_relevant)
+    path = str(knowledge)
+    if path.lower().endswith(".md"):
+        if path not in always:
+            always.append(path)
+    else:
+        folder = path if path.endswith("/") else path + "/"
+        readme = folder + "README.md"
+        if readme not in always:
+            always.append(readme)
+        if folder not in relevant:
+            relevant.append(folder)
+    resolved.skills.always = always
+    resolved.skills.when_relevant = relevant
+    return resolved
+
+
+def knowledge_target(config: dict | ProjectConfig) -> str:
+    """The knowledge path jobs and the done check use, or '' when knowledge is off."""
+    value = config.knowledge if isinstance(config, ProjectConfig) else config.get("knowledge")
+    if value is False or value is None or value == "":
+        return ""
+    return str(value)
+
+
+def defaults_hold_no_command(config: ProjectConfig | None = None) -> bool:
+    cfg = config or default_config()
+    return cfg.setup == [] and cfg.cleanup == [] and cfg.after_merge == [] and cfg.services.up is None and cfg.services.down is None
 
 
 def skill_entries(config: ProjectConfig) -> list[tuple[str, str]]:
@@ -430,11 +513,17 @@ def refresh_project_config(db: Connection, project: dict, client: Any) -> dict[s
         db.execute("UPDATE projects SET default_branch = :b WHERE id = :id", {"b": info["default_branch"], "id": project_id})
         file = client.file_contents(installation_id, owner, name, CONFIG_FILE, ref)
         sha = file["sha"] if file else ""
+        named: list[str] = []
         try:
-            config = parse_config(file["content"]) if file else default_config()
+            if file:
+                config, named = parse_config_with_keys(file["content"])
+            else:
+                config = default_config()
         except ConfigError as e:
             store(sha, "", str(e), [])
             return {"ok": False, "error": str(e), "sha": sha, "skills": 0, "warnings": []}
+        listing = client.tree(installation_id, owner, name, ref, recursive=True)
+        config = apply_resolved_knowledge(config, tree_paths(listing.get("entries")), named)
         skills, warnings = fetch_skills(client, installation_id, owner, name, ref, config)
         from .knowledge import fetch_knowledge
 
@@ -451,12 +540,11 @@ def refresh_project_config(db: Connection, project: dict, client: Any) -> dict[s
         message = "Could not read the repository through the GitHub App: " + str(e)
         store(str(project.get("config_sha") or ""), "", message, [])
         return {"ok": False, "error": message, "sha": "", "skills": 0, "warnings": []}
-    if file is None:
-        warnings.insert(0, CONFIG_FILE + " is not in the repository yet; the defaults apply.")
     with transaction(db):
         lock_project(db, project_id)
         store(sha, json.dumps(config_json(config), separators=(",", ":")), "", warnings)
-        db.execute("UPDATE projects SET codeowners = :c WHERE id = :id", {"c": codeowners, "id": project_id})
+        db.execute("UPDATE projects SET codeowners = :c, config_file_keys = :k WHERE id = :id",
+                   {"c": codeowners, "k": json.dumps(named), "id": project_id})
         db.execute("DELETE FROM project_skill_cache WHERE project_id = :id", {"id": project_id})
         for s in skills:
             db.execute(

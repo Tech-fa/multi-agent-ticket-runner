@@ -92,6 +92,13 @@ def github_view(db: Connection, project: dict) -> dict:
         warnings = json.loads(project.get("config_warnings") or "[]")
     except ValueError:
         warnings = []
+    try:
+        from_file = json.loads(project.get("config_file_keys") or "[]")
+    except ValueError:
+        from_file = []
+    if not isinstance(from_file, list):
+        from_file = []
+    missing_file = str(project.get("config_sha") or "") == "" and str(project.get("github_repo") or "") != ""
     return {
         "github_repo": str(project.get("github_repo") or ""),
         "app_configured": app_configured(),
@@ -106,6 +113,8 @@ def github_view(db: Connection, project: dict) -> dict:
             "error": str(project.get("config_error") or ""),
             "warnings": warnings if isinstance(warnings, list) else [],
             "checked_at": str(project.get("config_checked_at") or ""),
+            "from_file": [str(k) for k in from_file],
+            "defaults": missing_file and str(project.get("config_error") or "") == "",
         },
         "design": design_state(db, project),
         "skills": [{"path": s["path"], "kind": s["kind"], "size": int(s["size"]), "sha": s["sha"]}
@@ -154,11 +163,10 @@ def project_knowledge_list(project_id: int, request: Request, db: Connection = D
             description=describe(MEMBER, "The cached Markdown of one page. A path outside the knowledge folder is refused."))
 def project_knowledge_get(project_id: int, path: str, request: Request, db: Connection = Db):
     from ...services.knowledge import cached_page, folder_of, knowledge_view, resolve_page_path
-    from ...services.project_config import default_config
 
     project, _ = require_project_member(db, request, project_id)
     view = knowledge_view(db, project)
-    folder = folder_of(str(view.get("folder") or default_config().knowledge))
+    folder = folder_of(view.get("folder") or "")
     resolved = resolve_page_path(path, folder)
     if resolved is None:
         raise ApiError(400, "That path is outside the knowledge folder.")
@@ -230,7 +238,6 @@ def project_export(project_id: int, request: Request, format: str = "", db: Conn
     """The files to add to the repository: {files: [{path, content}]}, or a zip with ?format=zip."""
     from ...services.project_export import export_files, export_zip
 
-    require_web_session(request, db)
     project, _ = require_project_owner(db, request, project_id)
     files = export_files(db, project)
     if format == "zip":

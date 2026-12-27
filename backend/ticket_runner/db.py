@@ -515,6 +515,7 @@ TABLES: dict[str, str] = {
         config_json TEXT NOT NULL DEFAULT '',
         config_error TEXT NOT NULL DEFAULT '',
         config_warnings TEXT NOT NULL DEFAULT '',
+        config_file_keys TEXT NOT NULL DEFAULT '[]',
         config_checked_at TEXT NOT NULL DEFAULT '',
         knowledge_commit TEXT NOT NULL DEFAULT '',
         knowledge_warnings TEXT NOT NULL DEFAULT '',

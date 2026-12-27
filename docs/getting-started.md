@@ -119,10 +119,11 @@ before anything is created.
   `cypress_directory` are legacy (projects the server's own agent runs from a local checkout); leave them out.
   Change settings later with `PUT /api/projects/1` (owner; a field left out keeps its value).
 
-## 5. Add a ticket-runner.yml
+## 5. Optional: a ticket-runner.yml
 
-The repository's `ticket-runner.yml` tells `trun` how to set up, test and merge. Every field is optional; a
-minimal one:
+Most projects need no `ticket-runner.yml`. The server's defaults apply: agents read `AGENTS.md` and, when that folder is on the base branch, `docs/knowledge/README.md`; there is no setup command; the agent takes the test and build commands from `AGENTS.md`; the merge method is `merge`. A change of a default reaches every project without a change in any repository.
+
+Add the file only for what differs. A key it does not name keeps the default. Commands that `trun` runs (`setup`, `services`, `cleanup`, `after_merge`) come only from this file on the base branch, never from the server. A minimal file:
 
 ```yaml
 version: 1
@@ -144,9 +145,8 @@ service). A project with no commands needs no approval.
 
 Commit it to the base branch. The server reads it on the next push (webhook) or when an owner refreshes:
 
-- **Web:** *Settings → GitHub* shows the file it read, or the line with an error, and *Refresh*. When the repository has no `AGENTS.md` or no `docs/knowledge/`, the Knowledge tab and the GitHub panel say *Agents have no description of this project*. An owner can add the ticket that writes them.
-- **trun:** `trun export --project 1` opens a pull request that adds a first `ticket-runner.yml` (and the project's
-  skills and docs) to the repository.
+- **Web:** *Settings → GitHub* shows the settings in effect. When there is no file it says *Using ticket runner's defaults*, with no error. Keys that come from the file are marked. *Refresh* reads again. When the repository has no `AGENTS.md` or no `docs/knowledge/`, the Knowledge tab and the GitHub panel say *Agents have no description of this project*. An owner can add the ticket that writes them.
+- **trun:** `trun export --project 1` opens a pull request that adds `AGENTS.md`, `CLAUDE.md` and `docs/knowledge/` when they are missing, and never overwrites a file. It writes `ticket-runner.yml` only when a saved setting differs from the defaults.
 - **curl:**
 
   ```sh
@@ -263,7 +263,7 @@ directly; step 12 exports one.
 
 ## 8. Start the project
 
-Jobs are handed out only for a started project (with the App installed and a valid `ticket-runner.yml`).
+Jobs are handed out for a project with the App installed and a valid `ticket-runner.yml`, or no file (the defaults).
 
 - **Web:** *Board → Start*.
 - **trun:** not needed: a one-off owner decision, made in the web app or through the API (an agent can do it
