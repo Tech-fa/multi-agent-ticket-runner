@@ -277,3 +277,19 @@ def test_an_open_run_can_report_on_the_previous_cli_but_cannot_take_a_new_job(cl
     reported = client.post(f"/api/jobs/{job['run_id']}/report",
                            json={"kind": "done", "pr_urls": [PR], "test_cmd": "npm test"}, headers=a)
     assert reported.status_code == 200, reported.text
+
+
+def test_custom_agent_name_is_stored_and_shown(client, shop):
+    """Custom agent names are accepted and treated as untrusted text."""
+    a = shop["alice"]["h"]
+    r = client.post("/api/jobs/next", json={"machine": "mbp", "agent": "my-agent"}, headers=a)
+    assert r.status_code == 200, r.text
+    board = client.get(f"/api/projects/{shop['pid']}/board", headers=a).json()
+    assert any(item["agent"] == "my-agent" for item in board["agents"]["agents"])
+    runs = client.get("/api/tickets/S-1/runs", headers=a).json()["runs"]
+    assert any(row["agent"] == "my-agent" for row in runs)
+    # Presence still records a custom name when no job is free. HTML is stored as text.
+    idle = client.post("/api/jobs/next", json={"machine": "box", "agent": "<b>x</b>"}, headers=shop["bob"]["h"])
+    assert idle.status_code == 204, idle.text
+    board = client.get(f"/api/projects/{shop['pid']}/board", headers=a).json()
+    assert any(item["agent"] == "<b>x</b>" for item in board["agents"]["agents"])

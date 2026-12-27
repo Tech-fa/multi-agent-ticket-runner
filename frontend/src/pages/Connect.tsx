@@ -43,7 +43,7 @@ export function ConnectPage() {
     <Shell section="connect">
       <main className="page">
         <h1>Connect your agent</h1>
-        <p className="lede">Your agent runs on your machine. When the App may write, jobs use a short-lived token for that repository; otherwise they use your own GitHub login. Pick the agent you use, then run the commands below.</p>
+        <p className="lede">Your agent runs on your machine. When the App may write, jobs use a short-lived token for that repository; otherwise they use your own GitHub login. Pick Claude Code, Grok Build or Codex, or add another coding agent with <code>trun agent add</code>. Then run the commands below.</p>
         {mine.isError && <p className="banner" role="alert">{messageOf(mine.error)}</p>}
         <p className={'connect-status' + (connected ? ' is-connected' : '')} role="status">
           {connected ? 'Connected' : 'Waiting for your agent...'}
@@ -82,6 +82,7 @@ export function ConnectPage() {
             ))}
           </ol>
           <p className="hint"><code>--model</code> is optional. Replace <code>NAME</code> with a model, and <code>"name"</code> with your project name.</p>
+          <p className="hint">Another coding agent that can take a prompt, work without asking, and run commands can be added with <code>trun agent add</code>, checked with <code>trun agent test</code>, then chosen. See <a href="https://github.com/Tech-fa/multi-agent-ticket-runner/blob/main/docs/custom-agents.md">custom agents</a>.</p>
         </section>
         <details className="panel other-ways">
           <summary>Other ways</summary>

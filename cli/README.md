@@ -4,7 +4,7 @@ How jobs, leases, GitHub tokens and updates behave is in [docs/knowledge/](../do
 
 The agent-side CLI of ticket-runner. `trun` signs in to a ticket-runner server, takes jobs (implement a ticket,
 review a pull request, merge an approved one, draft tickets for requirements), runs **your own** coding agent
-(Claude Code, Grok Build or Codex) on them in a temporary clone, streams the agent's output to the ticket's Log, measures the token
+(Claude Code, Grok Build, Codex, or a custom agent from [docs/custom-agents.md](../docs/custom-agents.md)) on them in a temporary clone, streams the agent's output to the ticket's Log, measures the token
 usage, and reports back. A job's GitHub token never goes to the server.
 
 The job protocol it speaks is in `docs/agents-protocol.md`; the short teammate guide is `docs/agents.md`.
@@ -70,6 +70,7 @@ repository, and the person types the command.
 trun login https://tickets.example.com   # shows a code; approve it in the browser
 trun github                              # checks gh; offers `gh auth setup-git`
 trun agent claude                        # or grok, or codex
+# or: trun agent add my-agent            # another coding agent; see docs/custom-agents.md
 trun work                                # take jobs until Ctrl-C; finds a browser tool by itself
 trun can                                 # optional: show what it found, or set desktop/mobile by hand
 ```
@@ -82,7 +83,8 @@ trun can                                 # optional: show what it found, or set 
 | `trun logout` | Revokes this machine's token on the server when it can, and forgets it locally. |
 | `trun github [--yes]` | Checks that `gh` is installed and `gh auth status` is OK, shows the GitHub login, and offers `gh auth setup-git` so plain git over https uses gh's login. |
 | `trun can [browser] [desktop] [mobile] \| --none \| --auto` | What the agent on this machine can do for a hands-on review test. A ticket can need a browser, a desktop app or a mobile simulator to be tested; its review is offered only to a machine that can. With no `can` in config.toml, `trun work` and `trun next` ask the agent which MCP servers it has (about 15 s, no prompt) and add `browser` when a connected server can open a page and click, or is a known browser server such as `chrome-devtools` or `playwright` when the actions cannot be listed. A person's `can` always wins. `--none`: none of them. `--auto`: remove `can` and find a browser again. No arguments: show the current answer and whether it was found by itself or set here. Desktop and mobile stay manual: set the whole list. |
-| `trun agent claude\|grok\|codex [--bin PATH] [--model NAME] [--review-model NAME] [--show] [--list-models] [--yes]` | Sets the default agent and checks its binary. `--model` is used for implement and draft jobs; `--review-model` for reviews (falls back to `--model`). Pass an empty value (`--model ""`) to clear. `--show` prints the command line trun uses (and a separate line for reviews when the model differs). `trun agent grok --list-models` lists Grok Build model names. The first time on a machine it shows the unattended-permissions warning (below) and asks you to confirm. A machine already set to the old Cursor agent keeps working; run `trun agent grok` to move it. |
+| `trun agent claude\|grok\|codex [--bin PATH] [--model NAME] [--review-model NAME] [--show] [--list-models] [--yes]` | Sets the default agent and checks its binary. `--model` is used for implement and draft jobs; `--review-model` for reviews (falls back to `--model`). Pass an empty value (`--model ""`) to clear. `--show` prints the command line trun uses (and a separate line for reviews when the model differs). `trun agent grok --list-models` lists Grok Build model names. The first time on a machine it shows the unattended-permissions warning (below) and asks you to confirm. A machine already set to the old Cursor agent keeps working; run `trun agent grok` to move it. `trun agent NAME` also chooses a custom agent already saved in config.toml. |
+| `trun agent add NAME` / `list` / `remove NAME` / `test [NAME]` | Add, list, remove or test a custom coding agent. Settings come only from this machine's config.toml. See [docs/custom-agents.md](../docs/custom-agents.md). |
 | `trun work [--project ID\|slug\|name] [--tickets-only\|--reviews-only] [--at-a-time N] [--once] [--keep] [--yes]` | The loop (below). Without `--project`, trun asks which project this session is for (or picks the only one). `--tickets-only` takes implementations, drafts and merges; `--reviews-only` reviews and merges. `--keep` gives each job a workspace of its own and keeps it, for debugging. `--yes` accepts the unattended-permissions warning without asking (for a service). |
 | `trun approve <project> [--yes]` / `trun approve --list` | Show a project's `requires`, `setup`, `services` and `cleanup` (and the difference from the commands already approved) and ask before they may run on this machine. `--yes` records the approval without asking, for a service setup. `--list` shows what is approved. |
 | `trun next [--project ID\|slug\|name]` | Interactive: claims one job, prepares the workspace exactly like `work`, prints the brief and the workspace path, and exits. Your own agent session does the work. When the App may write, it prints `export GH_CONFIG_DIR=…` for that job's token folder. Exit code 3 when your token budget is reached (below). |
@@ -231,7 +233,7 @@ reads the counts from that session's transcript in `~/.claude/projects/` (only t
 
 ```toml
 server = "https://tickets.example.com"
-agent = "claude"          # claude | grok | codex
+agent = "claude"          # claude | grok | codex, or a custom name added with `trun agent add`
 at_a_time = 1
 quiet_seconds = 300
 max_minutes = 60
@@ -253,6 +255,13 @@ args = []                          # extra arguments after trun's flags (do not 
 
 [agents.codex]
 flags = ["--json", "--full-auto"]  # replaces trun's default flags (see below)
+
+[agents.my-agent]         # a custom agent: docs/custom-agents.md
+command = ["my-agent", "run", "--model", "{model}", "{prompt}"]
+check = ["my-agent", "status"]
+state = ["~/.my-agent"]
+pass_env = ["MY_AGENT_API_KEY"]
+output = "text"
 ```
 
 The API token is not in this file. It is in the OS keychain (service `trun`, user = the server URL), or, when no
@@ -268,6 +277,7 @@ commands), `approved.json` (the hash of each project's approved commands, per se
 | Claude Code | `claude -p <brief> --output-format stream-json --verbose --permission-mode bypassPermissions` | each assistant message's `usage` (one count per message id), replaced by the final `result` event's `modelUsage` (every model, subagents too) or `usage`; `total_cost_usd` as the cost |
 | Grok Build | `grok -p <brief> --always-approve --trust --output-format stream-json` | the final `result` event's `usage` `{inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens}`; a failed run writes no `result` line |
 | Codex | `codex exec --json --dangerously-bypass-approvals-and-sandbox <brief>` | `turn.completed` `usage` (summed per turn), or the older `token_count` running totals. Cached tokens are counted apart: input = `input_tokens - cached_input_tokens` |
+| Custom (`output = "text"`) | the `command` list from config.toml, with `{prompt}` and `{model}` filled in, never a shell | unavailable: weekly token limits cannot count this agent. See [docs/custom-agents.md](../docs/custom-agents.md) |
 
 The flags were checked against `--help` of Claude Code 2.1.349 and codex-cli 0.44.0, and against Grok Build's
 headless guide (`stream-json`, `--always-approve`, `--trust`). The Grok Build and earlier Cursor-shaped output
