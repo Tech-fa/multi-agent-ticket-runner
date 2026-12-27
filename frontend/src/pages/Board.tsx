@@ -15,6 +15,7 @@ import { useMyAgent, useNarrow, useSession, useTitle } from '../hooks'
 import type { Board, Card, JoinRequest, ProjectAgents } from '../types'
 import { useRun } from '../useRun'
 import { useDesign } from '../design'
+import { designBannerDismissed, dismissDesignBanner } from '../designBanner'
 import { BoardColumn } from './BoardColumn'
 import { ImportDialog } from './ImportDialog'
 import { EpicDialog } from './EpicDialog'
@@ -84,8 +85,6 @@ export function BoardPage() {
   const narrow = useNarrow()
   const [activeColumn, setActiveColumn] = useState('')
   const pickedColumn = useRef(false)
-  const [searchDraft, setSearchDraft] = useState(q)
-  const qFromUrl = useRef(q)
   const [loaded, setLoaded] = useState<Record<string, Card[]>>({})
   const location = useLocation()
   const navigate = useNavigate()
@@ -180,32 +179,6 @@ export function BoardPage() {
     window.setTimeout(keepPageStill, 50)
     window.setTimeout(keepPageStill, 200)
   }, [hash, overviewReady, cardAnchorBoard, location.pathname, location.search, navigate, narrow, activeColumn, data, loadedTickets, hashColumn])
-
-  useEffect(() => {
-    if (q === qFromUrl.current) {
-      return
-    }
-    qFromUrl.current = q
-    setSearchDraft((draft) => (draft.trim() === q ? draft : q))
-  }, [q])
-
-  useEffect(() => {
-    const handle = window.setTimeout(() => {
-      const next = searchDraft.trim()
-      if (next === q) {
-        return
-      }
-      const paramsNext = new URLSearchParams(location.search)
-      if (next === '') {
-        paramsNext.delete('q')
-      } else {
-        paramsNext.set('q', next)
-      }
-      const search = paramsNext.toString()
-      navigate({ pathname: location.pathname, search: search === '' ? '' : '?' + search, hash: location.hash }, { replace: true })
-    }, 200)
-    return () => window.clearTimeout(handle)
-  }, [searchDraft, q, location.pathname, location.search, location.hash, navigate])
 
   const onColumnTickets = useCallback((status: string, tickets: Card[]) => {
     setLoaded((prev) => {
@@ -355,19 +328,24 @@ export function BoardPage() {
           )}
           <SetupNotice
             projectId={projectId}
+            userId={userId}
             missingRepo={data.project.github_repo === '' || data.directory_missing}
             missingDesign={design?.state === 'missing' && design.has_repo}
             noAgent={(data.agents?.connected ?? 0) === 0}
             canEdit={canEdit}
           />
-          {(data.agents?.connected ?? 0) > 0 && <AgentsBar agents={data.agents} />}
-          <BoardFilters
-            projectId={projectId}
-            epics={data.epics}
-            epicFilter={data.epic_filter}
-            tickets={loadedTickets.map((t) => ({ key: t.key, summary: t.summary }))}
-            onOpenTicket={(key) => setQuery({ edit: key })}
-          />
+          {((data.agents?.connected ?? 0) > 0 || data.epics.length > 0 || loadedTickets.length > 0) && (
+            <div className="board-toolbar">
+              {(data.agents?.connected ?? 0) > 0 && <AgentsBar agents={data.agents} />}
+              <BoardFilters
+                projectId={projectId}
+                epics={data.epics}
+                epicFilter={data.epic_filter}
+                tickets={loadedTickets.map((t) => ({ key: t.key, summary: t.summary }))}
+                onOpenTicket={(key) => setQuery({ edit: key })}
+              />
+            </div>
+          )}
           {design && <DesignBanner projectId={projectId} design={design} />}
           <NeedsYou
             projectId={projectId}
@@ -377,17 +355,6 @@ export function BoardPage() {
             joinRequests={canEdit ? (joinRequests.data?.requests ?? []) : []}
           />
           {data.total === 0 && <p className="lede">{canEdit ? 'No tickets yet. Use Add ticket, or import a work items file from More.' : canPropose ? 'No tickets yet. Use Propose a ticket.' : 'No tickets yet.'}</p>}
-          <form className="board-search" onSubmit={(e) => e.preventDefault()}>
-            <label htmlFor="board-search">Search tickets</label>
-            <input
-              id="board-search"
-              type="search"
-              value={searchDraft}
-              onChange={(e) => setSearchDraft(e.target.value)}
-              placeholder="Name or description"
-              autoComplete="off"
-            />
-          </form>
           {narrow && (
             <nav className="board-switch" aria-label="Columns">
               {data.columns.map((col) => (
@@ -542,13 +509,18 @@ function NeedsYou({ projectId, items, canEdit, pendingProposals, joinRequests }:
 }
 
 /** One setup problem at a time, most important first, with the button that fixes it. */
-function SetupNotice({ projectId, missingRepo, missingDesign, noAgent, canEdit }: {
+function SetupNotice({ projectId, userId, missingRepo, missingDesign, noAgent, canEdit }: {
   projectId: number
+  userId: number
   missingRepo: boolean
   missingDesign: boolean
   noAgent: boolean
   canEdit: boolean
 }) {
+  const dismissStamp = userId + '.' + projectId
+  const [dismissedStamp, setDismissedStamp] = useState('')
+  const designDismissed = dismissedStamp === dismissStamp || (userId > 0 && designBannerDismissed(userId, projectId))
+
   if (missingRepo) {
     return (
       <p className="banner setup-banner" role="status">
@@ -559,13 +531,25 @@ function SetupNotice({ projectId, missingRepo, missingDesign, noAgent, canEdit }
       </p>
     )
   }
-  if (missingDesign) {
+  if (missingDesign && !designDismissed) {
     return (
       <p className="banner setup-banner" role="status">
         This project has no design theme yet.{' '}
         {canEdit
           ? <Link className="button-link" to={`/projects/${projectId}/settings/design`}>Set up the design</Link>
           : <Link className="button-link" to={`/projects/${projectId}/settings/design`}>Propose a design</Link>}
+        <button
+          type="button"
+          className="text setup-dismiss"
+          onClick={() => {
+            if (userId > 0) {
+              dismissDesignBanner(userId, projectId)
+            }
+            setDismissedStamp(dismissStamp)
+          }}
+        >
+          Dismiss
+        </button>
       </p>
     )
   }
