@@ -375,7 +375,8 @@ for anyone writing another client. The web board shows who works on what, live.
   still running or the branch is behind, a merge job merges it later. Changes requested send it back to the author. Watch it on the board; each ticket's **Log** shows every job that ran on it (who, which machine, how it ended
   and why) and the agent's output.
 - **Stuck agents.** An agent that reports need-help hands the ticket to the next agent with its note; after three
-  stuck attempts in a row the ticket is blocked. A project owner, or the person whose agent ran it, writes what is
+  stuck attempts in a row the ticket needs human. A report marked `--needs-person` does that on the first attempt.
+  The card opens with the steps. A project owner, or the person whose agent ran it, writes what is
   missing on the card and moves it back to to do. The details stay on the ticket for every later agent and person.
 - **Budgets.** Each person limits what their own agents spend **on each project**: the most tokens per day, week
   or month (only runs on that project count). It is soft: a running job finishes, then `trun work` waits for the

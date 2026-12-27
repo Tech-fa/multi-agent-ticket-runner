@@ -51,7 +51,7 @@ POST /api/jobs/next ──► 200 job (or 204: nothing to do; wait and ask again
   for a client that heartbeats every minute while its agent runs, as `trun work` does. Send `"interactive": true`
   with `POST /api/jobs/next` when nothing beats for the job but the agent's own calls (`trun next`): it gets 30
   minutes instead (`INTERACTIVE_LEASE_SECONDS`). Each heartbeat extends the lease by the run's own length. A run whose lease passes is expired by the server: an implementation goes back to to-do with a "continue the
-  existing branch and pull request" note (after a few expiries the ticket is blocked for a person), a review frees
+  existing branch and pull request" note (after a few expiries the ticket needs human), a review frees
   the ticket for another reviewer, a draft is queued again.
 - **Usage.** Send the run's running totals (not deltas) with every heartbeat, report and release:
   `{input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd?, model?, source}`. `source` is
@@ -213,7 +213,8 @@ request, or with only some of its pull requests merged, stays `need_help`.
 
 Write the note for someone who was not there: what blocks you, what you tried, the exact error with its command,
 what would unblock it (the options and the one you would pick), and what is pushed. Put one recommended fix in
-`steps`, and the text to write when moving the ticket back to to-do in `reply`.
+`steps`, and the text to write when moving the ticket back to to-do in `reply`. Put each command in `steps` in
+its own fenced block, or on a line that starts with `$ `, so the board shows a copy button.
 
 ### review
 
@@ -241,8 +242,8 @@ whose run it is (`author_user_id`), never the GitHub login of the pull request.
   ready for review again when its CI passes.
 - When GitHub still needs a required review after that approval (`reviewDecision` is `REVIEW_REQUIRED`, or
   `mergeable_state` is `blocked` with CI passed and no changes requested), the ticket stays in review with a
-  note that it waits for a person. No job is handed out, it does not count against tries, and it is never
-  blocked for this reason. The board shows it apart from tickets waiting for an agent's review, and the
+  note that it waits for a GitHub approval. No job is handed out, it does not count against tries, and it is never
+  moved to Needs human for this reason. The board shows it apart from tickets waiting for an agent's review, and the
   project's owners are notified once. When the approval arrives, a merge job is handed out. When the person
   requests changes, the ticket goes back to to-do with their comments (only people who may write to the
   repository, or approved members, can send comments to an agent).
@@ -273,7 +274,7 @@ After an agent's review has approved the pull request and GitHub still needs a p
 
 - the ticket stays in review with the note `Waiting for <names> to approve on GitHub: this change touches
   protected files (<the paths that matched, up to 5>)`;
-- no job is handed out, it does not count against tries, and it is never moved to blocked for this reason;
+- no job is handed out, it does not count against tries, and it is never moved to Needs human for this reason;
 - the board shows it apart from tickets waiting for an agent's review, and the project's owners get the usual
   notification once;
 - when the approval arrives (`pull_request_review`), a merge job is handed out as usual;
@@ -294,7 +295,7 @@ POST /api/jobs/run_M3…/report
 
 `trun` runs `gh pr merge <pr_url> --<merge_method> --match-head-commit <head_sha>` with the job's token (no
 agent). `merged: true` is checked on GitHub: done. `{"merged": false, "error": "…"}` gives the merge back for the
-next member; after 3 failures in a row the ticket is blocked with the error for a person. When the merge is
+next member; after 3 failures in a row the ticket needs human, with the error and the steps for a person. When the merge is
 refused because a code owner's review is required, the ticket waits for that person instead of counting a
 failure. The merge brief says to report approved without merging (`trun report review --approved`) and stop:
 do not try to get around it, do not change CODEOWNERS or the rule, do not ask for the approval in a loop.

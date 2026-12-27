@@ -42,6 +42,7 @@ ${test_rule}
 A need-help note is all the next person, or the next agent, has to go on, so make it complete. Write the full
 note to a file and pass it with `--note "$(cat <file>)"`. Put the one recommended fix in `--steps` (or
 `--steps-file`): one sentence on what is blocking, then numbered steps with commands that can be copied. Put
+each command in its own fenced block, or on a line that starts with `$ `, so the board shows a copy button. Put
 the text a person should write when moving the ticket back to to-do in `--reply`. Other options go in the full
 note, not in the steps. When only a person can do the next step, pass `--needs-person` so the ticket waits
 now instead of after more agent attempts.

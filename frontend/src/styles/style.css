@@ -896,6 +896,7 @@ a.epic-link:hover { text-decoration: underline; }
 .card .note-blocked { max-height: 18rem; overflow: auto; }
 .need-help { display: grid; gap: 0.4rem; }
 .need-help .copy-command { margin: 0.35rem 0; }
+.need-help .copy-command code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .need-help-step { white-space: pre-wrap; }
 .need-help-history { margin: 0; }
 .need-help-history > summary { cursor: pointer; font-weight: 650; font-size: 0.8125rem; }
