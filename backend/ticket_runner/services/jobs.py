@@ -52,6 +52,7 @@ MERGE_RETRIES = 3
 _MERGEABILITY_ERROR = re.compile(
     r"conflict|cannot be cleanly created|mergeab(?:le|ility)[^.\n]{0,40}(?:unknown|comput|not (?:yet )?(?:known|ready))"
     r"|still (?:being )?comput|unknown mergeab", re.I)
+_CONFLICT_ERROR = re.compile(r"conflict|cannot be cleanly created", re.I)
 REVIEW_OUTCOMES = ("approved", "changes_requested", "commented_approve")
 GITHUB_TOKEN_KINDS = ("implement", "review", "merge")
 GITHUB_TOKEN_MIN_SECONDS = 300  # at most one new token per run every 5 minutes
@@ -1721,7 +1722,9 @@ def report_merge(db: Connection, user: dict, run_id: str, merged: bool, error: s
     """The result of a merge job (`gh pr merge` run by trun, no agent).
     - merged: checked through the App (every pull request of the ticket is merged) -> done;
     - not merged, with the error: the merge is released for the next member. After MERGE_RETRIES failures in a
-      row the ticket is blocked for a person with the error, so a merge that cannot work does not loop."""
+      row the ticket is blocked for a person with the error, so a merge that cannot work does not loop.
+      A conflict is re-read from GitHub whatever the stored mergeable value was; a confirmed conflict sends
+      the ticket back to rebase and does not count."""
     from .github_app import GitHubAppError
     from .github_sync import upsert_pr
     from .review import ticket_pr_list
@@ -1743,7 +1746,11 @@ def report_merge(db: Connection, user: dict, run_id: str, merged: bool, error: s
     project = _project_of(db, run)
     login = to_str(user.get("login") or "")
     stamp = _stamp(now)
-    if (not merged and to_int(run.get("mergeable_unknown") or 0) and not_ready_error(error)
+    # A conflict is re-read whatever the stored mergeable value was: it can still be true from before
+    # another pull request landed on the base branch. "Still computing" is left out of the failure count
+    # only when the merge was claimed while mergeable was unknown.
+    if (not merged and not_ready_error(error)
+            and (to_int(run.get("mergeable_unknown") or 0) or conflict_error(error))
             and _not_ready_merges(db, key, ticket) < MERGE_NOT_READY_LIMIT):
         return _merge_not_ready(db, user, run, ticket, project, error, cleaned, lookup, now)
     if not merged:
@@ -1826,6 +1833,11 @@ def not_ready_error(error: str) -> bool:
     return bool(_MERGEABILITY_ERROR.search(error or "")) and "policy" not in (error or "").lower()
 
 
+def conflict_error(error: str) -> bool:
+    """True when gh's merge error says the pull request conflicts with the base branch."""
+    return bool(_CONFLICT_ERROR.search(error or "")) and "policy" not in (error or "").lower()
+
+
 def _not_ready_merges(db: Connection, key: str, ticket: dict) -> int:
     """Merges of this ticket closed as merge_not_ready since its current approval. Past
     MERGE_NOT_READY_LIMIT a not-ready merge counts as a normal failure, so it cannot retry forever."""
@@ -1840,9 +1852,9 @@ def _not_ready_merges(db: Connection, key: str, ticket: dict) -> int:
 
 def _merge_not_ready(db: Connection, user: dict, run: dict, ticket: dict, project: dict, error: str,
                      cleaned: dict[str, Any] | None, lookup: Any, now: datetime) -> dict:
-    """A merge claimed while mergeable was unknown failed for a mergeability reason: free the merge without
-    counting a failure, then read the pull requests through the App right away. A conflict then sends the ticket
-    back to todo (evaluate_ticket); a computed mergeable=true lets the next merge job try again."""
+    """A merge failed because GitHub had not settled mergeability, or because of a conflict: free the merge
+    without counting a failure, then read the pull requests through the App right away. A conflict then sends
+    the ticket back to todo (evaluate_ticket); a computed mergeable=true lets the next merge job try again."""
     from .github_app import GitHubAppError
     from .github_sync import refresh_pr
     from .review import ticket_pr_list
@@ -1906,7 +1918,7 @@ def _mark_done(db: Connection, ticket: dict, now: datetime) -> bool:
     """Merged: the ticket is done. No local worktree to apply: the merge happened on GitHub."""
     cur = db.execute(f"""UPDATE tickets SET status = 'done', claim_boost = 0, queue_order = NULL, {CLEAR_CLAIM}, {CLEAR_REVIEWER},
                    {CLEAR_APPROVAL}, {CLEAR_OWNER_WAIT}, merge_failures = 0, updated_at = :now
-                   WHERE id = :id AND status IN ('in_review', 'todo', 'in_progress')""",
+                   WHERE id = :id AND status IN ('in_review', 'todo', 'in_progress', 'need_help')""",
                      {"now": _stamp(now), "id": int(ticket["id"])})
     return cur.rowcount == 1
 
@@ -2014,8 +2026,8 @@ def note_ignored_pr_comments(db: Connection, repo: str, number: int, comments: l
 
 def on_pr_state_changed(db: Connection, row: dict, now: datetime | None = None) -> None:
     """The CI gate and the review rules, run after every pr_state change, for each in-review ticket of that
-    pull request (and once a tick for the no-CI timeout). Idempotent: a second call with the same state
-    changes nothing."""
+    pull request (and once a tick for the no-CI timeout). A need_help ticket of that pull request becomes done
+    when every one of its pull requests is merged. Idempotent: a second call with the same state changes nothing."""
     from .review import ticket_pr_list
 
     if not row or not row.get("repo"):
@@ -2023,7 +2035,8 @@ def on_pr_state_changed(db: Connection, row: dict, now: datetime | None = None) 
     repo, number = str(row["repo"]), int(row.get("number") or 0)
     url = f"https://github.com/{repo}/pull/{number}"
     tickets = fetch_all(db, """SELECT t.* FROM tickets t JOIN projects p ON p.id = t.project_id
-                               WHERE t.status = 'in_review' AND p.github_repo <> '' AND lower(p.github_repo) = lower(:r)""",
+                               WHERE t.status IN ('in_review', 'need_help') AND p.github_repo <> ''
+                                 AND lower(p.github_repo) = lower(:r)""",
                         {"r": repo})
     for ticket in tickets:
         if url.lower() not in [u.lower().rstrip("/") for u in ticket_pr_list(to_str(ticket.get("pr_urls") or ""))]:
@@ -2032,7 +2045,8 @@ def on_pr_state_changed(db: Connection, row: dict, now: datetime | None = None) 
 
 
 def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -> str:
-    """Apply the pull request state to one in-review ticket. Returns what happened ('' for nothing)."""
+    """Apply the pull request state to one in-review ticket, or finish a need_help ticket whose pull
+    requests are all merged. Returns what happened ('' for nothing)."""
     from .github_sync import pr_state_row
     from .members import approved_logins
     from .review import merge_pr_comments, pr_comments_list, review_comments_json, ticket_pr_list
@@ -2040,7 +2054,8 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
     now = _utc(now)
     stamp = _stamp(now)
     project = fetch_one(db, "SELECT * FROM projects WHERE id = :id", {"id": to_int(ticket.get("project_id") or 0)})
-    if project is None or to_str(ticket["status"]) != "in_review":
+    status = to_str(ticket.get("status") or "")
+    if project is None or status not in ("in_review", "need_help"):
         return ""
     rows: list[dict] = []
     for url in ticket_pr_list(to_str(ticket.get("pr_urls") or "")):
@@ -2055,7 +2070,8 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
     pid = int(project["id"])
     with transaction(db):
         lock_project(db, pid)
-        current = fetch_one(db, "SELECT * FROM tickets WHERE id = :id AND status = 'in_review' FOR UPDATE", {"id": int(ticket["id"])})
+        current = fetch_one(db, "SELECT * FROM tickets WHERE id = :id AND status = :s FOR UPDATE",
+                            {"id": int(ticket["id"]), "s": status})
         if current is None:
             return ""
         ticket = current
@@ -2067,6 +2083,8 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
             _close_review_run(db, ticket, "merged", now)
             log_event(db, pid, key, None, "merged", {"pr": [r["number"] for r in rows]})
             return "done"
+        if status == "need_help":
+            return ""  # still blocked: an open or partly merged pull request does not move it
         if any(str(r.get("state") or "") == "closed" and not r.get("merged") for r in rows):
             db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, blocked_from = 'in_review',
                            {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, {CLEAR_OWNER_WAIT}, queue_order = NULL, claim_boost = 0, updated_at = :now
@@ -2343,9 +2361,22 @@ def owner_wait_tick(db: Connection, now: datetime | None = None) -> str:
     return ", ".join(notes)
 
 
+def merged_need_help_tick(db: Connection, now: datetime | None = None) -> str:
+    """A need_help ticket whose pull requests were already merged becomes done, with no new webhook."""
+    notes = []
+    for ticket in fetch_all(db, """SELECT t.* FROM tickets t JOIN projects p ON p.id = t.project_id
+                                   WHERE t.status = 'need_help' AND t.pr_urls <> '' AND p.github_repo <> ''"""):
+        result = evaluate_ticket(db, ticket, now)
+        if result:
+            notes.append(str(ticket["ticket_key"]) + " " + result)
+    return ", ".join(notes)
+
+
 def tick(db: Connection, now: datetime | None = None) -> str:
-    """The worker's jobs step: expired leases, stale reviews, then the CI timeouts."""
-    bits = [b for b in (expire_leases(db, now), review_stale_tick(db, now), ci_tick(db, now), owner_wait_tick(db, now)) if b]
+    """The worker's jobs step: expired leases, stale reviews, the CI timeouts, then blocked tickets whose
+    pull requests are already merged."""
+    bits = [b for b in (expire_leases(db, now), review_stale_tick(db, now), ci_tick(db, now), owner_wait_tick(db, now),
+                        merged_need_help_tick(db, now)) if b]
     return "; ".join(bits)
 
 

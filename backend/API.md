@@ -271,7 +271,7 @@ review: {merge_method: merge|squash|rebase,     # default merge
     changes_requested}, checks: {total, pending, success, failure, names_failed, runs, urls}, comments: [{id, author,
     body, created_at, url, kind: review|inline|comment, state, bot}]}`.
     A new head sha starts with no checks. `check_suite` reads every check of the sha again through the App.
-  - Every `pr_state` change runs the CI gate for the in-review tickets of that pull request (see Jobs).
+  - Every `pr_state` change runs the CI gate for the in-review tickets of that pull request (see Jobs). A `need_help` ticket of that pull request becomes `done` when every one of its pull requests is merged.
   - Anything else: `result: "ignored"`.
 
 The worker polls as a fallback, without the App it skips this. It reads ticket-runner.yml again for every
@@ -582,7 +582,7 @@ the approval voids it: the ticket is ready for review again once its CI passes.
 | POST | `/api/jobs/{run_id}/report` | `{kind: "need_help", note}` | `{run_id, notice}`. The ticket is blocked with the note (a draft fails) |
 | POST | `/api/jobs/{run_id}/report` | `{kind: "review", outcome: "approved"\|"changes_requested"\|"commented_approve", merged?, note?}` | `{run_id, key, status, notice}`. Verified on GitHub first: 400 when it does not match. Approved but not merged: the ticket stays in review, approved at the pull request's head commit, and is not reviewed again; a merge job merges it |
 | POST | `/api/jobs/{run_id}/report` | `{kind: "draft", answer: object\|string}` | `{run_id, draft_id, status: "ready"\|"failed", error, notice}` |
-| POST | `/api/jobs/{run_id}/report` | `{kind: "merge", merged: bool, error?}` | `{run_id, key, status, notice}`. `merged: true` is checked on GitHub (every pull request of the ticket merged): done, else 400. `merged: false` releases the merge for the next member, with the error kept; after 3 failures in a row the ticket is blocked (`need_help`) with the error. Exception: when `mergeable` was unknown at claim time and the error says GitHub was still computing mergeability or found a conflict, the failure does not count (run outcome `merge_not_ready`) and the server reads the pull requests through the App right away: a conflict then sends the ticket back to to-do (rebase), otherwise the next merge job tries again. A branch-policy refusal always counts |
+| POST | `/api/jobs/{run_id}/report` | `{kind: "merge", merged: bool, error?}` | `{run_id, key, status, notice}`. `merged: true` is checked on GitHub (every pull request of the ticket merged): done, else 400. `merged: false` releases the merge for the next member, with the error kept; after 3 failures in a row the ticket is blocked (`need_help`) with the error. Exception: when `mergeable` was unknown at claim time and the error says GitHub was still computing mergeability, the failure does not count (run outcome `merge_not_ready`) and the server reads the pull requests through the App right away. When the error says there is a conflict, the server re-reads the pull requests whatever the stored `mergeable` value was; if GitHub confirms the conflict, the ticket goes back to to-do (rebase) and the failure does not count. Otherwise the next merge job tries again. A branch-policy refusal always counts |
 | GET | `/api/jobs/mine` | | `{runs: [{run_id, kind, project_id, ticket_key, draft_id, machine, agent, started_at, last_heartbeat, lease_expires_at, ended_at, outcome, usage}]}`: the caller's open runs |
 
 A run belongs to whoever took it: anyone else gets 404. A run that ended (reported, released, expired, or its
@@ -611,6 +611,7 @@ proof; CI is)".
 
 **CI gate** (every `pr_state` change, and the worker for the no-CI timeout), for in-review tickets:
 - merged: done; closed without merge: need_help;
+- a `need_help` ticket whose pull requests are all merged also becomes done, on the webhook and on the worker's jobs tick if the merge was already stored; a `need_help` ticket with an open pull request, or with only some of its pull requests merged, stays `need_help`;
 - a changes-requested review or a comment after the review started, by someone other than the author or the
   active reviewer: back to to-do, ahead of the queue, with the comments;
 - a new commit after an approval: the approval is void (and a running merge job ends); ready for review again
@@ -622,7 +623,8 @@ proof; CI is)".
 
 The worker also expires leases every tick: an implementation goes back to to-do with a "continue" note (after
 `AGENT_QUIET_RETRIES` returns it is blocked), a review frees the ticket, a merge is free for the next member, a
-draft is queued again.
+draft is queued again. The same tick marks a `need_help` ticket done when every one of its pull requests is
+already merged.
 
 ## Usage (token usage, the /usage page)
 
