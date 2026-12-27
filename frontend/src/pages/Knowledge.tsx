@@ -86,12 +86,13 @@ export function KnowledgePage() {
     : ''
 
   const folder = list.data?.folder ?? 'docs/knowledge/'
+  const empty = list.isSuccess && pages.length === 0
   const showList = !narrow || splat === ''
-  const showPage = !narrow || splat !== ''
+  const showPage = (!narrow || splat !== '') && !empty
 
   return (
     <Shell projectId={projectId} section="knowledge">
-      <div className={'knowledge' + (narrow ? ' knowledge-narrow' : '')}>
+      <div className={'knowledge' + (narrow || empty ? ' knowledge-narrow' : '')}>
         {showList && (
           <aside className="knowledge-side">
             <h1>Knowledge</h1>
@@ -148,12 +149,6 @@ export function KnowledgePage() {
           <article className="knowledge-page">
             {narrow && splat !== '' && (
               <p><Link to={`/projects/${projectId}/knowledge`}>All pages</Link></p>
-            )}
-            {pages.length === 0 && list.isSuccess && narrow && (
-              <div className="knowledge-empty">
-                <p>These pages are for members to read how the project behaves without opening GitHub: which emails go out, what each status means, and who may do what.</p>
-                <p>Add Markdown files under <code>{folder}</code>, starting with <code>README.md</code>.</p>
-              </div>
             )}
             {selected && (
               <header className="knowledge-page-head">
