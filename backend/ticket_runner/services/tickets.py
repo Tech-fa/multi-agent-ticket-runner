@@ -377,20 +377,20 @@ def ticket_columns() -> dict[str, str]:
         "in_progress": "In progress",
         "ready_for_review": "Ready for review",
         "in_review": "In review",
-        "waiting_for_owner": "Waiting for GitHub approval",
-        "human_approval": "Human approval",
         "need_help": "Needs human",
         "done": "Done",
     }
 
 
 def board_column_key(ticket: dict) -> str:
-    """The board column for a ticket (virtual columns split in_review by whether someone is reviewing)."""
+    """The board column for a ticket. Human approval, a GitHub wait, and need_help share Needs human."""
+    from .human_need import human_need_kind
+
+    if human_need_kind(ticket) != "":
+        return "need_help"
     status = trim(to_str(ticket.get("status")))
     if status != "in_review":
         return status
-    if trim(to_str(ticket.get("owner_wait_note") or "")) != "":
-        return "waiting_for_owner"
     return "in_review" if ticket.get("reviewer_user_id") is not None else "ready_for_review"
 
 
@@ -436,6 +436,27 @@ def approve_human_ticket(db: Connection, key: str) -> None:
     )
     if cur.rowcount != 1:
         raise ValueError("Only a ticket in Human approval can be approved.")
+
+
+def ask_human_changes(db: Connection, key: str, text: str, login: str = "") -> None:
+    """A person asked for changes: back to to-do with their text. The branch and pull request stay."""
+    asked = trim(text)
+    if asked == "":
+        raise ValueError("Ask for changes needs a text.")
+    row = load_ticket(db, key)
+    if row["status"] != "human_approval":
+        raise ValueError("Only a ticket waiting for approval can be sent back.")
+    note = to_str(row.get("help_note") or "")
+    who = "Changes asked by " + login if login != "" else "Changes asked"
+    note = (coerce.rtrim(note) + "\n\n" if trim(note) != "" else "") + who + ": " + asked
+    cur = db.execute(
+        """UPDATE tickets SET status = 'todo', help_note = :note, queue_order = NULL, updated_at = :now
+         WHERE ticket_key = :key AND status = 'human_approval'""",
+        {"note": note, "now": now_iso(), "key": key},
+    )
+    if cur.rowcount != 1:
+        raise ValueError("Only a ticket waiting for approval can be sent back.")
+    place_todo_ticket(db, key)
 
 
 def ticket_prefix_ok(prefix: str) -> bool:

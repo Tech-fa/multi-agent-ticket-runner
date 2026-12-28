@@ -6,7 +6,7 @@ import { Link } from 'react-router-dom'
 import { api } from '../api'
 import type { ColumnTickets, Epic } from '../types'
 
-const FILTER_COLUMNS = ['todo', 'in_progress', 'ready_for_review', 'in_review', 'waiting_for_owner', 'human_approval', 'need_help', 'done'] as const
+const FILTER_COLUMNS = ['todo', 'in_progress', 'ready_for_review', 'in_review', 'need_help', 'done'] as const
 
 export interface FilterTicket {
   key: string

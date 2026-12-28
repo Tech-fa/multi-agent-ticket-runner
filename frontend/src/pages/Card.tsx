@@ -6,6 +6,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, seg } from '../api'
 import { HelpReady } from '../components/HelpReady'
+import { HumanNeedActions, HumanNeedSummary } from '../components/HumanNeed'
 import { NeedHelp } from '../components/NeedHelp'
 import { suggestedReply } from '../helpSteps'
 import { priorityLabel } from '../priority'
@@ -214,17 +215,15 @@ export function CardView({
       )}
       {inProgress && card.claim && <JobLine who={card.claim} verb="is implementing" />}
       {card.status === 'in_review' && card.reviewer && <JobLine who={card.reviewer} verb="is reviewing" />}
-      {card.status === 'in_review' && !card.reviewer && (card.review_wait ?? '') !== '' && (
+      {card.status === 'in_review' && !card.human_need && !card.reviewer && (card.review_wait ?? '') !== '' && (
         <p className="review-wait">{card.review_wait}</p>
       )}
+      {card.human_need && <HumanNeedSummary need={card.human_need} showWho />}
       {(card.owner_wait_note ?? '') !== '' && (
         <p className="review-wait">{card.owner_wait_note}</p>
       )}
       {card.assignee && !card.claim && !card.reviewer && (
         <p className="deps" title="Assigned: this member's agent gets it first">for {card.assignee.login}</p>
-      )}
-      {card.status === 'need_help' && (card.blocked_from_label ?? '') !== '' && (
-        <p className="blocked-from">Needs human, from {card.blocked_from_label}</p>
       )}
       {card.status === 'need_help' && ((card.help_steps ?? '') !== '' || card.help_note !== '') && (
         <NeedHelp steps={card.help_steps ?? ''} note={card.help_note} compact />
@@ -232,12 +231,8 @@ export function CardView({
       {card.status === 'need_help' && card.help_ready && (
         <HelpReady ready={card.help_ready} />
       )}
-      {canEdit && card.status === 'human_approval' && (
-        <div className="requeue">
-          <button type="button" disabled={busy} onClick={() => void run(() => api.post(`/api/tickets/${seg(card.key)}/human-approve`, {}))}>Approve for review</button>
-        </div>
-      )}
-      {card.status === 'need_help' && (card.can_answer ?? canEdit) && (
+      <HumanNeedActions card={card} canEdit={canEdit} />
+      {card.human_need?.kind === 'fix_problem' && (card.can_answer ?? canEdit) && (
         <form className="requeue" onSubmit={(e) => { e.preventDefault(); void requeue() }}>
           <textarea
             id={'answer-' + card.key}
@@ -247,11 +242,8 @@ export function CardView({
             value={answer}
             onChange={(e) => setDraft(e.target.value)}
           />
-          <button type="submit" disabled={busy}>{card.help_ready ? 'Move to to-do' : 'Add details and send back to To do'}</button>
+          <button type="submit" disabled={busy}>Move to to-do</button>
         </form>
-      )}
-      {card.status === 'need_help' && !(card.can_answer ?? canEdit) && (
-        <p className="hint">Waiting for a project owner{card.blocked_for ? ' or ' + card.blocked_for.login : ''} to answer.</p>
       )}
       {card.prs.length > 0 && (
         <div className="card-foot">

@@ -1,6 +1,6 @@
 // One board column: tickets load from the server a page at a time, and scrolling down fetches the next page.
 
-import { useEffect, useRef, type DragEvent } from 'react'
+import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, messageOf } from '../api'
@@ -8,6 +8,13 @@ import type { Card, Column, ColumnTickets } from '../types'
 import { CardView } from './Card'
 
 export const TICKET_PAGE = 20
+
+const NEED_LABELS = [
+  { id: '', label: 'All' },
+  { id: 'approve_work', label: 'Approve the work' },
+  { id: 'approve_github', label: 'Approve on GitHub' },
+  { id: 'fix_problem', label: 'Fix a problem' },
+] as const
 
 interface BoardColumnProps {
   projectId: number
@@ -39,14 +46,16 @@ export function BoardColumn({
 }: BoardColumnProps) {
   const root = useRef<HTMLElement>(null)
   const sentinel = useRef<HTMLDivElement>(null)
+  const [needLabel, setNeedLabel] = useState('')
   const ticketsQuery = useInfiniteQuery({
-    queryKey: ['board-tickets', projectId, column.status, epic, q],
+    queryKey: ['board-tickets', projectId, column.status, epic, q, column.status === 'need_help' ? needLabel : ''],
     queryFn: ({ pageParam }) => api.get<ColumnTickets>(`/api/projects/${projectId}/tickets`, {
       column: column.status,
       epic,
       q,
       offset: pageParam,
       limit: TICKET_PAGE,
+      ...(column.status === 'need_help' && needLabel !== '' ? { label: needLabel } : {}),
     }),
     initialPageParam: 0,
     getNextPageParam: (last) => (last.has_more ? last.offset + last.tickets.length : undefined),
@@ -102,7 +111,20 @@ export function BoardColumn({
       onDragOver={canEdit && epic === '' && q === '' && column.status !== 'in_progress' ? (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move' } : undefined}
       onDrop={canEdit && epic === '' && q === '' && column.status !== 'in_progress' ? (e) => onDropOnColumn(e, column.status) : undefined}
     >
-      <h2><span className="status-dot" aria-hidden="true"></span><span className="column-name">{column.label}</span> <span className="count">{count}</span></h2>
+      <h2><span className="status-dot" aria-hidden="true"></span><span className="column-name">{column.label}</span> <span className="count">{column.status === 'need_help' ? column.count : count}</span></h2>
+      {column.status === 'need_help' && (
+        <div className="need-label-filter" role="group" aria-label="Filter by label">
+          {NEED_LABELS.map((item) => (
+            <button
+              key={item.id || 'all'}
+              type="button"
+              className={needLabel === item.id ? 'current' : undefined}
+              aria-pressed={needLabel === item.id}
+              onClick={() => setNeedLabel(item.id)}
+            >{item.label}</button>
+          ))}
+        </div>
+      )}
       {ticketsQuery.isError && <p className="banner" role="alert">{messageOf(ticketsQuery.error)}</p>}
       {ticketsQuery.isPending && <p className="hint">Loading tickets…</p>}
       {!ticketsQuery.isPending && tickets.length > 0 && column.status === 'todo' && (

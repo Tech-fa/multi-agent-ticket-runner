@@ -156,6 +156,17 @@ export function PublicColumns({ board, onOpen }: { board: PublicBoardData; onOpe
                 <span className="public-key">{ticket.key}</span>
                 <span className="public-title">{ticket.title}</span>
                 {ticket.priority !== '' && <span className={'chip chip-' + ticket.priority}>{priorityLabel(ticket.priority)}</span>}
+                {(ticket.label ?? '') !== '' && (
+                  <span className="public-need">
+                    <span className="human-need-label">{ticket.label}</span>
+                    {ticket.progress !== '' && <span className="human-need-progress">{ticket.progress}</span>}
+                    {ticket.action !== '' && <span>What you need to do: {ticket.action}</span>}
+                    {ticket.pr_url && (
+                      <a href={ticket.pr_url} target="_blank" rel="noopener noreferrer">Open the pull request</a>
+                    )}
+                    {ticket.next !== '' && <span>What happens next: {ticket.next}</span>}
+                  </span>
+                )}
               </>
             )
             return onOpen ? (

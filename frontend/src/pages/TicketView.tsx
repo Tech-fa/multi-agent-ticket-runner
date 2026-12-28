@@ -9,6 +9,7 @@ import { Avatar } from '../components/Shell'
 import { Dialog } from '../components/Dialog'
 import { Linkified } from '../components/Linkified'
 import { HelpReady } from '../components/HelpReady'
+import { HumanNeedActions, HumanNeedSummary } from '../components/HumanNeed'
 import { NeedHelp } from '../components/NeedHelp'
 import { suggestedReply } from '../helpSteps'
 import { statusLabel } from '../statusLabel'
@@ -131,7 +132,7 @@ function TicketBody({ card, projectId, statusByKey, glossary, canEdit }: {
     <>
       <p className="issue-summary">{card.summary}</p>
       <div className="card-meta">
-        <span className="chip">{statusText(card.status)}</span>
+        <span className="chip">{card.human_need ? 'Needs human' : statusText(card.status)}</span>
         {card.review_first && <span className="chip chip-priority" title="Review comments sent this ticket to the front of the queue">Review first</span>}
         {card.epic !== '' && (
           <Link
@@ -178,22 +179,18 @@ function TicketBody({ card, projectId, statusByKey, glossary, canEdit }: {
       {card.bug_of !== '' && <p className="deps">Bug in <Link to={`${board}#card-${encodeURIComponent(card.bug_of)}`}>{card.bug_of}</Link></p>}
       {inProgress && card.claim && <JobLine who={card.claim} verb="is implementing" />}
       {card.status === 'in_review' && card.reviewer && <JobLine who={card.reviewer} verb="is reviewing" />}
-      {card.status === 'in_review' && !card.reviewer && (card.review_wait ?? '') !== '' && <p className="review-wait">{card.review_wait}</p>}
+      {card.status === 'in_review' && !card.human_need && !card.reviewer && (card.review_wait ?? '') !== '' && <p className="review-wait">{card.review_wait}</p>}
+      {card.human_need && <HumanNeedSummary need={card.human_need} showWho />}
       {(card.owner_wait_note ?? '') !== '' && <p className="review-wait">{card.owner_wait_note}</p>}
-      {card.status === 'need_help' && (card.blocked_from_label ?? '') !== '' && (
-        <p className="blocked-from">Needs human, from {card.blocked_from_label}</p>
-      )}
       {card.status === 'need_help' && ((card.help_steps ?? '') !== '' || card.help_note !== '') && (
         <NeedHelp steps={card.help_steps ?? ''} note={card.help_note} />
       )}
       {card.status === 'need_help' && card.help_ready && (
         <HelpReady ready={card.help_ready} />
       )}
-      {card.status === 'need_help' && (card.can_answer ?? canEdit) && (
+      <HumanNeedActions card={card} canEdit={canEdit} />
+      {card.human_need?.kind === 'fix_problem' && (card.can_answer ?? canEdit) && (
         <NeedHelpAnswer card={card} />
-      )}
-      {card.status === 'need_help' && !(card.can_answer ?? canEdit) && (
-        <p className="hint">Waiting for a project owner{card.blocked_for ? ' or ' + card.blocked_for.login : ''} to answer.</p>
       )}
       {card.status !== 'need_help' && card.help_note !== '' && (
         <div className="note">
@@ -415,7 +412,7 @@ function NeedHelpAnswer({ card }: { card: Card }) {
         value={answer}
         onChange={(e) => setDraft(e.target.value)}
       />
-      <button type="submit" disabled={busy}>{card.help_ready ? 'Move to to-do' : 'Add details and send back to To do'}</button>
+      <button type="submit" disabled={busy}>Move to to-do</button>
     </form>
   )
 }
