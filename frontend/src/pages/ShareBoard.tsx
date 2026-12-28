@@ -107,6 +107,17 @@ function ShareTicketView({ ticket }: { ticket: ShareTicket }) {
         {ticket.priority !== '' && <span className={'chip chip-' + ticket.priority}>{priorityLabel(ticket.priority)}</span>}
         {ticket.epic !== '' && <span className="chip">{ticket.epic}</span>}
       </p>
+      {(ticket.label ?? '') !== '' && (
+        <div className="human-need">
+          <p className="human-need-label">{ticket.label}</p>
+          {ticket.progress !== '' && <p className="human-need-progress">{ticket.progress}</p>}
+          {ticket.action !== '' && <p>What you need to do: {ticket.action}</p>}
+          {ticket.pr_url && (
+            <p><a href={ticket.pr_url} target="_blank" rel="noopener noreferrer">Open the pull request</a></p>
+          )}
+          {ticket.next !== '' && <p>What happens next: {ticket.next}</p>}
+        </div>
+      )}
       {ticket.details !== '' && <p className="pre-line">{ticket.details}</p>}
       {ticket.goal !== '' && (
         <>

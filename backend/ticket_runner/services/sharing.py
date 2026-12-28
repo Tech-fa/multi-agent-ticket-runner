@@ -13,6 +13,7 @@ from typing import Any
 from .. import coerce
 from ..db import Connection, fetch_one
 from .projects import project_by_id
+from .human_need import public_human_fields
 from .tickets import board_column_key, list_tickets, order_column, ticket_columns
 from .workitems import list_epics, ticket_dependencies, ticket_spec
 
@@ -21,15 +22,15 @@ SHARE_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{22,64}$")
 
 PUBLIC_BOARD_FIELDS = ("name", "columns")
 PUBLIC_COLUMN_FIELDS = ("name", "count", "tickets")
-PUBLIC_TICKET_FIELDS = ("key", "title", "priority")
+PUBLIC_TICKET_FIELDS = ("key", "title", "priority", "label", "action", "next", "progress", "pr_url")
 PUBLIC_PROJECT_FIELDS = ("id", "name", "hue", "initials")
 
 SHARE_BOARD_FIELDS = ("name", "columns")
 SHARE_COLUMN_FIELDS = ("name", "count", "tickets")
-SHARE_TICKET_CARD_FIELDS = ("key", "title", "priority")
+SHARE_TICKET_CARD_FIELDS = ("key", "title", "priority", "label", "action", "next", "progress", "pr_url")
 SHARE_TICKET_FIELDS = (
     "key", "title", "details", "status", "priority", "epic", "dependencies", "goal", "scope",
-    "acceptance_criteria",
+    "acceptance_criteria", "label", "action", "next", "progress", "pr_url",
 )
 SHARE_SCOPE_FIELDS = ("in", "out")
 SHARE_CRITERION_FIELDS = ("id", "criterion", "verification", "threshold")
@@ -112,7 +113,6 @@ def share_board_out(db: Connection, project: dict) -> dict:
 
 def share_ticket_out(db: Connection, project: dict, ticket: dict) -> dict:
     spec = ticket_spec(ticket) or {}
-    status = str(ticket.get("status") or "")
     epic_id = str(ticket.get("epic") or "")
     epics = list_epics(db, int(project["id"]))
     epic_row = epics.get(epic_id) if epic_id != "" else None
@@ -133,13 +133,14 @@ def share_ticket_out(db: Connection, project: dict, ticket: dict) -> dict:
         "key": str(ticket["ticket_key"]),
         "title": str(ticket.get("summary") or ""),
         "details": str(ticket.get("description") or ""),
-        "status": "Needs human" if status == "need_help" else _status_label(ticket),
+        "status": "Needs human" if board_column_key(ticket) == "need_help" else _status_label(ticket),
         "priority": str(ticket.get("priority") or ""),
         "epic": epic_name,
         "dependencies": ticket_dependencies(ticket),
         "goal": str(spec.get("goal") or "") if isinstance(spec.get("goal"), str) else "",
         "scope": {"in": scope_in, "out": scope_out},
         "acceptance_criteria": criteria,
+        **public_human_fields(ticket),
     }
 
 
@@ -162,11 +163,15 @@ def _status_label(ticket: dict) -> str:
 
 
 def _ticket_card(ticket: dict) -> dict:
-    return {
+    from .human_need import public_human_fields
+
+    card = {
         "key": str(ticket["ticket_key"]),
         "title": str(ticket.get("summary") or ""),
         "priority": str(ticket.get("priority") or ""),
     }
+    card.update(public_human_fields(ticket))
+    return card
 
 
 def _columns(db: Connection, project: dict, ticket_fields: tuple[str, ...]) -> list[dict]:

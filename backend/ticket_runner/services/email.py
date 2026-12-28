@@ -236,11 +236,19 @@ def notify_owner_wait(db: Connection, project_id: int, ticket_key: str, summary:
         return
     name = _project_name(db, project_id)
     title = trim(summary) or ticket_key
-    text = (
-        f"{ticket_key} ({title}) on {name} waits for a person to approve on GitHub.\n\n"
-        f"{trim(note)}\n\n"
-        f"Open: {_board_ticket_url(project_id, ticket_key)}\n"
-    )
+    from .human_need import KIND_APPROVE_GITHUB, email_lines
+
+    lines = [
+        f"{ticket_key} ({title}) on {name} needs a person.",
+        "",
+        *email_lines(KIND_APPROVE_GITHUB),
+        "",
+    ]
+    if trim(note) != "":
+        lines.append(trim(note))
+        lines.append("")
+    lines.append(f"Open: {_board_ticket_url(project_id, ticket_key)}")
+    text = "\n".join(lines) + "\n"
     send_mail(to=owners, subject=f"[{name}] {ticket_key} needs a GitHub approval", text=text)
 
 
@@ -250,9 +258,12 @@ def notify_human_approval(db: Connection, project_id: int, ticket_key: str, summ
         return
     name = _project_name(db, project_id)
     title = trim(summary) or ticket_key
+    from .human_need import KIND_APPROVE_WORK, email_lines
+
     text = (
-        f"{ticket_key} ({title}) on {name} waits for human approval before agent review.\n\n"
-        f"Open: {_board_ticket_url(project_id, ticket_key)}\n"
+        f"{ticket_key} ({title}) on {name} needs a person.\n\n"
+        + "\n".join(email_lines(KIND_APPROVE_WORK))
+        + f"\n\nOpen: {_board_ticket_url(project_id, ticket_key)}\n"
     )
     send_mail(to=owners, subject=f"[{name}] {ticket_key} needs human approval", text=text)
 
@@ -314,8 +325,12 @@ def notify_ticket_need_help(db: Connection, ticket_key: str) -> None:
     steps = scrub_shared(trim(to_str(ticket.get("help_steps") or "")))
     note = scrub_shared(trim(to_str(ticket.get("help_note") or "")))
     blocking = blocking_line(steps, note)
+    from .human_need import KIND_FIX_PROBLEM, email_lines
+
     lines = [
         f"{ticket_key} ({title}) on {name} needs human.",
+        "",
+        *email_lines(KIND_FIX_PROBLEM),
         "",
     ]
     if blocking != "":

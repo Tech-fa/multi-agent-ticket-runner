@@ -1,10 +1,10 @@
-/** Words shown for a stored ticket status. `need_help` is Needs human; blocked is only a dependency wait. */
+/** Words shown for a stored ticket status. `need_help` and `human_approval` sit in Needs human. */
 export function statusLabel(status: string): string {
-  if (status === 'need_help') {
+  if (status === 'need_help' || status === 'human_approval') {
     return 'Needs human'
   }
   if (status === 'waiting_for_owner') {
-    return 'Waiting for GitHub approval'
+    return 'Needs human'
   }
   return status.replace(/_/g, ' ')
 }

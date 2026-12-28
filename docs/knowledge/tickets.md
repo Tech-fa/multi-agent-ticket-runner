@@ -1,6 +1,6 @@
 # Tickets
 
-A ticket belongs to one project. Its stored status is one of: `todo`, `in_progress`, `human_approval`, `in_review`, `need_help`, `done`. The board also shows extra columns that are not stored statuses: Ready for review, In review, and Waiting for GitHub approval, all split from `in_review`. The `need_help` column is shown as Needs human. "Blocked" means a ticket that waits for another ticket. [`tickets.py` `ticket_columns`, `board_column_key`](../../backend/ticket_runner/services/tickets.py)
+A ticket belongs to one project. Its stored status is one of: `todo`, `in_progress`, `human_approval`, `in_review`, `need_help`, `done`. The board also shows extra columns that are not stored statuses: Ready for review and In review, split from `in_review`. Tickets in `human_approval`, `need_help`, and `in_review` with a GitHub wait (`owner_wait_note`) share one column, Needs human. "Blocked" means a ticket that waits for another ticket. [`tickets.py` `ticket_columns`, `board_column_key`](../../backend/ticket_runner/services/tickets.py), [`human_need.py`](../../backend/ticket_runner/services/human_need.py)
 
 GitHub projects are worked by members' agents through `trun`. Projects with no GitHub repository still use the legacy server-run agent. [`jobs.py`](../../backend/ticket_runner/services/jobs.py), [`worker.py`](../../backend/ticket_runner/worker.py)
 
@@ -30,19 +30,19 @@ An agent holds the ticket. The ticket cannot be edited or deleted while it is in
 
 ### Human approval (`human_approval`)
 
-The work is done and waits for a person. An owner or the admin, in the browser, approves it. The ticket becomes `in_review` with CI pending. [`tickets.py` `approve_human_ticket`](../../backend/ticket_runner/services/tickets.py), [`tickets.py` router `human-approve`](../../backend/ticket_runner/api/routers/tickets.py)
+The work is done and waits for a person. The board shows it in Needs human with the label **Approve the work**. An owner or the admin, in the browser, presses **Approve** or **Ask for changes**. Approve: the ticket becomes `in_review` with CI pending, then agent review. Ask for changes needs a text; the ticket goes back to `todo` with that text for the next agent, and the branch and pull request stay. When the work is done again, the ticket returns to `human_approval`. A trun token cannot approve or ask for changes. [`tickets.py` `approve_human_ticket`, `ask_human_changes`](../../backend/ticket_runner/services/tickets.py), [`tickets.py` router `human-approve`, `human-changes`](../../backend/ticket_runner/api/routers/tickets.py)
 
 The ticket or its epic can ask for this gate. [`tickets.py` `ticket_wants_human_approval`](../../backend/ticket_runner/services/tickets.py)
 
 ### In review (`in_review`)
 
-The pull request is open. The board splits `in_review` into three columns. Awaiting CI is a chip on the card, not a fourth column: a ticket whose CI is still pending, with nobody reviewing, sits in Ready for review. [`tickets.py` `board_column_key`](../../backend/ticket_runner/services/tickets.py), [`frontend/src/pages/Board.tsx` `columnForCard`](../../frontend/src/pages/Board.tsx), [`frontend/src/pages/TicketView.tsx`](../../frontend/src/pages/TicketView.tsx)
+The pull request is open. The board splits `in_review` into Ready for review and In review, unless GitHub still needs a required review: then the ticket sits in Needs human. Awaiting CI is a chip on the card, not a fourth column: a ticket whose CI is still pending, with nobody reviewing, sits in Ready for review. [`tickets.py` `board_column_key`](../../backend/ticket_runner/services/tickets.py), [`frontend/src/pages/Board.tsx` `columnForCard`](../../frontend/src/pages/Board.tsx), [`frontend/src/pages/TicketView.tsx`](../../frontend/src/pages/TicketView.tsx)
 
 | Board column | When |
 | --- | --- |
 | Ready for review | nobody is reviewing, and GitHub is not waiting on a person |
 | In review | someone is reviewing (`reviewer_user_id` set) |
-| Waiting for GitHub approval | GitHub still needs a required review (`owner_wait_note` set) |
+| Needs human | GitHub still needs a required review (`owner_wait_note` set); the card label is **Approve on GitHub** |
 
 CI on the card: `pending`, `passed`, `failed`, or `none`. [`jobs.py`](../../backend/ticket_runner/services/jobs.py), [`frontend/src/pages/TicketView.tsx`](../../frontend/src/pages/TicketView.tsx)
 
@@ -63,13 +63,25 @@ What moves it:
 - **Review lease expired or reviewer silent** for `AGENT_QUIET_SECONDS` (default 300): the reviewer is cleared. [`jobs.py` `expire_leases`, `review_stale_tick`](../../backend/ticket_runner/services/jobs.py)
 - **Merge succeeded:** `done`. [`jobs.py` `report_merge`](../../backend/ticket_runner/services/jobs.py)
 - **Merge failed:** the merge is freed for the next member. After 3 failures in a row, `need_help`. A merge that failed because GitHub had not finished computing mergeability does not count, up to 10 such tries. A merge that failed because of a conflict is re-read from GitHub whatever the stored `mergeable` value was; if GitHub confirms the conflict, the ticket goes back to `todo` with the rebase note and the failure does not count. [`jobs.py` `report_merge`](../../backend/ticket_runner/services/jobs.py)
-- **GitHub still needs a required review** after agent approval: stays `in_review`, shown as Waiting for GitHub approval. No merge job is handed out. The ticket does not become `need_help` for this reason. [`jobs.py` `sync_owner_wait`, `mergeable_now`](../../backend/ticket_runner/services/jobs.py)
+- **GitHub still needs a required review** after agent approval: stays `in_review`, shown in Needs human as **Approve on GitHub**, with a link to the pull request. The person opens GitHub and approves it, or requests changes there. Approved: it is merged with no action on the board. Changes requested: back to `todo`, as today. No merge job is handed out while GitHub waits. The ticket does not become `need_help` for this reason. [`jobs.py` `sync_owner_wait`, `mergeable_now`](../../backend/ticket_runner/services/jobs.py)
 
 Which CI checks count: `pull_request.required_checks` in `ticket-runner.yml` when that list is non-empty; otherwise every check and commit status on the pull request. Empty checks mean "none". [`jobs.py` `ci_verdict`](../../backend/ticket_runner/services/jobs.py)
 
+### Needs human
+
+The board has one **Needs human** column. The column count is every ticket waiting for a person. Each card and ticket page shows a label, what the person does, what happens next, and how far the ticket is. The column can be filtered by label. Tickets the signed-in person can act on come first; others say who can act. Public and shared boards show the same column and the same labels, without the action buttons. [`human_need.py`](../../backend/ticket_runner/services/human_need.py), [`BoardColumn.tsx`](../../frontend/src/pages/BoardColumn.tsx), [`HumanNeed.tsx`](../../frontend/src/components/HumanNeed.tsx)
+
+| Label | Stored state | What the person does | What happens next | How far it is |
+| --- | --- | --- | --- | --- |
+| Approve the work | `human_approval` | Presses **Approve** or **Ask for changes** | Approve: CI and agent review follow. Ask for changes: back to to-do with the person's text | Work finished, not reviewed yet |
+| Approve on GitHub | `in_review` with `owner_wait_note` | Opens the pull request on GitHub and approves it, or requests changes there | Approved: it is merged without further action on the board. Changes requested: back to to-do | Reviewed, ready to merge |
+| Fix a problem | `need_help` | Follows the steps, then presses **Move to to-do** | An agent continues | The stage where the problem happened (`blocked_from`) |
+
+**Move to to-do** appears only for **Fix a problem**. The other two labels never tell the person to move the ticket.
+
 ### Needs human (`need_help`)
 
-A person must answer. The board shows this column as Needs human. The board records whether it came from implementation or from review (`blocked_from`). The latest steps are shown first; the attempt history is folded below. Each command in the steps has a copy button. The suggested reply is filled in when a person moves the ticket back to to-do, and can be edited. Steps and the note go through the same secret scrubbing. [`tickets.py` `blocked_from_status`](../../backend/ticket_runner/services/tickets.py), [`NeedHelp.tsx`](../../frontend/src/components/NeedHelp.tsx)
+A person must answer. The card label is **Fix a problem**. The board records whether it came from implementation or from review (`blocked_from`). The latest steps are shown first; the attempt history is folded below. Each command in the steps has a copy button. The suggested reply is filled in when a person moves the ticket back to to-do, and can be edited. Steps and the note go through the same secret scrubbing. [`tickets.py` `blocked_from_status`](../../backend/ticket_runner/services/tickets.py), [`NeedHelp.tsx`](../../frontend/src/components/NeedHelp.tsx)
 
 When the server itself sets `need_help` (too many lease expiries, no CI checks, a pull request closed without merging, three failed merges), it stores steps for that reason. [`need_help.py` `server_help`](../../backend/ticket_runner/services/need_help.py)
 

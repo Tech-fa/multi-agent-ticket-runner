@@ -289,7 +289,7 @@ It returns:
  checkout_problems: [{field, label, problem, message}],
  epic_filter: "" | "E01",              // unknown epics are ignored
  epics: [{id, name, description, hue, done, total}],
- columns: [{status, label, count, tickets: Card[]}],   // todo, in_progress, ready_for_review, in_review, waiting_for_owner, human_approval, need_help, done (ready_for_review, in_review and waiting_for_owner show tickets whose status is in_review)
+ columns: [{status, label, count, tickets: Card[]}],   // todo, in_progress, ready_for_review, in_review, need_help, done (ready_for_review and in_review show tickets whose status is in_review; need_help is the Needs human column: human_approval, need_help, and in_review with owner_wait_note)
  total, requirements: {id: text}, glossary: {term: definition},
  needs_you: [{kind: "answer"|"approve", key}]}          // Needs human tickets you can answer, and human-approval tickets for owners
 ```
@@ -317,6 +317,7 @@ It returns:
  merging: bool,               // a merge job holds it
  ci_state: ""|"pending"|"passed"|"failed"|"none", review_rounds,
  usage_total: {input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, total_tokens, cost_usd, runs}|null,
+ human_need: {kind, label, action, next, progress, pr_url, move_to_todo, can_act, who_can_act}|null,   // Needs human only
  // board only:
  position (1-based in its column), movable, can_move_up, can_move_down}
 ```
@@ -337,7 +338,7 @@ dod, requirements, criteria: [{id, criterion, verification, threshold, covers}],
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api/projects/{id}/board?epic=&tickets=` | | see above. `tickets=0` keeps column counts and project details, and leaves each column's `tickets` empty so the page can load cards separately |
-| GET | `/api/projects/{id}/tickets?column=&epic=&q=&offset=&limit=` | | `{column, label, count, tickets: Card[], offset, limit, has_more, q, epic_filter}`. `column` is required (`todo`, `in_progress`, `ready_for_review`, `in_review`, `waiting_for_owner`, `human_approval`, `need_help`, `done`). `q` matches key, summary or description, case-insensitive. `limit` defaults to 20, max 50. `offset` defaults to 0 |
+| GET | `/api/projects/{id}/tickets?column=&epic=&q=&offset=&limit=&label=` | | `{column, label, count, tickets: Card[], offset, limit, has_more, q, epic_filter}`. `column` is required (`todo`, `in_progress`, `ready_for_review`, `in_review`, `need_help`, `done`). Older names `human_approval` and `waiting_for_owner` still list that subset of Needs human. `label` filters Needs human: `approve_work`, `approve_github`, `fix_problem`. Tickets the caller can act on come first. `q` matches key, summary or description, case-insensitive. `limit` defaults to 20, max 50. `offset` defaults to 0 |
 | GET | `/api/projects/{id}/ticket-form?epic=&bug_of=KEY` | | `{input: TicketInput, details_open, options}`. `bug_of` pre-fills "Report a bug" |
 | POST | `/api/projects/{id}/tickets` | `TicketInput` (JSON), or multipart with field `data` = TicketInput JSON plus `files` | 201 `{key, notice}`. If the files fail, you get 400 `{error, key}` and the ticket stays |
 | GET | `/api/tickets/{key}` | | `{ticket: Card, editable, role, can_edit, can_propose, input: TicketInput\|null, details_open, needed_by: [{id, title}], options\|null}`. `input` is null while the ticket is in progress. `input` is the ticket's form JSON: `trun propose edit` merges a partial change over it and sends it back with `PUT` |
@@ -345,6 +346,8 @@ dod, requirements, criteria: [{id, criterion, verification, threshold, covers}],
 | DELETE | `/api/tickets/{key}?confirm=yes` | | `{notice, affected: [keys that lost the dependency]}` |
 | POST | `/api/tickets/{key}/move` | `{direction: "up"\|"down"\|"place", position?: 1-based}` | `{key}` |
 | POST | `/api/tickets/{key}/requeue` | `{answer?}` (need_help only) | `{key}`. Moves the ticket to to-do. When `help_ready` is set, the board fills `answer` with `help_ready.reply`; the caller may edit it. The server never requeues by itself. |
+| POST | `/api/tickets/{key}/human-approve` | `{}` | `{key, status, notice}`. Owner, browser only. Moves `human_approval` to `in_review`. |
+| POST | `/api/tickets/{key}/human-changes` | `{text}` | `{key, status, notice}`. Owner, browser only, same as Approve. Needs a text. Moves `human_approval` to `todo` with that text. The branch and pull request stay. |
 | POST | `/api/tickets/{key}/stop` | | `{key}`. Stops the agent and returns the ticket to to-do. 400 when it is not running |
 | GET | `/api/tickets/{key}/history` | | `{key, events: Event[]}`, oldest first. Members+ |
 | PUT | `/api/tickets/{key}/assignee` | `{user_id: int\|null}` | `{key, assignee: Person\|null, notice}`. Owner+. 400 when the user is not an approved member of the project |
@@ -373,20 +376,21 @@ Private projects are left out. The side bar uses this list so anyone who can ope
 `GET /api/public/projects/{id}/board` (only when the owner turned the public board on):
 
 ```
-{name, columns: [{name, count, tickets: [{key, title, priority}]}]}
+{name, columns: [{name, count, tickets: [{key, title, priority, label, action, next, progress, pr_url}]}]}
 ```
 
-`GET /api/share/{code}` signed out: `{name, columns: [{name, count, tickets: [{key, title, priority}]}]}`.
+`GET /api/share/{code}` signed out: `{name, columns: [{name, count, tickets: [{key, title, priority, label, action, next, progress, pr_url}]}]}`.
 Signed in: `{redirect: "/projects/{id}/board"}`.
 
 `GET /api/share/{code}/tickets/{key}` signed out:
 
 ```
 {key, title, details, status, priority, epic, dependencies: [keys], goal,
- scope: {in: [], out: []}, acceptance_criteria: [{id, criterion, verification, threshold}]}
+ scope: {in: [], out: []}, acceptance_criteria: [{id, criterion, verification, threshold}],
+ label, action, next, progress, pr_url}
 ```
 
-A ticket that needs human has `status: "Needs human"` and no note. Signed in: `{redirect}` to the same ticket on the real board.
+A ticket in Needs human has `status: "Needs human"`, the label, what to do, what happens next, and how far it is. Action buttons are not on the public or shared board. A `need_help` ticket still hides its note. Signed in: `{redirect}` to the same ticket on the real board.
 
 | Method | Path | Body | Response |
 |---|---|---|---|

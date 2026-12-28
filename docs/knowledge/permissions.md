@@ -39,7 +39,7 @@ A project's owners (and the admin) change the project. Owner-only:
 - save project settings, the parallel limit and auto-approve, in the browser;
 - approve or reject join requests, in the browser;
 - approve or reject proposals, in the browser;
-- approve a ticket in Human approval, in the browser;
+- approve a ticket in Needs human labelled Approve the work, or ask for changes on it, in the browser;
 - accept a ready draft, in the browser;
 - refresh `ticket-runner.yml` from GitHub (a trun token may do this);
 - export the files to add to the repository (`trun export` or the browser);
@@ -81,7 +81,7 @@ A token is `tr_` plus 40 URL-safe characters. The request sends `Authorization: 
 
 The token can do what its user can do, except browser-only actions. Those answer 403 `Do this in the browser.` so a stolen or agent-held token cannot do them. [`deps.py` `require_web_session`](../../backend/ticket_runner/api/deps.py)
 
-Browser-only (a trun token gets 403 `Do this in the browser.`): creating a project; saving project settings, the parallel limit and auto-approve; join decisions; listing or minting API tokens; approving the device login; approving or rejecting proposals; human-approving a ticket; accepting a draft; setting a budget; adding the ticket that writes `AGENTS.md` and `docs/knowledge/`; changing design and style, skipping or unskipping the design; changing or deleting a saved project document (adding one is refused); changing sharing; starting or stopping the legacy runner; and every admin action. An owner token may read the export files so `trun export` can open the pull request. [`deps.py` `require_web_session`](../../backend/ticket_runner/api/deps.py), [`tokens.py` router](../../backend/ticket_runner/api/routers/tokens.py), [`projects.py` router](../../backend/ticket_runner/api/routers/projects.py)
+Browser-only (a trun token gets 403 `Do this in the browser.`): creating a project; saving project settings, the parallel limit and auto-approve; join decisions; listing or minting API tokens; approving the device login; approving or rejecting proposals; human-approving a ticket or asking for changes on it; accepting a draft; setting a budget; adding the ticket that writes `AGENTS.md` and `docs/knowledge/`; changing design and style, skipping or unskipping the design; changing or deleting a saved project document (adding one is refused); changing sharing; starting or stopping the legacy runner; and every admin action. An owner token may read the export files so `trun export` can open the pull request. [`deps.py` `require_web_session`](../../backend/ticket_runner/api/deps.py), [`tokens.py` router](../../backend/ticket_runner/api/routers/tokens.py), [`projects.py` router](../../backend/ticket_runner/api/routers/projects.py)
 
 A trun token may still refresh `ticket-runner.yml` and stop a running ticket, when the user is an owner. [`github.py` router `github/refresh`](../../backend/ticket_runner/api/routers/github.py), [`tickets.py` router `stop`](../../backend/ticket_runner/api/routers/tickets.py)
 

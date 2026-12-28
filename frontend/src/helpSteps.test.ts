@@ -32,9 +32,10 @@ describe('help steps', () => {
 })
 
 describe('status labels', () => {
-  it('says Needs human and Waiting for GitHub approval', () => {
+  it('says Needs human for the waits that share that column', () => {
     expect(statusLabel('need_help')).toBe('Needs human')
-    expect(statusLabel('waiting_for_owner')).toBe('Waiting for GitHub approval')
+    expect(statusLabel('human_approval')).toBe('Needs human')
+    expect(statusLabel('waiting_for_owner')).toBe('Needs human')
     expect(statusLabel('todo')).toBe('todo')
   })
 })
