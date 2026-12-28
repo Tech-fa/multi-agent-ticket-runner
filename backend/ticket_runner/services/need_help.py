@@ -188,8 +188,15 @@ def check_help_ready(db: Connection, ticket: dict, now: datetime | None = None) 
         begin_help_watch(db, key, now)
         return ""
     required = _required_checks(db, current)
-    change = _latest_change(_loads(current.get("help_watch")).get("prs") or [], rows, required, _stamp(now),
-                            _loads(current.get("help_ready")))
+    watch = _loads(current.get("help_watch"))
+    before = watch.get("prs") or []
+    if _remember_known(before, rows, required):
+        watch["prs"] = before
+        db.execute(
+            "UPDATE tickets SET help_watch = :w, updated_at = :now WHERE ticket_key = :k AND status = 'need_help'",
+            {"w": json.dumps(watch), "now": _stamp(now), "k": key},
+        )
+    change = _latest_change(before, rows, required, _stamp(now), _loads(current.get("help_ready")))
     stored = trim(to_str(current.get("help_ready") or ""))
     if change is None:
         if stored != "":
@@ -257,6 +264,28 @@ def _snapshot(row: dict, required: list[str]) -> dict:
         "conflict": None if mergeable is None else mergeable == 0,
         "ci": ci_verdict(row.get("checks") or {}, required)[0],
     }
+
+
+def _remember_known(before: list, rows: list[dict], required: list[str]) -> bool:
+    """Fill in a conflict or CI result that GitHub had not reported yet. That is not a suggestion."""
+    known = {(to_str(p.get("repo") or "").lower(), to_int(p.get("number") or 0)): p
+             for p in before if isinstance(p, dict)}
+    changed = False
+    for row in rows:
+        old = known.get((to_str(row.get("repo") or "").lower(), to_int(row.get("number") or 0)))
+        if old is None:
+            continue
+        now = _snapshot(row, required)
+        if old.get("conflict") is None and now.get("conflict") is not None:
+            old["conflict"] = now["conflict"]
+            changed = True
+        if to_str(old.get("ci") or "") in ("", "pending") and to_str(now.get("ci") or "") not in ("", "pending"):
+            old["ci"] = now["ci"]
+            changed = True
+        if to_str(old.get("head_sha") or "") == "" and now["head_sha"] != "":
+            old["head_sha"] = now["head_sha"]
+            changed = True
+    return changed
 
 
 def _latest_change(before: list, rows: list[dict], required: list[str], at: str, previous: dict | None = None) -> dict | None:

@@ -557,6 +557,43 @@ def test_tickets_already_waiting_take_the_first_known_state_and_do_not_suggest(t
     assert _ready(db) is not None
 
 
+def test_unknown_conflict_or_pending_ci_is_remembered_then_can_suggest(team):
+    from _jobs_fixtures import pr_obj
+    from ticket_runner.services import github_sync
+
+    db = _waiting(team, mergeable=None)
+    github_sync.upsert_pr(db, REPO, pr_obj(mergeable=False))
+    jobs.on_pr_state_changed(db, github_sync.pr_state_row(db, REPO, 5), at(5))
+    assert _ready(db) is None
+    github_sync.upsert_pr(db, REPO, pr_obj(mergeable=True))
+    jobs.on_pr_state_changed(db, github_sync.pr_state_row(db, REPO, 5), at(6))
+    ready = _ready(db)
+    assert ready is not None and ready["kind"] == "conflict"
+
+    ticket(db, team["pid"], "S-2", "need_help", pr_urls=f"https://github.com/{REPO}/pull/6",
+           author_user_id=int(team["alice"]["id"]), blocked_from="in_review")
+    github_sync.upsert_pr(db, REPO, pr_obj(number=6, ref="S-2"))
+    github_sync._save_json(db, REPO, 6, "checks", github_sync.summarize_checks({"test": "pending"}, {}))
+    jobs.tick(db, at(7))
+    from ticket_runner.services.need_help import help_ready_out
+    github_sync._save_json(db, REPO, 6, "checks", github_sync.summarize_checks({"test": "failure"}, {}))
+    jobs.on_pr_state_changed(db, github_sync.pr_state_row(db, REPO, 6), at(8))
+    assert help_ready_out(row(db, "S-2")) is None
+    github_sync._save_json(db, REPO, 6, "checks", github_sync.summarize_checks({"test": "success"}, {}))
+    jobs.on_pr_state_changed(db, github_sync.pr_state_row(db, REPO, 6), at(9))
+    ready2 = help_ready_out(row(db, "S-2"))
+    assert ready2 is not None and ready2["kind"] == "ci"
+
+    ticket(db, team["pid"], "S-3", "need_help", pr_urls=f"https://github.com/{REPO}/pull/8",
+           author_user_id=int(team["alice"]["id"]), blocked_from="in_review")
+    github_sync.upsert_pr(db, REPO, pr_obj(number=8, ref="S-3"))
+    github_sync._save_json(db, REPO, 8, "checks", github_sync.summarize_checks({"test": "pending"}, {}))
+    jobs.tick(db, at(10))
+    github_sync._save_json(db, REPO, 8, "checks", github_sync.summarize_checks({"test": "success"}, {}))
+    jobs.on_pr_state_changed(db, github_sync.pr_state_row(db, REPO, 8), at(11))
+    assert help_ready_out(row(db, "S-3")) is None
+
+
 def test_github_text_is_not_copied_into_the_suggested_details(team):
     from _jobs_fixtures import pr_obj
     from ticket_runner.services import github_sync
