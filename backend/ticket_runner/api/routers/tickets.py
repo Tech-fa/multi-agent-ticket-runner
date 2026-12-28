@@ -204,6 +204,7 @@ def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict]
         "has_log": has_agent_log(key),
         "blocked_for": None,
         "can_answer": False,
+        "human_need": None,
         "editable": status != "in_progress",
         "created_at": str(ticket.get("created_at") or ""),
         "updated_at": str(ticket.get("updated_at") or ""),
@@ -324,7 +325,19 @@ def _board_state(db: Connection, request: Request, project_id: int, epic: str) -
         last_runner[str(r["ticket_key"])] = {"id": int(r["id"]), "login": str(r["login"])}
     user = user_of(request)
     me = int(user["id"])
+    login = str(user.get("login") or "")
     ordered = {status: order_column(grouped.get(status, []), status) for status in grouped}
+    if "need_help" in ordered:
+        from ...services.human_need import viewer_can_act
+
+        waiting = ordered["need_help"]
+        ordered["need_help"] = sorted(
+            waiting,
+            key=lambda t: 0 if viewer_can_act(
+                t, role=role, login=login, user_id=me,
+                last_runner=last_runner.get(str(t["ticket_key"])),
+            ) else 1,
+        )
     return {
         "role": role,
         "runner_error": runner_error,
@@ -341,7 +354,7 @@ def _board_state(db: Connection, request: Request, project_id: int, epic: str) -
         "last_runner": last_runner,
         "with_runs": set(last_runner),
         "me": me,
-        "me_login": str(user.get("login") or ""),
+        "login": login,
         "agents": project_agents(db, project_id),
     }
 
@@ -353,10 +366,16 @@ def _card_for_board(state: dict, ticket: dict, status: str, index: int, cards: l
     card["has_log"] = card["has_log"] or str(ticket["ticket_key"]) in state["with_runs"]
     if status == "ready_for_review":
         card["review_wait"] = review_wait(card, state["agents"])
-    if status == "need_help":
-        who = state["last_runner"].get(str(ticket["ticket_key"]))
+    ticket_status = str(ticket.get("status") or "")
+    who = state["last_runner"].get(str(ticket["ticket_key"]))
+    if ticket_status == "need_help":
         card["blocked_for"] = who
         card["can_answer"] = state["role"] in ("owner", "admin") or (who is not None and who["id"] == state["me"])
+    from ...services.human_need import human_need_for_viewer
+
+    card["human_need"] = human_need_for_viewer(
+        ticket, role=state["role"], login=state["login"], user_id=state["me"], last_runner=who,
+    )
     boosted = coerce.to_int(ticket.get("claim_boost") or 0) > 0
     prev = cards[index - 1] if index > 0 else None
     nxt = cards[index + 1] if index + 1 < len(cards) else None
@@ -384,7 +403,7 @@ def _needs_you(db: Connection, state: dict) -> list[dict]:
         elif t["status"] == "human_approval" and state["role"] in ("owner", "admin"):
             rows.append({"kind": "approve", "key": key})
     rows.extend(github_approve_needs_you(
-        db, state["project"], state["all_tickets"], str(state.get("me_login") or ""),
+        db, state["project"], state["all_tickets"], str(state.get("login") or ""),
         str(state["role"]), epic_filter,
     ))
     return rows
@@ -447,16 +466,29 @@ def board(project_id: int, request: Request, epic: str = "", tickets: str = "1",
 @router.get("/projects/{project_id}/tickets", summary="Tickets in one board column",
             description=describe(MEMBER, "A page of cards in one column. ?q= searches key, name or description. ?epic= filters."))
 def project_tickets(project_id: int, request: Request, column: str = "", epic: str = "", q: str = "",
-                    offset: int = 0, limit: int = TICKET_PAGE_DEFAULT, db: Connection = Db):
+                    offset: int = 0, limit: int = TICKET_PAGE_DEFAULT, label: str = "", db: Connection = Db):
+    from ...services.human_need import KINDS, OLD_COLUMN_LABEL, human_need_kind
     from ...services.tickets import ticket_columns
 
     columns = ticket_columns()
+    requested = column
+    label_filter = ""
+    if column in OLD_COLUMN_LABEL:
+        label_filter = OLD_COLUMN_LABEL[column]
+        column = "need_help"
     if column not in columns:
         raise ApiError(400, "Choose a board column.")
+    asked_label = label.strip()
+    if asked_label != "":
+        if asked_label not in KINDS:
+            raise ApiError(400, "Choose a Needs human label.")
+        label_filter = asked_label
     offset = _page_int(offset, "Offset", 0)
     limit = _page_int(limit, "Limit", 1, TICKET_PAGE_MAX)
     state = _board_state(db, request, project_id, epic)
     ordered = [t for t in state["ordered"].get(column, []) if _matches_query(t, q)]
+    if label_filter != "":
+        ordered = [t for t in ordered if human_need_kind(t) == label_filter]
     page = ordered[offset:offset + limit]
     searching = q.strip() != ""
     movable = column != "in_progress" and state["epic_filter"] == "" and not searching
@@ -464,7 +496,7 @@ def project_tickets(project_id: int, request: Request, column: str = "", epic: s
     for i, t in enumerate(page):
         cards.append(_card_for_board(state, t, column, offset + i, ordered, movable=movable))
     return ok({
-        "column": column,
+        "column": requested,
         "label": columns[column],
         "count": len(ordered),
         "tickets": cards,
@@ -617,12 +649,17 @@ def ticket_get(key: str, request: Request, db: Connection = Db):
         from ...services.presence import project_agents
 
         card["review_wait"] = review_wait(card, project_agents(db, project_id))
-    if str(ticket.get("status") or "") == "need_help":
-        from ...services.tickets import blocked_for
+    from ...services.human_need import human_need_for_viewer
+    from ...services.tickets import blocked_for
 
-        who = blocked_for(db, key)
+    who = blocked_for(db, key)
+    if str(ticket.get("status") or "") == "need_help":
         card["blocked_for"] = who
         card["can_answer"] = role in ("owner", "admin") or (who is not None and who["id"] == int(user_of(request)["id"]))
+    me = user_of(request)
+    card["human_need"] = human_need_for_viewer(
+        ticket, role=role, login=str(me.get("login") or ""), user_id=int(me["id"]), last_runner=who,
+    )
     editable = ticket["status"] != "in_progress"
     input = ticket_input_from_row(ticket) if editable else None
     spec = ticket_spec(ticket)
@@ -776,6 +813,25 @@ def ticket_human_approve(key: str, request: Request, db: Connection = Db):
     saved = load_ticket(db, key)
     _log(db, request, coerce.to_int(ticket.get("project_id") or 0), key, "human_approved", {})
     return ok({"key": key, "status": str(saved["status"]), "notice": key + " is in review, waiting for CI."})
+
+
+@router.post("/tickets/{key}/human-changes", summary="Ask for changes on a ticket waiting for approval",
+             description=describe(OWNER, "Needs a text. Moves a ticket from human approval back to to-do with that "
+                                          "text for the next agent. The branch and pull request stay. Same permissions as Approve."))
+async def ticket_human_changes(key: str, request: Request, db: Connection = Db):
+    from ...services.tickets import ask_human_changes, load_ticket
+
+    require_web_session(request, db)
+    ticket, _role = _ticket_for(db, request, key, write=True)
+    body, _ = await read_body(request)
+    asked = text(body, "text")
+    if asked.strip() == "":
+        asked = text(body, "answer")
+    ask_human_changes(db, key, asked, str(user_of(request).get("login") or ""))
+    saved = load_ticket(db, key)
+    _log(db, request, coerce.to_int(ticket.get("project_id") or 0), key, "human_changes_requested",
+         {"text": asked.strip()})
+    return ok({"key": key, "status": str(saved["status"]), "notice": key + " is back in to do."})
 
 
 @router.post("/tickets/{key}/stop", summary="Stop a running ticket (legacy)", description=describe(OWNER))

@@ -37,7 +37,7 @@ The GitHub profile email is stored on the user when GitHub returns one, and each
 - **When:** a ticket becomes `need_help`, from an agent's report or from the server (lease, no CI, closed pull request, failed merges). A ticket that stays `need_help` sends no further emails. One that is moved back to to-do and becomes `need_help` again sends a new one. [`email.py` `notify_ticket_need_help`](../../backend/ticket_runner/services/email.py)
 - **To:** the person whose agent ran it last, if they are still in the project and have an address, and every approved owner. Someone who is both gets one email. If no agent ran it, or that person has no address or has left, the owners are still emailed.
 - **Subject:** `[{project name}] {ticket key} needs human`
-- **Body:** the ticket key and title, what is blocking, the steps (or the note when there are no steps), and a link to the ticket. Steps and the note use the same secret scrubbing.
+- **Body:** the ticket key and title, the label **Fix a problem**, what the person does (follow the steps, then press **Move to to-do**), what happens next (an agent continues), what is blocking, the steps (or the note when there are no steps), and a link to the ticket. Steps and the note use the same secret scrubbing.
 
 ### A waiting ticket may be ready to continue
 
@@ -65,14 +65,14 @@ The GitHub profile email is stored on the user when GitHub returns one, and each
 - **When:** an implement job reports done, and the ticket or its epic asks for a person to approve before review. The ticket status becomes `human_approval`. [`jobs.py` `report_done`](../../backend/ticket_runner/services/jobs.py), [`tickets.py` `report_ticket`](../../backend/ticket_runner/services/tickets.py)
 - **To:** the project's approved owners.
 - **Subject:** `[{project name}] {ticket key} needs human approval`
-- **Body:** the ticket title and a link to the board card.
+- **Body:** the ticket title, the label **Approve the work**, what the person does (press **Approve** or **Ask for changes**), what happens next, and a link to the board card.
 
 ### Ticket waits for a GitHub approval (CODEOWNERS)
 
 - **When:** an approved ticket's pull request still needs a required review on GitHub (CODEOWNERS or branch protection). The ticket stays `in_review`. Owners are emailed once per wait (`owner_wait_notified`). [`jobs.py` `sync_owner_wait`](../../backend/ticket_runner/services/jobs.py)
 - **To:** the project's approved owners.
 - **Subject:** `[{project name}] {ticket key} needs a GitHub approval`
-- **Body:** the wait note (who GitHub asked, which protected files matched) and a link to the board card.
+- **Body:** the label **Approve on GitHub**, what the person does (open the pull request on GitHub and approve it, or request changes there), what happens next, the wait note (who GitHub asked, which protected files matched), and a link to the board card.
 
 The same wait also appears on the signed-in board, in **Needs you**, as "Approve {ticket key} on GitHub". Each pull request that still needs the approval is its own link, and it opens that pull request on github.com. The row is shown to requested reviewers and to the code owners of the protected files, when those people are members of the project. The author of the pull request does not see it. When none of the people GitHub is waiting on are members, the project's owners see it instead. A member who cannot give the approval does not see it. The row goes away on the board's next refresh once GitHub is no longer waiting. Public and shared boards do not show the row. The email above is unchanged: it still goes to the owners, once per wait. [`tickets.py` router `_needs_you`](../../backend/ticket_runner/api/routers/tickets.py), [`NeedsYou.tsx`](../../frontend/src/pages/NeedsYou.tsx)
 

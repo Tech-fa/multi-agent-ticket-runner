@@ -1,8 +1,20 @@
 // Shapes of the JSON API (backend/API.md).
 
 export type Status = 'todo' | 'in_progress' | 'in_review' | 'human_approval' | 'need_help' | 'done'
-/** Board column ids: ready_for_review, in_review and waiting_for_owner hold tickets whose status is in_review. */
-export type ColumnStatus = Status | 'ready_for_review' | 'waiting_for_owner'
+/** Board column ids: ready_for_review and in_review hold tickets whose status is in_review. */
+export type ColumnStatus = Status | 'ready_for_review'
+export type HumanNeedKind = 'approve_work' | 'approve_github' | 'fix_problem'
+export interface HumanNeed {
+  kind: HumanNeedKind
+  label: string
+  action: string
+  next: string
+  progress: string
+  pr_url: string | null
+  move_to_todo: boolean
+  can_act?: boolean
+  who_can_act?: string
+}
 export type RunnerState = 'on' | 'stopping' | 'off'
 
 export type Role = 'admin' | 'owner' | 'member'
@@ -354,6 +366,8 @@ export interface Card {
   merging?: boolean
   /** Approved, but GitHub still needs a person (CODEOWNERS or a required review). */
   owner_wait_note?: string
+  /** Present when the ticket waits in the Needs human column. */
+  human_need?: HumanNeed | null
   ci_state?: '' | 'pending' | 'passed' | 'failed' | 'none'
   review_rounds?: number
   usage_total?: UsageTotal | null
@@ -861,6 +875,11 @@ export interface PublicTicket {
   key: string
   title: string
   priority: string
+  label: string
+  action: string
+  next: string
+  progress: string
+  pr_url: string | null
 }
 
 export interface PublicColumn {
@@ -897,6 +916,11 @@ export interface ShareTicket {
   goal: string
   scope: { in: string[]; out: string[] }
   acceptance_criteria: { id: string; criterion: string; verification: string; threshold: string }[]
+  label: string
+  action: string
+  next: string
+  progress: string
+  pr_url: string | null
 }
 
 export interface Sharing {

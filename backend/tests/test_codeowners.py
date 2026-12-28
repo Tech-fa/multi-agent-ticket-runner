@@ -126,7 +126,7 @@ def test_approved_and_review_required_waits_without_a_job_or_block(team, monkeyp
     assert t["owner_wait_note"].startswith("Waiting for olga to approve on GitHub:")
     assert "cli/trun_cli/main.py" in t["owner_wait_note"]
     assert "Waiting for" in out["notice"]
-    assert board_column_key(t) == "waiting_for_owner"
+    assert board_column_key(t) == "need_help"
     assert jobs.mergeable_now(db, t) is None
     assert nxt(db, team["olga"], now=at(11)) is None
     assert nxt(db, team["alice"], kinds=["review", "merge"], now=at(11)) is None

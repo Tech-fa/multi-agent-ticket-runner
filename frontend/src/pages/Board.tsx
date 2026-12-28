@@ -1,4 +1,4 @@
-// The board: banners, filters, columns (including Human approval), and the ticket, import and stop dialogs. Polls every 10 s,
+// The board: banners, filters, columns (including Needs human), and the ticket, import and stop dialogs. Polls every 10 s,
 // since agents pick up tickets at any time.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
@@ -24,9 +24,12 @@ import { TicketDialog } from './TicketDialog'
 import { TicketView } from './TicketView'
 
 function columnForCard(card: Card): string {
+  if (card.status === 'human_approval' || card.status === 'need_help') {
+    return 'need_help'
+  }
   if (card.status === 'in_review') {
     if ((card.owner_wait_note ?? '') !== '') {
-      return 'waiting_for_owner'
+      return 'need_help'
     }
     return card.reviewer ? 'in_review' : 'ready_for_review'
   }

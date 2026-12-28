@@ -53,6 +53,8 @@ EVENT_LABELS = {
     "merge_failed": "Merging failed",
     "merge_not_ready": "Merge retried: GitHub had not settled mergeability",
     "owner_wait": "Waiting for GitHub approval",
+    "human_approved": "Approved the work",
+    "human_changes_requested": "Asked for changes",
 }
 
 

@@ -728,9 +728,7 @@ a.button-link:hover { background: var(--blue-hover); }
 .column-in_progress .status-dot { background: var(--dot-progress); }
 .column-ready_for_review .status-dot { background: var(--dot-review); }
 .column-in_review .status-dot { background: var(--blue); }
-.column-waiting_for_owner .status-dot { background: var(--dot-human); }
-.column-human_approval .status-dot { background: var(--dot-human); }
-.column-need_help .status-dot { background: var(--danger); }
+.column-need_help .status-dot { background: var(--dot-human); }
 .column-done .status-dot { background: var(--dot-done); }
 
 .count {
@@ -1038,6 +1036,16 @@ ul.comments li { margin-bottom: 0.35rem; overflow-wrap: anywhere; }
 .requeue { display: grid; gap: 0.4rem; }
 .requeue textarea { width: 100%; }
 .requeue button { justify-self: stretch; }
+
+.human-need { display: grid; gap: 0.2rem; margin: 0 0 0.4rem; }
+.human-need-label { margin: 0; font-weight: 700; }
+.human-need-progress, .human-need-action, .human-need-next, .human-need-pr { margin: 0; font-size: 0.875rem; }
+.human-need-progress { color: var(--muted); }
+.human-need-actions { display: grid; gap: 0.4rem; margin: 0.35rem 0; }
+.need-label-filter { display: flex; flex-wrap: wrap; gap: 0.3rem; margin: 0 0 0.5rem; }
+.need-label-filter button { font-size: 0.75rem; padding: 0.15rem 0.4rem; }
+.need-label-filter button.current { font-weight: 700; }
+.public-need { display: grid; gap: 0.15rem; font-size: 0.8125rem; }
 
 .evidence-label {
     margin: 0.35rem 0 0;

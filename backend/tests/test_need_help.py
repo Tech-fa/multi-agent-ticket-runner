@@ -84,7 +84,8 @@ REPLY = "I pushed the workflow file. Continue the existing branch."
 def test_column_labels_say_needs_human_and_waiting_for_github_approval():
     labels = ticket_columns()
     assert labels["need_help"] == "Needs human"
-    assert labels["waiting_for_owner"] == "Waiting for GitHub approval"
+    assert "waiting_for_owner" not in labels
+    assert "human_approval" not in labels
     assert "Blocked" not in labels["need_help"]
 
 
@@ -322,8 +323,7 @@ def test_api_accepts_new_fields_and_an_old_body(client, shop):
     board = client.get(f"/api/projects/{shop['pid']}/board", headers=a).json()
     col = next(c for c in board["columns"] if c["status"] == "need_help")
     assert col["label"] == "Needs human"
-    wait = next(c for c in board["columns"] if c["status"] == "waiting_for_owner")
-    assert wait["label"] == "Waiting for GitHub approval"
+    assert all(c["status"] != "waiting_for_owner" for c in board["columns"])
     card = col["tickets"][0]
     assert card["help_steps"] == STEPS and card["help_reply"] == REPLY
     log_view = client.get("/api/tickets/S-1/log", headers=a).json()
