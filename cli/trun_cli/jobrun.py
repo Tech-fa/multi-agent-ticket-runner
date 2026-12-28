@@ -826,8 +826,10 @@ class JobRunner:
                 last_flush = now
             time.sleep(0.2)
         code = self.proc.wait()
+        # The result totals arrive on the last stdout line. Wait for the readers to finish that line
+        # before the job sends its final usage.
         for r in readers:
-            r.join(timeout=5)
+            r.join(timeout=30)
         self._flush_log()
         self._save_usage()
         self._decide(why, code)

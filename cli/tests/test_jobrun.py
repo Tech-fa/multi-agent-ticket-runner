@@ -220,6 +220,43 @@ def test_final_usage_is_sent_after_the_last_heartbeat(machine):
             final["cache_write_tokens"]) == (150, 30, 7, 3)
 
 
+def test_final_usage_waits_for_a_slow_last_result_line(machine, monkeypatch):
+    """The result line can still be unread when the agent exits. Final usage includes it."""
+    original = jobrun.JobRunner._read
+
+    class DelayResult:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def readline(self):
+            line = self.stream.readline()
+            if line and b'"type": "result"' in line:
+                time.sleep(6)
+            return line
+
+        def close(self):
+            self.stream.close()
+
+    def delayed(self, stream, is_stdout):
+        if is_stdout:
+            stream = DelayResult(stream)
+        return original(self, stream, is_stdout)
+
+    monkeypatch.setattr(jobrun.JobRunner, "_read", delayed)
+    api = FakeApi()
+    body = """\
+        emit(usage(100, 20, 'm1'))
+        sh("trun", "report", "done", "--pr", "https://github.com/acme/shop/pull/5", "--test-cmd", "npm test")
+        emit({"type": "result", "result": "ok",
+              "modelUsage": {"claude-test": {"inputTokens": 150, "outputTokens": 30,
+                                             "cacheReadInputTokens": 7, "cacheCreationInputTokens": 3}}})
+        """
+    runner(api, job(), body, machine).run()
+    final = [c for c in api.calls if c[0] == "final_usage"][0][2]
+    assert (final["input_tokens"], final["output_tokens"], final["cache_read_tokens"],
+            final["cache_write_tokens"]) == (150, 30, 7, 3)
+
+
 def test_missing_requirement_releases_and_skips_the_project(machine, tmp_path):
     remotes = tmp_path / "remotes2"
     bare_repo(remotes, yml="requires: [git, no-such-tool-xyz, git >= 999]\n")
