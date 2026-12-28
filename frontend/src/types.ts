@@ -441,8 +441,10 @@ export interface ProjectAgents {
 }
 
 export interface NeedsYouItem {
-  kind: 'answer' | 'approve'
+  kind: 'answer' | 'approve' | 'github_approve'
   key: string
+  /** github_approve: the pull request on github.com, rebuilt from the URL stored on the ticket. */
+  pr_url?: string
 }
 
 export interface Board {

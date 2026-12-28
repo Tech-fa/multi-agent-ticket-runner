@@ -238,6 +238,7 @@ def _migrate_jobs(db: sqlite3.Connection) -> None:
         "review_decision": "TEXT NOT NULL DEFAULT ''",
         "requested_reviewers": "TEXT NOT NULL DEFAULT '[]'",
         "files": "TEXT NOT NULL DEFAULT '[]'",
+        "reread_soon": "INTEGER NOT NULL DEFAULT 0",
     })
     add_missing_columns(db, "projects", {"codeowners": "TEXT NOT NULL DEFAULT ''"})
     # A merge job claimed while GitHub had not computed mergeable yet (null): its failure does not count.

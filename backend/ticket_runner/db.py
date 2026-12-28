@@ -680,6 +680,7 @@ TABLES: dict[str, str] = {
         review_decision TEXT NOT NULL DEFAULT '',
         requested_reviewers TEXT NOT NULL DEFAULT '[]',
         files TEXT NOT NULL DEFAULT '[]',
+        reread_soon INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (repo, number)
     )""",
     "change_requests": f"""(

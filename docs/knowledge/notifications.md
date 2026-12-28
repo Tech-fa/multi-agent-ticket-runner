@@ -74,6 +74,8 @@ The GitHub profile email is stored on the user when GitHub returns one, and each
 - **Subject:** `[{project name}] {ticket key} needs a GitHub approval`
 - **Body:** the label **Approve on GitHub**, what the person does (open the pull request on GitHub and approve it, or request changes there), what happens next, the wait note (who GitHub asked, which protected files matched), and a link to the board card.
 
+The same wait also appears on the signed-in board, in **Needs you**, as "Approve {ticket key} on GitHub". Each pull request that still needs the approval is its own link, and it opens that pull request on github.com. The row is shown to requested reviewers and to the code owners of the protected files, when those people are members of the project. The author of the pull request does not see it. When none of the people GitHub is waiting on are members, the project's owners see it instead. A member who cannot give the approval does not see it. The row goes away on the board's next refresh once GitHub is no longer waiting. Public and shared boards do not show the row. The email above is unchanged: it still goes to the owners, once per wait. [`tickets.py` router `_needs_you`](../../backend/ticket_runner/api/routers/tickets.py), [`NeedsYou.tsx`](../../frontend/src/pages/NeedsYou.tsx)
+
 ### Ticket is done
 
 - **When:** the ticket becomes `done` on a jobs-API path (a review job reports the pull request merged, a merge job reports it merged, or a webhook or poll sees every pull request of the ticket merged) or when a legacy implement report stores done. [`jobs.py`](../../backend/ticket_runner/services/jobs.py), [`tickets.py` `report_ticket`](../../backend/ticket_runner/services/tickets.py)
