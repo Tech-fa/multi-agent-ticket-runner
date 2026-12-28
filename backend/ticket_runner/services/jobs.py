@@ -1109,10 +1109,16 @@ def expire_leases(db: Connection, now: datetime | None = None) -> str:
                         tail = last_agent_output(to_str(run["ticket_key"]))
                         if tail:
                             note += "\n\nThe agent's last output:\n" + tail
-                        db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, blocked_from = 'in_progress',
+                        from .need_help import notify_need_help, server_help
+
+                        steps, reply = server_help("lease")
+                        db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, help_steps = :steps,
+                                       help_reply = :reply, blocked_from = 'in_progress',
                                        {CLEAR_CLAIM}, queue_order = NULL, updated_at = :now
                                        WHERE id = :id AND status = 'in_progress'""",
-                                   {"note": _note_with(ticket.get("help_note"), note), "now": stamp, "id": int(ticket["id"])})
+                                   {"note": _note_with(ticket.get("help_note"), note), "steps": steps, "reply": reply,
+                                    "now": stamp, "id": int(ticket["id"])})
+                        notify_need_help(db, str(ticket["ticket_key"]))
                         notes.append(str(ticket["ticket_key"]) + " need_help (lease)")
                     else:
                         note = (f"The job lease of {login or 'an agent'} expired: no heartbeat for {minutes} minutes. "
@@ -1380,6 +1386,7 @@ def report_done(db: Connection, user: dict, run_id: str, pr_urls: Any, test_cmd:
                     cur = db.execute(
                         f"""UPDATE tickets SET status = :st, ci_state = 'pending', ci_since = :now,
                                author_user_id = :u, pr_urls = :prs, head_sha = :sha, evidence = :evidence, help_note = '',
+                               help_steps = '', help_reply = '',
                                claim_boost = 0, queue_order = NULL, review_epoch = :now, quiet_returns = 0,
                                help_attempts = 0, merge_failures = 0, {CLEAR_CLAIM}, {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, updated_at = :now
                             WHERE id = :id AND status = 'in_progress' AND claim_run_id = :run""",
@@ -1426,10 +1433,12 @@ def _ci_state(db: Connection, key: str) -> str:
 
 
 def report_need_help(db: Connection, user: dict, run_id: str, note: str, usage: Any = None,
-                     now: datetime | None = None) -> dict:
+                     now: datetime | None = None, *, steps: str = "", reply: str = "",
+                     needs_person: bool = False) -> dict:
     """The agent is stuck. An implementation or a review goes back for another agent to try, with the note (the
-    branch and pull request stay); after agent_help_attempts() agents in a row got stuck, the ticket is blocked
-    for a person instead. A draft fails with the note."""
+    branch and pull request stay); after agent_help_attempts() agents in a row got stuck, the ticket needs a
+    person instead. needs_person blocks on this attempt. A draft fails with the note."""
+    from .need_help import as_flag, clean_reply, clean_steps, notify_need_help
     from .runner import agent_help_attempts
 
     now = _utc(now)
@@ -1441,6 +1450,10 @@ def report_need_help(db: Connection, user: dict, run_id: str, note: str, usage: 
         raise ValueError("need_help requires a note.")
     if len(note) > 4000:
         raise ValueError("The note must be 4000 characters or fewer.")
+    steps = clean_steps(steps)
+    reply = clean_reply(reply)
+    needs_person = as_flag(needs_person)
+    blocked_key = ""
     with transaction(db):
         run = _own_run(db, user, run_id)
         _store_usage(db, run_id, cleaned)
@@ -1456,25 +1469,36 @@ def report_need_help(db: Connection, user: dict, run_id: str, note: str, usage: 
             what = "Implementation" if kind == "implement" else "Review"
             line = f"{what} stuck, attempt {attempt} of {limit} ({login}): {note}"
             clear = CLEAR_CLAIM if kind == "implement" else CLEAR_REVIEWER
-            if attempt < limit:
+            stored_steps = steps if steps != "" else to_str(ticket.get("help_steps") or "")
+            stored_reply = reply if reply != "" else to_str(ticket.get("help_reply") or "")
+            if attempt < limit and not needs_person:
                 # Another agent tries first: it reads this note and works around the problem if it can.
                 back = "todo" if kind == "implement" else "in_review"
-                db.execute(f"""UPDATE tickets SET status = :back, help_note = :note, help_attempts = :n, {clear},
+                db.execute(f"""UPDATE tickets SET status = :back, help_note = :note, help_steps = :steps,
+                               help_reply = :reply, help_attempts = :n, {clear},
                                updated_at = :now WHERE id = :id""",
                            {"back": back, "note": _note_with(ticket.get("help_note"), line), "n": attempt,
+                            "steps": stored_steps, "reply": stored_reply,
                             "now": _stamp(now), "id": int(ticket["id"])})
                 if back == "todo":
                     _place_returned_todo(db, key)
                 outcome = "stuck"
             else:
-                tried = f"{limit} agents in a row could not" if limit > 1 else "The agent could not"
-                line += (f"\n\n{tried} get past this. It needs a person: one of the project's "
-                         f"owners, or {login}, adds the details that are missing and moves it to to do.")
+                if needs_person:
+                    line += ("\n\nOnly a person can do the next step. One of the project's "
+                             f"owners, or {login}, adds the details that are missing and moves it to to do.")
+                else:
+                    tried = f"{limit} agents in a row could not" if limit > 1 else "The agent could not"
+                    line += (f"\n\n{tried} get past this. It needs a person: one of the project's "
+                             f"owners, or {login}, adds the details that are missing and moves it to to do.")
                 blocked = "in_progress" if kind == "implement" else "in_review"
-                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, help_attempts = 0,
+                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, help_steps = :steps,
+                               help_reply = :reply, help_attempts = 0,
                                blocked_from = :blocked, {clear}, queue_order = NULL, updated_at = :now WHERE id = :id""",
                            {"note": _note_with(ticket.get("help_note"), line), "blocked": blocked,
+                            "steps": stored_steps, "reply": stored_reply,
                             "now": _stamp(now), "id": int(ticket["id"])})
+                blocked_key = key
         else:
             cur = db.execute("""UPDATE drafts SET status = 'failed', pid = 0, error = :e, updated_at = :now
                                 WHERE id = :id AND status = 'running'""",
@@ -1484,9 +1508,11 @@ def report_need_help(db: Connection, user: dict, run_id: str, note: str, usage: 
         _close_run(db, run_id, "need_help", now, note)
         log_event(db, int(run["project_id"]), key, user, "job_need_help",
                   {"kind": kind, "run_id": run_id, "note": note, "blocked": outcome == "need_help"})
+    if blocked_key:
+        notify_need_help(db, blocked_key)
     if outcome == "stuck":
         return {"run_id": run_id, "notice": "Reported need help. Another agent tries it next, with your note."}
-    return {"run_id": run_id, "notice": "Reported need help. The ticket is blocked until a person answers."}
+    return {"run_id": run_id, "notice": "Reported need help. The ticket needs a person."}
 
 
 def _latest_reviews(reviews: list[dict]) -> dict[str, dict]:
@@ -1774,10 +1800,15 @@ def report_merge(db: Connection, user: dict, run_id: str, merged: bool, error: s
             failures = to_int(ticket.get("merge_failures") or 0) + 1
             line = "Merging failed on " + (login or "an agent") + "'s machine: " + (error or "no reason given") + "."
             if failures >= MERGE_RETRIES:
+                from .need_help import server_help
+
                 note = line + f" It failed {failures} times in a row; it needs a person to look."
-                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, blocked_from = 'in_review',
+                steps, reply = server_help("merge")
+                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, help_steps = :steps,
+                               help_reply = :reply, blocked_from = 'in_review',
                                {CLEAR_APPROVAL}, merge_failures = 0, queue_order = NULL, updated_at = :now WHERE id = :id""",
-                           {"note": _note_with(ticket.get("help_note"), note), "now": stamp, "id": int(ticket["id"])})
+                           {"note": _note_with(ticket.get("help_note"), note), "steps": steps, "reply": reply,
+                            "now": stamp, "id": int(ticket["id"])})
                 status = "need_help"
             else:
                 db.execute("""UPDATE tickets SET merge_run_id = '', merge_lease_expires_at = '', merge_failures = :f,
@@ -1785,8 +1816,12 @@ def report_merge(db: Connection, user: dict, run_id: str, merged: bool, error: s
                 status = "in_review"
             _close_run(db, run_id, "merge_failed", now, error)
             log_event(db, int(project["id"]), key, user, "merge_failed", {"run_id": run_id, "error": error})
+        if status == "need_help":
+            from .need_help import notify_need_help
+
+            notify_need_help(db, key)
         return {"run_id": run_id, "key": key, "status": status,
-                "notice": key + (": merging failed; it is blocked for a person." if status == "need_help"
+                "notice": key + (": merging failed; it needs a person." if status == "need_help"
                                  else ": merging failed; another member's trun will try again.")}
     repo, owner, name, inst = _project_repo(project)
     problems: list[str] = []
@@ -2086,12 +2121,18 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
         if status == "need_help":
             return ""  # still blocked: an open or partly merged pull request does not move it
         if any(str(r.get("state") or "") == "closed" and not r.get("merged") for r in rows):
-            db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, blocked_from = 'in_review',
+            from .need_help import notify_need_help, server_help
+
+            steps, reply = server_help("pr_closed")
+            db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, help_steps = :steps,
+                           help_reply = :reply, blocked_from = 'in_review',
                            {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, {CLEAR_OWNER_WAIT}, queue_order = NULL, claim_boost = 0, updated_at = :now
                            WHERE id = :id""",
-                       {"note": _note_with(ticket.get("help_note"), CLOSED_NOTE), "now": stamp, "id": int(ticket["id"])})
+                       {"note": _note_with(ticket.get("help_note"), CLOSED_NOTE), "steps": steps, "reply": reply,
+                        "now": stamp, "id": int(ticket["id"])})
             _close_review_run(db, ticket, "pr_closed", now)
             log_event(db, pid, key, None, "pr_closed", {})
+            notify_need_help(db, key)
             return "need_help"
         # Feedback from a person (or another account) after the review started sends it back.
         ignore = {str(r.get("author_login") or "").lower() for r in rows}
@@ -2199,12 +2240,18 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
                 return "pending"
             since = _unix(to_str(ticket.get("ci_since") or "")) or now.timestamp()
             if now.timestamp() - since > ci_none_minutes() * 60:
-                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, blocked_from = 'in_review',
+                from .need_help import notify_need_help, server_help
+
+                steps, reply = server_help("no_ci")
+                db.execute(f"""UPDATE tickets SET status = 'need_help', help_note = :note, help_steps = :steps,
+                               help_reply = :reply, blocked_from = 'in_review',
                                ci_state = 'none', {CLEAR_REVIEWER}, {CLEAR_APPROVAL}, {CLEAR_OWNER_WAIT}, queue_order = NULL, updated_at = :now
                                WHERE id = :id""",
-                           {"note": _note_with(ticket.get("help_note"), NO_CI_NOTE), "now": stamp, "id": int(ticket["id"])})
+                           {"note": _note_with(ticket.get("help_note"), NO_CI_NOTE), "steps": steps, "reply": reply,
+                            "now": stamp, "id": int(ticket["id"])})
                 _close_review_run(db, ticket, "ci_none", now)
                 log_event(db, pid, key, None, "ci_none", {})
+                notify_need_help(db, key)
                 return "need_help"
         # Still running (or a new commit started them again).
         if to_str(ticket.get("ci_state")) != "pending" and to_str(ticket.get("reviewer_user_id") or "") == "":

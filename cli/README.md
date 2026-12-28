@@ -89,7 +89,7 @@ trun can                                 # optional: show what it found, or set 
 | `trun approve <project> [--yes]` / `trun approve --list` | Show a project's `requires`, `setup`, `services` and `cleanup` (and the difference from the commands already approved) and ask before they may run on this machine. `--yes` records the approval without asking, for a service setup. `--list` shows what is approved. |
 | `trun next [--project ID\|slug\|name]` | Interactive: claims one job, prepares the workspace exactly like `work`, prints the brief and the workspace path, and exits. Your own agent session does the work. When the App may write, it prints `export GH_CONFIG_DIR=…` for that job's token folder. Exit code 3 when your token budget is reached (below). |
 | `trun report done --pr URL --test-cmd CMD [--test-output-file F] [--usage-input N --usage-output N]` | The pull request is ready. The server checks it on GitHub. |
-| `trun report need-help --note "…"` | Stuck: the ticket is blocked with the question. |
+| `trun report need-help --note "…" [--steps "…" \| --steps-file F] [--reply "…" \| --reply-file F] [--needs-person]` | Stuck: the note, the recommended steps, and the reply a person can send. `--needs-person` makes the ticket wait now. Older calls with only `--note` still work. |
 | `trun report review --approved [--merged] \| --changes-requested [--note …] \| --commented-approve [--merged]` | The review's result (`--commented-approve` when GitHub does not let this account approve). |
 | `trun report draft --answer-file F` | A requirement draft's JSON answer. |
 | `trun heartbeat [KEY]` | Extends the lease of an interactive job. |

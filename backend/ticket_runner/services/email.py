@@ -1,9 +1,10 @@
 """Send notification email through Resend.
 
 When RESEND_API_KEY is set, the server emails project owners on new proposals, tickets waiting
-for human approval, tickets that reach done, join requests, and a pile of blocked tickets, and
-emails admins when someone signs in for the first time. Without the key, every call is a no-op
-(as in local development). A send that fails is written to the log without the text or the key.
+for human approval, tickets that reach done, join requests, a ticket that needs a person, and a
+pile of tickets that need human, and emails admins when someone signs in for the first time.
+Without the key, every call is a no-op (as in local development). A send that fails is written
+to the log without the text or the key.
 """
 
 from __future__ import annotations
@@ -273,6 +274,66 @@ def notify_ticket_done_row(db: Connection, ticket: dict[str, Any]) -> None:
     notify_ticket_done(db, int(ticket["project_id"]), str(ticket["ticket_key"]), str(ticket.get("summary") or ""))
 
 
+def _need_help_recipients(db: Connection, project_id: int, ticket_key: str) -> list[str]:
+    """The person whose agent ran the ticket last, if still in the project, plus every owner. One address each."""
+    from .members import membership
+    from .tickets import blocked_for
+
+    rows: list[dict] = []
+    who = blocked_for(db, ticket_key)
+    if who is not None:
+        member = membership(db, int(project_id), int(who["id"]))
+        if member is not None and str(member.get("status") or "") == "approved":
+            user = fetch_one(db, "SELECT email, notify_email FROM users WHERE id = :id", {"id": int(who["id"])})
+            if user:
+                rows.append(user)
+    owners = fetch_all(
+        db,
+        """SELECT u.email, u.notify_email FROM project_members m JOIN users u ON u.id = m.user_id
+           WHERE m.project_id = :p AND m.status = 'approved' AND m.role = 'owner'""",
+        {"p": int(project_id)},
+    )
+    rows.extend(owners)
+    return _unique_emails(rows)
+
+
+def notify_ticket_need_help(db: Connection, ticket_key: str) -> None:
+    """Email the responsible person and every owner when a ticket becomes need_help. One email each."""
+    from .log_scrub import scrub_shared
+    from .need_help import blocking_line
+
+    ticket = fetch_one(db, "SELECT * FROM tickets WHERE ticket_key = :k", {"k": ticket_key})
+    if ticket is None or str(ticket.get("status") or "") != "need_help":
+        return
+    project_id = int(ticket["project_id"])
+    recipients = _need_help_recipients(db, project_id, ticket_key)
+    if not recipients:
+        return
+    name = _project_name(db, project_id)
+    title = trim(to_str(ticket.get("summary") or "")) or ticket_key
+    steps = scrub_shared(trim(to_str(ticket.get("help_steps") or "")))
+    note = scrub_shared(trim(to_str(ticket.get("help_note") or "")))
+    blocking = blocking_line(steps, note)
+    lines = [
+        f"{ticket_key} ({title}) on {name} needs human.",
+        "",
+    ]
+    if blocking != "":
+        lines.append("What is blocking:")
+        lines.append(blocking)
+        lines.append("")
+    shown_steps = steps if steps != "" else note
+    if shown_steps != "":
+        lines.append("What you need to do:")
+        lines.append(shown_steps)
+        lines.append("")
+    lines.append(f"Open: {_board_ticket_url(project_id, ticket_key)}")
+    text = "\n".join(lines) + "\n"
+    subject = f"[{name}] {ticket_key} needs human"
+    for addr in recipients:
+        enqueue_mail(to=[addr], subject=subject, text=text)
+
+
 def notify_new_sign_in(db: Connection, user: dict) -> None:
     """Email every admin when upsert_github_user inserts a user. Skip the new person."""
     login = trim(to_str(user.get("login") or ""))
@@ -349,7 +410,7 @@ def _blocked_rows(db: Connection, project_id: int) -> list[dict]:
 
 def _blocked_body(project_id: int, name: str, rows: list[dict]) -> str:
     n = len(rows)
-    lines = [f"{n} tickets on {name} are blocked.", ""]
+    lines = [f"{n} tickets on {name} need human.", ""]
     shown = rows[:BLOCKED_LIST_MAX]
     for row in shown:
         key = str(row.get("ticket_key") or "")
@@ -404,7 +465,7 @@ def tick_blocked_alerts(db: Connection, now: datetime | None = None) -> str:
         else:
             db.execute("UPDATE blocked_alerts SET sent_at = :t, armed = 0 WHERE project_id = :p",
                        {"t": stamp, "p": project_id})
-        enqueue_mail(to=owners, subject=f"[{name}] {count} tickets are blocked",
+        enqueue_mail(to=owners, subject=f"[{name}] {count} tickets need human",
                      text=_blocked_body(project_id, name, rows))
         sent += 1
     return "" if sent == 0 else (str(sent) + " blocked-ticket email" + ("s" if sent != 1 else ""))

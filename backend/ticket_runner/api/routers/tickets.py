@@ -175,6 +175,8 @@ def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict]
         "test_needs": ticket_test_needs(ticket),
         "test_instructions": str(ticket.get("test_instructions") or ""),
         "help_note": board_help_note(str(ticket.get("help_note") or ""), status) if board else str(ticket.get("help_note") or ""),
+        "help_steps": str(ticket.get("help_steps") or "") if status == "need_help" else "",
+        "help_reply": str(ticket.get("help_reply") or "") if status == "need_help" else "",
         "blocked_from": str(ticket.get("blocked_from") or "") if status == "need_help" else "",
         "blocked_from_label": blocked_from_label(str(ticket.get("blocked_from") or ""))
         if status == "need_help" and str(ticket.get("blocked_from") or "") != "" else "",
@@ -841,7 +843,9 @@ def ticket_log(key: str, request: Request, db: Connection = Db):
     return ok({
         "ticket": {"key": key, "summary": str(ticket["summary"]), "status": str(ticket["status"]),
                    "project_id": coerce.to_int(ticket.get("project_id") or 0),
-                   "help_note": str(ticket.get("help_note") or "")},
+                   "help_note": str(ticket.get("help_note") or ""),
+                   "help_steps": str(ticket.get("help_steps") or "") if str(ticket.get("status") or "") == "need_help" else "",
+                   "help_reply": str(ticket.get("help_reply") or "") if str(ticket.get("status") or "") == "need_help" else ""},
         "runs": ticket_runs(db, key),
         "entries": entries,
     })

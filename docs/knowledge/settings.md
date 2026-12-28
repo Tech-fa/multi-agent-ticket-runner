@@ -52,10 +52,10 @@ Secret values are never listed here.
 | --- | --- | --- |
 | `JOB_LEASE_SECONDS` | `300` | Lease for `trun work`. Below 120: treated as 300. [`jobs.py`](../../backend/ticket_runner/services/jobs.py) |
 | `INTERACTIVE_LEASE_SECONDS` | `1800` | Lease for `trun next`. Below 300: treated as 1800. [`jobs.py`](../../backend/ticket_runner/services/jobs.py) |
-| `CI_NONE_MINUTES` | `30` | Minutes with no CI checks before a ticket is blocked. Below 1: treated as 30. [`jobs.py`](../../backend/ticket_runner/services/jobs.py) |
-| `AGENT_HELP_ATTEMPTS` | `3` | Agents that may report need-help on a ticket before it is blocked. Below 1: treated as 3. [`runner.py`](../../backend/ticket_runner/services/runner.py) |
+| `CI_NONE_MINUTES` | `30` | Minutes with no CI checks before a ticket needs human. Below 1: treated as 30. [`jobs.py`](../../backend/ticket_runner/services/jobs.py) |
+| `AGENT_HELP_ATTEMPTS` | `3` | Agents that may report need-help on a ticket before it needs human. A report marked `needs_person` skips the remaining tries. Below 1: treated as 3. [`runner.py`](../../backend/ticket_runner/services/runner.py) |
 | `AGENT_QUIET_SECONDS` | `300` | Seconds without a heartbeat or log before a review is freed, or a legacy agent is treated as silent. Below 60: treated as 300. [`runner.py`](../../backend/ticket_runner/services/runner.py) |
-| `AGENT_QUIET_RETRIES` | `3` | Silent returns or lease expiries before the ticket is blocked. Below 0: treated as 3. [`runner.py`](../../backend/ticket_runner/services/runner.py) |
+| `AGENT_QUIET_RETRIES` | `3` | Silent returns or lease expiries before the ticket needs human. Below 0: treated as 3. [`runner.py`](../../backend/ticket_runner/services/runner.py) |
 | `WATCHDOG_MAX_MINUTES` | `45` | Default run limit for a ticket with no `max_minutes` of its own. [`tickets.py`](../../backend/ticket_runner/services/tickets.py) |
 | `RUNNER_INTERVAL_SECONDS` | `60` | Worker tick. Below 1: treated as 60. [`runner.py`](../../backend/ticket_runner/services/runner.py) |
 | `UNSTICK_INTERVAL_SECONDS` | `300` | Unstick tick. Below 1: treated as 300. [`runner.py`](../../backend/ticket_runner/services/runner.py) |

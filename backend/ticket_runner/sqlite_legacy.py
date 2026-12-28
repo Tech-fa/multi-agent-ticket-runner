@@ -133,7 +133,11 @@ def migrate(db: sqlite3.Connection) -> None:
 
 
 def _migrate_blocked_from(db: sqlite3.Connection) -> None:
-    add_missing_columns(db, "tickets", {"blocked_from": "TEXT NOT NULL DEFAULT ''"})
+    add_missing_columns(db, "tickets", {
+        "blocked_from": "TEXT NOT NULL DEFAULT ''",
+        "help_steps": "TEXT NOT NULL DEFAULT ''",
+        "help_reply": "TEXT NOT NULL DEFAULT ''",
+    })
 
 
 def _migrate_human_loop(db: sqlite3.Connection) -> None:

@@ -267,7 +267,7 @@ function ImportBrief({ payload }: { payload: Record<string, unknown> }) {
   return (
     <p>
       A work items file{s.project ? ' for ' + String(s.project) : ''}: {String(s.work_items ?? 0)} work items, {String(s.epics ?? 0)} epics,
-      {' '}{String(s.requirements ?? 0)} requirements. New items become to do; to do and blocked items take the new text.
+      {' '}{String(s.requirements ?? 0)} requirements. New items become to do; to do and Needs human items take the new text.
     </p>
   )
 }

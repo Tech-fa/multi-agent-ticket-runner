@@ -12,7 +12,7 @@ A sign-in never changes the notification email. A new address is used only after
 
 Mail is plain text. A subject has line breaks removed and is cut at 100 characters. A note in the body is cut at 500. Names, notes and summaries are written by other people.
 
-The three newer messages (new sign-in, join request, blocked tickets) are handed to the background after the database transaction has ended, so a send that waits up to 15 seconds does not slow down or break the sign-in, the request or the worker tick. A send that fails (HTTP 400 or higher, or a network error) is written to the server's log without the text or the API key. Notifications never break the board. [`email.py` `send_mail`, `enqueue_mail`](../../backend/ticket_runner/services/email.py)
+The newer messages (new sign-in, join request, a ticket that needs human, and more than 5 tickets that need human) are handed to the background after the database transaction has ended, so a send that waits up to 15 seconds does not slow down or break the sign-in, the request or the worker tick. A send that fails (HTTP 400 or higher, or a network error) is written to the server's log without the text or the API key. Notifications never break the board. [`email.py` `send_mail`, `enqueue_mail`](../../backend/ticket_runner/services/email.py)
 
 The GitHub profile email is stored on the user when GitHub returns one, and each sign-in overwrites it. [`users.py`](../../backend/ticket_runner/services/users.py)
 
@@ -32,12 +32,19 @@ The GitHub profile email is stored on the user when GitHub returns one, and each
 - **Subject:** `[{project name}] {login} asks to join`
 - **Body:** who, their note, and a link to the project's members settings, where the owner accepts or refuses.
 
-### More than 5 tickets blocked
+### A ticket needs human
+
+- **When:** a ticket becomes `need_help`, from an agent's report or from the server (lease, no CI, closed pull request, failed merges). A ticket that stays `need_help` sends no further emails. One that is moved back to to-do and becomes `need_help` again sends a new one. [`email.py` `notify_ticket_need_help`](../../backend/ticket_runner/services/email.py)
+- **To:** the person whose agent ran it last, if they are still in the project and have an address, and every approved owner. Someone who is both gets one email. If no agent ran it, or that person has no address or has left, the owners are still emailed.
+- **Subject:** `[{project name}] {ticket key} needs human`
+- **Body:** the ticket key and title, what is blocking, the steps (or the note when there are no steps), and a link to the ticket. Steps and the note use the same secret scrubbing.
+
+### More than 5 tickets need human
 
 - **When:** the worker counts tickets in `need_help` per project on its tick. One email when the count goes above 5 (`BLOCKED_ALERT_ABOVE`). No other until the count has been 5 or lower again, and never more than one per project in 24 hours. What was sent is kept in `blocked_alerts`, so a restart does not send it again. Two projects are counted apart. [`email.py` `tick_blocked_alerts`](../../backend/ticket_runner/services/email.py), [`worker.py`](../../backend/ticket_runner/worker.py)
 - **To:** that project's approved owners.
-- **Subject:** `[{project name}] {n} tickets are blocked`
-- **Body:** the tickets, longest blocked first (up to 20, then "and {n} more"): key, summary, the first line of `help_note`, and since when. A link to the board.
+- **Subject:** `[{project name}] {n} tickets need human`
+- **Body:** the tickets, longest waiting first (up to 20, then "and {n} more"): key, summary, the first line of `help_note`, and since when. A link to the board.
 
 ### New proposal
 
@@ -79,7 +86,7 @@ The GitHub profile email is stored on the user when GitHub returns one, and each
 
 These events change the board and send no email.
 
-- A ticket that gets blocked (`need_help`) does not by itself send mail. The worker emails owners only when more than 5 tickets of that project are blocked at the same time. [`jobs.py` `report_need_help`, `expire_leases`, `evaluate_ticket`, `report_merge`](../../backend/ticket_runner/services/jobs.py)
+- A ticket that stays `need_help` sends no further mail after the one sent when it became `need_help`. The worker still emails owners when more than 5 tickets of that project need human at the same time.
 - A ticket sent back to to-do because CI failed, review requested changes, a person commented, or the pull request has conflicts. [`jobs.py` `evaluate_ticket`, `report_review`](../../backend/ticket_runner/services/jobs.py)
 - A ticket claimed, a review started, a merge started, a job released, a lease expired without blocking.
 - Join decisions, role changes.
@@ -89,4 +96,4 @@ These events change the board and send no email.
 - A GitHub project's config error, or the App missing on the repository.
 - A legacy (non-GitHub) review that marks the ticket done. [`review.py` `apply_review`](../../backend/ticket_runner/services/review.py)
 
-A person looking at the board sees those events. Owners are not emailed about them, except the blocked-ticket count above.
+A person looking at the board sees those events. Owners are not emailed about them, except the Needs human emails above.

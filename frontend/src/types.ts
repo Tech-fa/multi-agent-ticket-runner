@@ -312,6 +312,10 @@ export interface Card {
   test_needs: string[]
   test_instructions: string
   help_note: string
+  /** need_help only: the latest steps for the person, shown above the attempt history. */
+  help_steps?: string
+  /** need_help only: suggested text when moving the ticket back to to-do. */
+  help_reply?: string
   /** need_help only: the column it was in when it blocked (in_progress or in_review). */
   blocked_from?: string
   blocked_from_label?: string
@@ -549,7 +553,7 @@ export interface TicketRun {
 }
 
 export interface TicketLog {
-  ticket: { key: string; summary: string; status: Status; project_id: number; help_note: string }
+  ticket: { key: string; summary: string; status: Status; project_id: number; help_note: string; help_steps?: string; help_reply?: string }
   runs: TicketRun[]
   entries: { role: 'agent' | 'you' | 'tool' | 'note'; text: string }[]
 }

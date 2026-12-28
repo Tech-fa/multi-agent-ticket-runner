@@ -16,7 +16,7 @@
 
 - Commit on `${key}` and push with `git push -u origin ${key}`. Never force-push. Never commit on `${base}`. Do not merge your own pull request.
 - Commits keep your name and email from this machine's git settings (`user.name`, `user.email`).
-- The job's GitHub token cannot change files under `.github/workflows/`. A ticket that must change CI is done by a person: report need-help.
+- The job's GitHub token cannot change files under `.github/workflows/`. Changing the GitHub App's permissions does not help: job tokens never get permission to change workflow files. A ticket that must change CI is done by a person: report need-help with `--needs-person`. The step to give is that a person reviews the file and pushes it with their own GitHub login.
 - Look for an open pull request first: `gh pr list --head ${key} --base ${base} --state open`. On a re-run there usually is one: push to it and update its body with `gh pr edit <url> --body-file <file>`.
 - Otherwise open one: `gh pr create --base ${base} --head ${key} --title "${key}: <summary>" --body-file <file>`. Keep the body file out of the commit.
 - The body needs these sections, each with content:
@@ -39,8 +39,15 @@ ${test_rule}
 
 ### When you are stuck
 
-A need-help note is all the next person, or the next agent, has to go on, so make it complete. Write it to a
-file and pass it with `--note "$(cat <file>)"`. It has these parts, each one a short paragraph:
+A need-help note is all the next person, or the next agent, has to go on, so make it complete. Write the full
+note to a file and pass it with `--note "$(cat <file>)"`. Put the one recommended fix in `--steps` (or
+`--steps-file`): one sentence on what is blocking, then numbered steps with commands that can be copied. Put
+each command in its own fenced block, or on a line that starts with `$ `, so the board shows a copy button. Put
+the text a person should write when moving the ticket back to to-do in `--reply`. Other options go in the full
+note, not in the steps. When only a person can do the next step, pass `--needs-person` so the ticket waits
+now instead of after more agent attempts.
+
+The note has these parts, each one a short paragraph:
 
 1. **Blocked on**: the one thing that stops you, in a sentence.
 2. **What I tried**: each attempt and what happened.
@@ -48,7 +55,7 @@ file and pass it with `--note "$(cat <file>)"`. It has these parts, each one a s
 4. **What would unblock it**: the decision, access, or change you need. For a decision, list the options and the one you would pick.
 5. **Where the work stands**: what is committed and pushed on `${key}`, the pull request URL if there is one, and what is left.
 
-Never put a token or secret in the note.
+Never put a token or secret in the note, the steps, or the reply.
 
 ### Secrets
 

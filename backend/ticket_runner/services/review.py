@@ -395,13 +395,19 @@ def apply_review(db: Connection, ticket: dict, outcome: dict) -> bool:
             note = existing
         from .tickets import blocked_from_status
 
+        from .need_help import notify_need_help, server_help
+
+        steps, reply = server_help("legacy")
         cur = db.execute(
-            """UPDATE tickets SET status = 'need_help', help_note = :note, pr_comments = :comments, claim_boost = 0,
+            """UPDATE tickets SET status = 'need_help', help_note = :note, help_steps = :steps, help_reply = :reply,
+                pr_comments = :comments, claim_boost = 0,
                 queue_order = NULL, blocked_from = :blocked_from, updated_at = :now
              WHERE ticket_key = :key AND status = :status""",
-            {"note": note, "comments": payload, "blocked_from": blocked_from_status(status),
+            {"note": note, "steps": steps, "reply": reply, "comments": payload, "blocked_from": blocked_from_status(status),
              "now": now, "key": key, "status": status},
         )
+        if cur.rowcount == 1:
+            notify_need_help(db, key)
         return cur.rowcount == 1
 
     return False

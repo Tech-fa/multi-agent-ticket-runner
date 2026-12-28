@@ -54,7 +54,7 @@ so client routes work. Everything under `/api/` is JSON. It replaces the PHP pag
 - **owner** of a project: an approved member with role owner. The creator of a project is its first owner.
   Changes the project and its tickets, requirements, drafts, imports, documents and style page.
 - **member** of a project: an approved member. Reads the board, map, requirements, chat and files. A ticket or
-  requirement change (create, edit, delete, answer a blocked ticket, requirement add/edit/delete, import, queue
+  requirement change (create, edit, delete, answer a Needs human ticket, requirement add/edit/delete, import, queue
   a draft) becomes a **proposal** for the owners: same URL, 202 `{proposal, notice: "Sent to the project owners
   for approval."}`, and nothing on the board changes. Every other write gets 403.
 - Anyone else gets **404** for the project, its tickets and its files, as if they did not exist.
@@ -291,7 +291,7 @@ It returns:
  epics: [{id, name, description, hue, done, total}],
  columns: [{status, label, count, tickets: Card[]}],   // todo, in_progress, ready_for_review, in_review, waiting_for_owner, human_approval, need_help, done (ready_for_review, in_review and waiting_for_owner show tickets whose status is in_review)
  total, requirements: {id: text}, glossary: {term: definition},
- needs_you: [{kind: "answer"|"approve", key}]}          // blocked tickets you can answer, and human-approval tickets for owners
+ needs_you: [{kind: "answer"|"approve", key}]}          // Needs human tickets you can answer, and human-approval tickets for owners
 ```
 
 `Card`:
@@ -300,6 +300,7 @@ It returns:
 {key, id, project_id, status, summary, description, epic, epic_name, epic_description, epic_hue,
  phase, priority, estimate_days, estimate_label, max_minutes, bug_of, help_note,
  blocked_from: ""|"in_progress"|"in_review", blocked_from_label: string,   // need_help only: the column it blocked from
+ help_steps: string, help_reply: string,   // need_help only: the latest steps, and the suggested requeue text
  evidence,
  pr_urls: [], prs: [{url|null, number|null, label, host}], pr_comments: [{author, body, url|null}],
  review_first: bool, depends_on: [keys], blockers: [{key, status}],   // blockers only on to-do cards
@@ -384,7 +385,7 @@ Signed in: `{redirect: "/projects/{id}/board"}`.
  scope: {in: [], out: []}, acceptance_criteria: [{id, criterion, verification, threshold}]}
 ```
 
-A blocked ticket has `status: "Blocked"` and no note. Signed in: `{redirect}` to the same ticket on the real board.
+A ticket that needs human has `status: "Needs human"` and no note. Signed in: `{redirect}` to the same ticket on the real board.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
@@ -579,10 +580,10 @@ the approval voids it: the ticket is ready for review again once its CI passes.
 | POST | `/api/jobs/{run_id}/usage` | `{usage}` | `{run_id, usage}`. The run's final totals, open or ended within the hour: `trun` sends them when the agent exits, after its report. Each count only grows |
 | POST | `/api/jobs/{run_id}/release` | `{reason, usage?, usage_limit?}` | `{run_id, notice}`. Implement: back to to-do, branch and pull request kept. Review: the reviewer is cleared. Draft: queued again. `usage_limit: true`: the ticket note is the short reason, and attempt counts do not change |
 | POST | `/api/jobs/{run_id}/report` | `{kind: "done", pr_urls: [url], test_cmd, test_output?}` | `{run_id, key, status: "in_review", ci_state, notice}`. 400 with every problem; the ticket stays in progress |
-| POST | `/api/jobs/{run_id}/report` | `{kind: "need_help", note}` | `{run_id, notice}`. The ticket is blocked with the note (a draft fails) |
+| POST | `/api/jobs/{run_id}/report` | `{kind: "need_help", note, steps?, reply?, needs_person?}` | `{run_id, notice}`. The note is kept. After `AGENT_HELP_ATTEMPTS` (or at once when `needs_person` is true) the ticket is `need_help`. `steps` and `reply` are stored when given. A report with only `note` is still accepted. A draft fails |
 | POST | `/api/jobs/{run_id}/report` | `{kind: "review", outcome: "approved"\|"changes_requested"\|"commented_approve", merged?, note?}` | `{run_id, key, status, notice}`. Verified on GitHub first: 400 when it does not match. Approved but not merged: the ticket stays in review, approved at the pull request's head commit, and is not reviewed again; a merge job merges it |
 | POST | `/api/jobs/{run_id}/report` | `{kind: "draft", answer: object\|string}` | `{run_id, draft_id, status: "ready"\|"failed", error, notice}` |
-| POST | `/api/jobs/{run_id}/report` | `{kind: "merge", merged: bool, error?}` | `{run_id, key, status, notice}`. `merged: true` is checked on GitHub (every pull request of the ticket merged): done, else 400. `merged: false` releases the merge for the next member, with the error kept; after 3 failures in a row the ticket is blocked (`need_help`) with the error. Exception: when `mergeable` was unknown at claim time and the error says GitHub was still computing mergeability, the failure does not count (run outcome `merge_not_ready`) and the server reads the pull requests through the App right away. When the error says there is a conflict, the server re-reads the pull requests whatever the stored `mergeable` value was; if GitHub confirms the conflict, the ticket goes back to to-do (rebase) and the failure does not count. Otherwise the next merge job tries again. A branch-policy refusal always counts |
+| POST | `/api/jobs/{run_id}/report` | `{kind: "merge", merged: bool, error?}` | `{run_id, key, status, notice}`. `merged: true` is checked on GitHub (every pull request of the ticket merged): done, else 400. `merged: false` releases the merge for the next member, with the error kept; after 3 failures in a row the ticket needs human (`need_help`) with the error and the steps. Exception: when `mergeable` was unknown at claim time and the error says GitHub was still computing mergeability, the failure does not count (run outcome `merge_not_ready`) and the server reads the pull requests through the App right away. When the error says there is a conflict, the server re-reads the pull requests whatever the stored `mergeable` value was; if GitHub confirms the conflict, the ticket goes back to to-do (rebase) and the failure does not count. Otherwise the next merge job tries again. A branch-policy refusal always counts |
 | GET | `/api/jobs/mine` | | `{runs: [{run_id, kind, project_id, ticket_key, draft_id, machine, agent, started_at, last_heartbeat, lease_expires_at, ended_at, outcome, usage}]}`: the caller's open runs |
 
 A run belongs to whoever took it: anyone else gets 404. A run that ended (reported, released, expired, or its
@@ -622,7 +623,7 @@ proof; CI is)".
 - no checks for `CI_NONE_MINUTES` (30): need_help "This repository has no CI checks on the pull request.".
 
 The worker also expires leases every tick: an implementation goes back to to-do with a "continue" note (after
-`AGENT_QUIET_RETRIES` returns it is blocked), a review frees the ticket, a merge is free for the next member, a
+`AGENT_QUIET_RETRIES` returns it needs human), a review frees the ticket, a merge is free for the next member, a
 draft is queued again. The same tick marks a `need_help` ticket done when every one of its pull requests is
 already merged.
 

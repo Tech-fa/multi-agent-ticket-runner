@@ -307,8 +307,8 @@ Both are off until an owner (or the admin) turns them on in *Project settings*. 
   address answers *This board is not available* and 404.
 - **Share a view-only link.** *Create link* makes `/share/{code}` (the project id is not in the address). Signed
   out, a visitor sees the board and can open a ticket to read its title, details, status, priority, epic,
-  dependencies, goal, scope and acceptance criteria. They cannot change anything. A blocked ticket is marked
-  *Blocked*, without its note. *Replace link* makes a new address and the old one stops working. *Turn off*
+  dependencies, goal, scope and acceptance criteria. They cannot change anything. A ticket that needs human is marked
+  *Needs human*, without its note. *Replace link* makes a new address and the old one stops working. *Turn off*
   does the same. Signed in, the link opens the real board (or *Request to join* when the project is private and
   you are not a member).
 
@@ -375,7 +375,8 @@ for anyone writing another client. The web board shows who works on what, live.
   still running or the branch is behind, a merge job merges it later. Changes requested send it back to the author. Watch it on the board; each ticket's **Log** shows every job that ran on it (who, which machine, how it ended
   and why) and the agent's output.
 - **Stuck agents.** An agent that reports need-help hands the ticket to the next agent with its note; after three
-  stuck attempts in a row the ticket is blocked. A project owner, or the person whose agent ran it, writes what is
+  stuck attempts in a row the ticket needs human. A report marked `--needs-person` does that on the first attempt.
+  The card opens with the steps. A project owner, or the person whose agent ran it, writes what is
   missing on the card and moves it back to to do. The details stay on the ticket for every later agent and person.
 - **Budgets.** Each person limits what their own agents spend **on each project**: the most tokens per day, week
   or month (only runs on that project count). It is soft: a running job finishes, then `trun work` waits for the

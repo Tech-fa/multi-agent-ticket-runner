@@ -26,7 +26,7 @@ When the installation grants Contents write and Pull requests write, the server 
 
 The job's `gh` and `git` then use that token to clone, push, open a pull request, comment a review and merge. Pushes, pull requests, reviews and merges made with it show the App's bot account (`<slug>[bot]`) on GitHub. Commits keep the person's name and email from their git settings. [`jobs.py`](../../backend/ticket_runner/services/jobs.py), [`cli/trun_cli/gh.py`](../../cli/trun_cli/gh.py)
 
-The App is not given Workflows permission. A push that changes a file in `.github/workflows/` is refused by GitHub.
+The App is not given Workflows permission. A push that changes a file in `.github/workflows/` is refused by GitHub. Changing the App's permissions does not help: job tokens never request that permission. A person reviews the file and pushes it with their own GitHub login.
 
 ## Which token a job uses
 
