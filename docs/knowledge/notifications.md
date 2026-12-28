@@ -12,7 +12,7 @@ A sign-in never changes the notification email. A new address is used only after
 
 Mail is plain text. A subject has line breaks removed and is cut at 100 characters. A note in the body is cut at 500. Names, notes and summaries are written by other people.
 
-The newer messages (new sign-in, join request, a ticket that needs human, and more than 5 tickets that need human) are handed to the background after the database transaction has ended, so a send that waits up to 15 seconds does not slow down or break the sign-in, the request or the worker tick. A send that fails (HTTP 400 or higher, or a network error) is written to the server's log without the text or the API key. Notifications never break the board. [`email.py` `send_mail`, `enqueue_mail`](../../backend/ticket_runner/services/email.py)
+The newer messages (new sign-in, join request, a ticket that needs human, a waiting ticket that may be ready to continue, and more than 5 tickets that need human) are handed to the background after the database transaction has ended, so a send that waits up to 15 seconds does not slow down or break the sign-in, the request or the worker tick. A send that fails (HTTP 400 or higher, or a network error) is written to the server's log without the text or the API key. Notifications never break the board. [`email.py` `send_mail`, `enqueue_mail`](../../backend/ticket_runner/services/email.py)
 
 The GitHub profile email is stored on the user when GitHub returns one, and each sign-in overwrites it. [`users.py`](../../backend/ticket_runner/services/users.py)
 
@@ -38,6 +38,13 @@ The GitHub profile email is stored on the user when GitHub returns one, and each
 - **To:** the person whose agent ran it last, if they are still in the project and have an address, and every approved owner. Someone who is both gets one email. If no agent ran it, or that person has no address or has left, the owners are still emailed.
 - **Subject:** `[{project name}] {ticket key} needs human`
 - **Body:** the ticket key and title, what is blocking, the steps (or the note when there are no steps), and a link to the ticket. Steps and the note use the same secret scrubbing.
+
+### A waiting ticket may be ready to continue
+
+- **When:** a `need_help` ticket's pull request gets a new commit, a conflict with the base branch goes away, or CI that failed or was missing now passes. At most one such email per person each time the ticket needs a human, however many changes follow. The card still shows the latest change. [`email.py` `notify_ticket_help_ready`](../../backend/ticket_runner/services/email.py), [`need_help.py` `check_help_ready`](../../backend/ticket_runner/services/need_help.py)
+- **To:** the same people as *A ticket needs human*: the responsible member (`blocked_for`) and every approved owner. Someone who is both gets one email.
+- **Subject:** `[{project name}] {ticket key} may be ready to continue`
+- **Body:** the ticket key and title, what changed and when, that the board only suggests, and a link to the ticket. GitHub commit messages are not copied into the body.
 
 ### More than 5 tickets need human
 
@@ -86,7 +93,7 @@ The GitHub profile email is stored on the user when GitHub returns one, and each
 
 These events change the board and send no email.
 
-- A ticket that stays `need_help` sends no further mail after the one sent when it became `need_help`. The worker still emails owners when more than 5 tickets of that project need human at the same time.
+- A ticket that stays `need_help` sends no further *needs human* mail after the one sent when it became `need_help`. It may send one *may be ready to continue* email if a pull request change is a sign the cause is fixed. The worker still emails owners when more than 5 tickets of that project need human at the same time.
 - A ticket sent back to to-do because CI failed, review requested changes, a person commented, or the pull request has conflicts. [`jobs.py` `evaluate_ticket`, `report_review`](../../backend/ticket_runner/services/jobs.py)
 - A ticket claimed, a review started, a merge started, a job released, a lease expired without blocking.
 - Join decisions, role changes.
