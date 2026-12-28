@@ -315,7 +315,8 @@ def _board_state(db: Connection, request: Request, project_id: int, epic: str) -
                               JOIN users u ON u.id = r.user_id WHERE r.project_id = :p AND r.ticket_key <> ''
                               ORDER BY r.ticket_key, r.started_at DESC, r.seq DESC""", {"p": project_id}):
         last_runner[str(r["ticket_key"])] = {"id": int(r["id"]), "login": str(r["login"])}
-    me = int(user_of(request)["id"])
+    user = user_of(request)
+    me = int(user["id"])
     ordered = {status: order_column(grouped.get(status, []), status) for status in grouped}
     return {
         "role": role,
@@ -333,6 +334,7 @@ def _board_state(db: Connection, request: Request, project_id: int, epic: str) -
         "last_runner": last_runner,
         "with_runs": set(last_runner),
         "me": me,
+        "me_login": str(user.get("login") or ""),
         "agents": project_agents(db, project_id),
     }
 
@@ -358,7 +360,9 @@ def _card_for_board(state: dict, ticket: dict, status: str, index: int, cards: l
     return card
 
 
-def _needs_you(state: dict) -> list[dict]:
+def _needs_you(db: Connection, state: dict) -> list[dict]:
+    from ...services.jobs import github_approve_needs_you
+
     rows: list[dict] = []
     epic_filter = state["epic_filter"]
     for t in state["all_tickets"]:
@@ -372,6 +376,10 @@ def _needs_you(state: dict) -> list[dict]:
                 rows.append({"kind": "answer", "key": key})
         elif t["status"] == "human_approval" and state["role"] in ("owner", "admin"):
             rows.append({"kind": "approve", "key": key})
+    rows.extend(github_approve_needs_you(
+        db, state["project"], state["all_tickets"], str(state.get("me_login") or ""),
+        str(state["role"]), epic_filter,
+    ))
     return rows
 
 
@@ -425,7 +433,7 @@ def board(project_id: int, request: Request, epic: str = "", tickets: str = "1",
         "requirements": state["req_text"],
         "glossary": glossary(db, project_id),
         "agents": state["agents"],
-        "needs_you": _needs_you(state),
+        "needs_you": _needs_you(db, state),
     })
 
 

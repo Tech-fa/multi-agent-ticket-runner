@@ -2352,6 +2352,89 @@ def sync_owner_wait(db: Connection, ticket: dict, now: datetime | None = None) -
     return "owner_wait"
 
 
+def stored_github_pr_url(url: str) -> str:
+    """A github.com pull request URL rebuilt from a URL stored on the ticket, or ''."""
+    parsed = _parse_pr_url(url)
+    if parsed is None:
+        return ""
+    repo, number = parsed
+    return "https://github.com/" + repo + "/pull/" + str(number)
+
+
+def _login_key(value: str) -> str:
+    return trim(value).lstrip("@").lower()
+
+
+def _individual_login(value: str) -> str:
+    """A GitHub user login, or '' for a team, an email, or empty text."""
+    name = _login_key(value)
+    if name == "" or "/" in name or "@" in name or " " in name:
+        return ""
+    return name
+
+
+def _pr_approver_logins(row: dict, project: dict) -> list[str]:
+    """Requested reviewers and CODEOWNERS of the changed files, as GitHub user logins."""
+    from .codeowners import owners_for_paths
+
+    names: list[str] = []
+    for raw in row.get("requested_reviewers") or []:
+        login = _individual_login(str(raw))
+        if login and login not in names:
+            names.append(login)
+    files = [str(path) for path in (row.get("files") or []) if str(path)]
+    for raw in owners_for_paths(to_str(project.get("codeowners") or ""), files):
+        login = _individual_login(str(raw))
+        if login and login not in names:
+            names.append(login)
+    return names
+
+
+def _project_member_roles(db: Connection, project_id: int) -> dict[str, str]:
+    rows = fetch_all(db, """SELECT u.login, m.role FROM project_members m JOIN users u ON u.id = m.user_id
+                            WHERE m.project_id = :p AND m.status = 'approved'""", {"p": int(project_id)})
+    return {_login_key(str(r.get("login") or "")): str(r.get("role") or "member")
+            for r in rows if _login_key(str(r.get("login") or ""))}
+
+
+def github_approve_needs_you(db: Connection, project: dict, tickets: list[dict], me_login: str, role: str,
+                             epic_filter: str = "") -> list[dict]:
+    """Needs-you rows for tickets waiting on a GitHub approval, one per pull request that still waits."""
+    from .github_sync import pr_state_row, waiting_for_required_review
+    from .review import ticket_pr_list
+
+    me = _login_key(me_login)
+    members = _project_member_roles(db, int(project["id"]))
+    rows: list[dict] = []
+    for ticket in tickets:
+        if epic_filter != "" and ticket.get("epic") != epic_filter:
+            continue
+        if to_str(ticket.get("status")) != "in_review" or trim(to_str(ticket.get("owner_wait_note") or "")) == "":
+            continue
+        key = str(ticket["ticket_key"])
+        ci_ok = to_str(ticket.get("ci_state")) == "passed"
+        for stored in ticket_pr_list(to_str(ticket.get("pr_urls") or "")):
+            href = stored_github_pr_url(stored)
+            parsed = _parse_pr_url(stored)
+            if href == "" or parsed is None:
+                continue
+            pr = pr_state_row(db, parsed[0], parsed[1])
+            if pr is None or not waiting_for_required_review(pr, ci_ok):
+                continue
+            author = _login_key(str(pr.get("author_login") or ""))
+            if me != "" and me == author:
+                continue
+            matched = [login for login in _pr_approver_logins(pr, project)
+                       if login in members and login != author]
+            if matched:
+                if me not in matched:
+                    continue
+            elif role not in ("owner", "admin"):
+                continue
+            rows.append({"kind": "github_approve", "key": key, "pr_url": href})
+    return rows
+
+
 def ci_tick(db: Connection, now: datetime | None = None) -> str:
     """The worker's pass over tickets awaiting CI: the no-CI timeout needs a clock, not a webhook."""
     notes = []

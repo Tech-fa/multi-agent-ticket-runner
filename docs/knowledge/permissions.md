@@ -57,6 +57,8 @@ Anyone signed in may create a project for a GitHub repository they can push to. 
 
 An owner answers a Needs human ticket. [`tickets.py` router `requeue`](../../backend/ticket_runner/api/routers/tickets.py)
 
+**Needs you** on the board lists a ticket that waits for a GitHub approval for the requested reviewers and the code owners of the protected files, when they are members. The author of the pull request does not see it. When none of those people are members, the project's owners see the row. [`jobs.py` `github_approve_needs_you`](../../backend/ticket_runner/services/jobs.py)
+
 ## Member
 
 An approved member of a project:
@@ -66,6 +68,7 @@ An approved member of a project:
 - takes jobs with `trun` for projects they belong to;
 - proposes ticket and requirement changes, imports, drafts and design changes; an owner approves them;
 - answers a Needs human ticket when their agent ran it last;
+- sees a **Needs you** row for a ticket that waits for their GitHub approval, when GitHub asked them or they own the protected files, and they are not the pull request's author;
 - sets their own token budget for that project, in the browser;
 - reads their own budget (needed by `trun work`).
 

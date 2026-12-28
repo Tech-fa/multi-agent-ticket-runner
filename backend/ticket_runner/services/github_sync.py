@@ -506,8 +506,25 @@ def _on_pull_request(db: Connection, event: str, payload: dict, client: GitHubAp
             row = refresh_review_gate(db, client, repo, int(row["number"]), inst, pr)
         except GitHubAppError:
             pass
+    if event == "pull_request_review":
+        _mark_approval_reread(db, payload, row)
+        row = pr_state_row(db, repo, int(row["number"])) or row
     on_pr_state_changed(db, row)
     return f"{event} #{row.get('number')}"
+
+
+def _mark_approval_reread(db: Connection, payload: dict, row: dict) -> None:
+    """After an approval, GitHub can still report REVIEW_REQUIRED for a short time. Ask the next poll to read again."""
+    review = payload.get("review") if isinstance(payload.get("review"), dict) else {}
+    if str(payload.get("action") or "") != "submitted":
+        return
+    if str(review.get("state") or "").lower() != "approved":
+        return
+    checks = row.get("checks") or {}
+    ci_ok = int(checks.get("pending") or 0) == 0 and int(checks.get("failure") or 0) == 0
+    soon = 1 if waiting_for_required_review(row, ci_ok) else 0
+    db.execute("UPDATE pr_state SET reread_soon = :s WHERE repo = :r AND number = :n",
+               {"s": soon, "r": str(row.get("repo") or ""), "n": int(row.get("number") or 0)})
 
 
 def _save_comments(db: Connection, repo: str, number: int, comments: list[dict]) -> dict:
@@ -703,7 +720,8 @@ def tracked_prs(db: Connection) -> list[tuple[str, int, int]]:
 
 def poll_github(db: Connection, client: GitHubApp | None) -> str:
     """The fallback for missed webhooks: refresh stale project configs (older than CONFIG_STALE_MINUTES) and
-    the pr_state of tracked pull requests (older than PR_STALE_MINUTES). Skipped without an App."""
+    the pr_state of tracked pull requests (older than PR_STALE_MINUTES). A pull request marked reread_soon
+    (an approval webhook that still left it waiting) is read on this tick, not after 5 minutes. Skipped without an App."""
     from .project_config import refresh_project_config
 
     if client is None:
@@ -727,12 +745,17 @@ def poll_github(db: Connection, client: GitHubApp | None) -> str:
         problems.append(str(e))
     prs = 0
     for repo, number, inst in tracked_prs(db)[:POLL_MAX_PRS]:
-        row = fetch_one(db, "SELECT updated_at FROM pr_state WHERE repo = :r AND number = :n", {"r": repo, "n": number})
+        row = fetch_one(db, "SELECT updated_at, reread_soon FROM pr_state WHERE repo = :r AND number = :n",
+                        {"r": repo, "n": number})
+        soon = int((row or {}).get("reread_soon") or 0) == 1
         age = _ago(str(row["updated_at"])) if row else None
-        if age is not None and age < PR_STALE_MINUTES * 60:
+        if not soon and age is not None and age < PR_STALE_MINUTES * 60:
             continue
         try:
             refresh_pr(db, client, repo, number, inst)
+            if soon:
+                db.execute("UPDATE pr_state SET reread_soon = 0 WHERE repo = :r AND number = :n",
+                           {"r": repo, "n": number})
             prs += 1
         except GitHubAppError as e:
             problems.append(str(e))

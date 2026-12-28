@@ -17,6 +17,7 @@ import { useRun } from '../useRun'
 import { useDesign } from '../design'
 import { designBannerDismissed, dismissDesignBanner } from '../designBanner'
 import { BoardColumn } from './BoardColumn'
+import { NeedsYou } from './NeedsYou'
 import { ImportDialog } from './ImportDialog'
 import { EpicDialog } from './EpicDialog'
 import { TicketDialog } from './TicketDialog'
@@ -467,72 +468,6 @@ function agentStateWords(agent: ProjectAgent): string {
     return until ? `waiting for its usage limit, until ${until}` : 'waiting for its usage limit'
   }
   return STATE_WORDS[agent.state] || agent.state
-}
-
-interface NeedRow {
-  key: string
-  text: string
-  to?: string
-  answerKey?: string
-  cardKey?: string
-}
-
-/** Tickets and owner chores that wait for this person. Hidden when the list is empty. */
-function NeedsYou({ projectId, items, canEdit, pendingProposals, joinRequests }: {
-  projectId: number
-  items: Board['needs_you']
-  canEdit: boolean
-  pendingProposals: number
-  joinRequests: JoinRequest[]
-}) {
-  const rows: NeedRow[] = []
-  for (const item of items) {
-    if (item.kind === 'answer') {
-      rows.push({ key: 'blocked-' + item.key, text: item.key + ' needs an answer', answerKey: item.key })
-    }
-  }
-  if (canEdit) {
-    for (const item of items) {
-      if (item.kind === 'approve') {
-        rows.push({ key: 'approve-' + item.key, text: 'Approve ' + item.key + ' for review', cardKey: item.key })
-      }
-    }
-    if (pendingProposals > 0) {
-      rows.push({
-        key: 'proposals',
-        text: pendingProposals === 1 ? 'One proposal waits for an owner' : pendingProposals + ' proposals wait for an owner',
-        to: `/projects/${projectId}/proposals`,
-      })
-    }
-    if (joinRequests.length > 0) {
-      rows.push({
-        key: 'joins',
-        text: joinRequests.length === 1
-          ? joinRequests[0].user.login + ' asked to join'
-          : joinRequests.length + ' people asked to join',
-        to: `/projects/${projectId}/settings/members`,
-      })
-    }
-  }
-  if (rows.length === 0) {
-    return null
-  }
-  return (
-    <section className="needs-you" aria-label="Needs you">
-      <h2>Needs you</h2>
-      <ul>
-        {rows.map((row) => (
-          <li key={row.key}>
-            {row.to
-              ? <Link to={row.to}>{row.text}</Link>
-              : row.answerKey
-                ? <a href={'#answer-' + encodeURIComponent(row.answerKey)}>{row.text}</a>
-                : <a href={'#card-' + encodeURIComponent(row.cardKey ?? '')}>{row.text}</a>}
-          </li>
-        ))}
-      </ul>
-    </section>
-  )
 }
 
 /** One setup problem at a time, most important first, with the button that fixes it. */

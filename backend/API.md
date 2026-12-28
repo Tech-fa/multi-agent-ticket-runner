@@ -276,7 +276,9 @@ review: {merge_method: merge|squash|rebase,     # default merge
 
 The worker polls as a fallback, without the App it skips this. It reads ticket-runner.yml again for every
 project last checked more than 10 minutes ago. It refreshes `pr_state` (reviews, comments and checks) for the pull
-requests of tickets that are not done, at most 50 per tick, each at most every 5 minutes.
+requests of tickets that are not done, at most 50 per tick, each at most every 5 minutes. After an approving
+`pull_request_review` webhook, if GitHub still reports the pull request as waiting for a required review, the
+next tick reads that pull request again (`reread_soon`) instead of waiting out the 5 minutes.
 
 ## Board and tickets (index.php, chat.php)
 
@@ -291,7 +293,13 @@ It returns:
  epics: [{id, name, description, hue, done, total}],
  columns: [{status, label, count, tickets: Card[]}],   // todo, in_progress, ready_for_review, in_review, waiting_for_owner, human_approval, need_help, done (ready_for_review, in_review and waiting_for_owner show tickets whose status is in_review)
  total, requirements: {id: text}, glossary: {term: definition},
- needs_you: [{kind: "answer"|"approve", key}]}          // Needs human tickets you can answer, and human-approval tickets for owners
+ needs_you: [{kind: "answer"|"approve"|"github_approve", key, pr_url?}]}
+ // answer: Needs human tickets you can answer. approve: human-approval tickets, for owners.
+ // github_approve: an in_review ticket with owner_wait_note, one row per pull request that still needs a
+ // required review. pr_url is rebuilt from a pull request stored on the ticket and is always https://github.com/.
+ // Shown to requested reviewers and code owners of the protected files who are members, except the pull
+ // request author. When none of those people are members, the project's owners (and the admin) see it.
+ // Public and shared boards do not include needs_you.
 ```
 
 `Card`:
