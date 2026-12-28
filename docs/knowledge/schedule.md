@@ -14,7 +14,7 @@ SIGTERM or SIGINT ends it after the current step, stops leftover legacy agents, 
 
 1. Settle stopping legacy projects. If any legacy project is started or still finishing, run one pass: drafts, the agent watch, cleanup, review and claiming. That pass only runs projects without a GitHub repository. [`worker.py` `tick_run`](../../backend/ticket_runner/worker.py)
 2. Poll GitHub through the App (skipped when the App is not configured): refresh a project's config when it was last checked more than 10 minutes ago, retry a knowledge-file check that could not read GitHub earlier, and refresh a tracked pull request when it was last read more than 5 minutes ago, at most 50 pull requests. This is the fallback for missed webhooks. [`github_sync.py` `poll_github`](../../backend/ticket_runner/services/github_sync.py), [`knowledge.py` `retry_pending_checks`](../../backend/ticket_runner/services/knowledge.py)
-3. Jobs step, whether or not a project is started: expire leases, free stale reviews, apply the no-CI timeout, re-check tickets waiting for a GitHub approval, and mark a `need_help` ticket done when every one of its pull requests is already merged. [`jobs.py` `tick`](../../backend/ticket_runner/services/jobs.py)
+3. Jobs step, whether or not a project is started: expire leases, free stale reviews, apply the no-CI timeout, re-check tickets waiting for a GitHub approval, mark a `need_help` ticket done when every one of its pull requests is already merged, and compare a waiting ticket's stored pull request state so a new commit, a resolved conflict, or CI that now passes can suggest moving it to to-do. [`jobs.py` `tick`](../../backend/ticket_runner/services/jobs.py), [`need_help.py` `check_help_ready`](../../backend/ticket_runner/services/need_help.py)
 4. Count tickets that need human (`need_help`) per project. When a project goes above 5, email its owners, at most once until the count is 5 or lower again, and at most once in 24 hours. [`email.py` `tick_blocked_alerts`](../../backend/ticket_runner/services/email.py)
 
 ### Every `UNSTICK_INTERVAL_SECONDS` (default 300), and once at start
@@ -31,9 +31,9 @@ GitHub posts to `/api/github/webhook`. The `X-Hub-Signature-256` HMAC with `GITH
 | `installation` deleted or suspend | clear the installation on those projects |
 | `installation_repositories` | add or remove the installation on the named repositories |
 | `push` to a project's base branch | mark the config stale; the worker's next GitHub poll reads `ticket-runner.yml`, the skills and the knowledge pages again |
-| `pull_request`, `pull_request_review` | update the stored pull request, then apply CI and review rules; a `need_help` ticket whose pull requests are all merged becomes `done` |
-| `check_run`, `check_suite`, `status` | refresh checks, then apply CI and review rules |
-| `issue_comment`, `pull_request_review_comment` | store the comment, then apply CI and review rules |
+| `pull_request`, `pull_request_review` | update the stored pull request, then apply CI and review rules; a `need_help` ticket whose pull requests are all merged becomes `done`; a waiting ticket whose head commit or conflict changed may show a suggestion |
+| `check_run`, `check_suite`, `status` | refresh checks, then apply CI and review rules; CI that now passes on a waiting ticket may show a suggestion |
+| `issue_comment`, `pull_request_review_comment` | store the comment, then apply CI and review rules; a comment alone is not a suggestion |
 
 [`github_sync.py` `handle_event`](../../backend/ticket_runner/services/github_sync.py)
 

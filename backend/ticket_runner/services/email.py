@@ -334,6 +334,38 @@ def notify_ticket_need_help(db: Connection, ticket_key: str) -> None:
         enqueue_mail(to=[addr], subject=subject, text=text)
 
 
+def notify_ticket_help_ready(db: Connection, ticket_key: str) -> None:
+    """Email the same people as the Needs human mail, once, when a waiting ticket may be ready to continue."""
+    from .need_help import help_ready_out
+
+    ticket = fetch_one(db, "SELECT * FROM tickets WHERE ticket_key = :k", {"k": ticket_key})
+    if ticket is None or str(ticket.get("status") or "") != "need_help":
+        return
+    ready = help_ready_out(ticket)
+    if ready is None:
+        return
+    project_id = int(ticket["project_id"])
+    recipients = _need_help_recipients(db, project_id, ticket_key)
+    if not recipients:
+        return
+    name = _project_name(db, project_id)
+    title = trim(to_str(ticket.get("summary") or "")) or ticket_key
+    lines = [
+        f"{ticket_key} ({title}) on {name} may be ready to continue.",
+        "",
+        "What changed:",
+        ready["summary"] + ((" at " + ready["at"]) if ready["at"] else ""),
+        "",
+        "The board only suggests this. Move the ticket to to-do if the cause is fixed.",
+        "",
+        f"Open: {_board_ticket_url(project_id, ticket_key)}",
+    ]
+    text = "\n".join(lines) + "\n"
+    subject = f"[{name}] {ticket_key} may be ready to continue"
+    for addr in recipients:
+        enqueue_mail(to=[addr], subject=subject, text=text)
+
+
 def notify_new_sign_in(db: Connection, user: dict) -> None:
     """Email every admin when upsert_github_user inserts a user. Skip the new person."""
     login = trim(to_str(user.get("login") or ""))

@@ -301,6 +301,7 @@ It returns:
  phase, priority, estimate_days, estimate_label, max_minutes, bug_of, help_note,
  blocked_from: ""|"in_progress"|"in_review", blocked_from_label: string,   // need_help only: the column it blocked from
  help_steps: string, help_reply: string,   // need_help only: the latest steps, and the suggested requeue text
+ help_ready: {kind, summary, at, sha, reply}|null,   // need_help only: a pull request change that may mean the cause is fixed
  evidence,
  pr_urls: [], prs: [{url|null, number|null, label, host}], pr_comments: [{author, body, url|null}],
  review_first: bool, depends_on: [keys], blockers: [{key, status}],   // blockers only on to-do cards
@@ -343,7 +344,7 @@ dod, requirements, criteria: [{id, criterion, verification, threshold, covers}],
 | PUT | `/api/tickets/{key}` | `TicketInput` (JSON or multipart like create) | `{key, notice}` |
 | DELETE | `/api/tickets/{key}?confirm=yes` | | `{notice, affected: [keys that lost the dependency]}` |
 | POST | `/api/tickets/{key}/move` | `{direction: "up"\|"down"\|"place", position?: 1-based}` | `{key}` |
-| POST | `/api/tickets/{key}/requeue` | `{answer?}` (need_help only) | `{key}` |
+| POST | `/api/tickets/{key}/requeue` | `{answer?}` (need_help only) | `{key}`. Moves the ticket to to-do. When `help_ready` is set, the board fills `answer` with `help_ready.reply`; the caller may edit it. The server never requeues by itself. |
 | POST | `/api/tickets/{key}/stop` | | `{key}`. Stops the agent and returns the ticket to to-do. 400 when it is not running |
 | GET | `/api/tickets/{key}/history` | | `{key, events: Event[]}`, oldest first. Members+ |
 | PUT | `/api/tickets/{key}/assignee` | `{user_id: int\|null}` | `{key, assignee: Person\|null, notice}`. Owner+. 400 when the user is not an approved member of the project |

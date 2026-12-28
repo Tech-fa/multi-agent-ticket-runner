@@ -198,6 +198,9 @@ def _migrate_jobs(db: sqlite3.Connection) -> None:
         "merge_failures": "INTEGER NOT NULL DEFAULT 0",
         "owner_wait_note": "TEXT NOT NULL DEFAULT ''",
         "owner_wait_notified": "INTEGER NOT NULL DEFAULT 0",
+        "help_watch": "TEXT NOT NULL DEFAULT ''",
+        "help_ready": "TEXT NOT NULL DEFAULT ''",
+        "help_ready_mailed": "INTEGER NOT NULL DEFAULT 0",
     })
     db.execute(
         """CREATE TABLE IF NOT EXISTS job_runs (
