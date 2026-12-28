@@ -910,6 +910,16 @@ a.epic-link:hover { text-decoration: underline; }
     font-size: 0.9375rem;
     white-space: pre-wrap;
 }
+.card .note-ready, .ticket-view .note-ready {
+    margin: 0;
+    padding: 0.35rem 0.45rem;
+    border-radius: 0.25rem;
+    background: var(--ok-bg);
+    color: var(--ok);
+    font-size: 0.9375rem;
+}
+.ticket-view .note-title { margin: 0 0 0.2rem; font-weight: 700; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; }
+.ticket-view .note-text { margin: 0; }
 
 .card .desc { margin: 0.35rem 0 0; color: var(--muted); font-size: 0.9375rem; white-space: pre-wrap; }
 .card .why { margin: 0.35rem 0 0; font-size: 0.9375rem; }

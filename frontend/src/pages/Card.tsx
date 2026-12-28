@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type M
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, seg } from '../api'
+import { HelpReady } from '../components/HelpReady'
 import { NeedHelp } from '../components/NeedHelp'
 import { suggestedReply } from '../helpSteps'
 import { priorityLabel } from '../priority'
@@ -41,7 +42,15 @@ export function CardView({
   onDragStart, onDragEnd, onDragOverCard, onDropOnCard,
 }: CardProps) {
   const { run, busy } = useRun()
-  const [answer, setAnswer] = useState(() => suggestedReply(card.help_reply))
+  const readyReply = (card.help_ready?.reply ?? '').trim()
+  const suggested = readyReply !== '' ? readyReply : suggestedReply(card.help_reply)
+  const [seen, setSeen] = useState(suggested)
+  const [draft, setDraft] = useState<string | null>(null)
+  if (suggested !== seen) {
+    setSeen(suggested)
+    setDraft(null)
+  }
+  const answer = draft ?? suggested
   const fileInput = useRef<HTMLInputElement>(null)
   const dragged = useRef(false)
   const board = `/projects/${projectId}/board`
@@ -54,7 +63,7 @@ export function CardView({
   async function requeue() {
     const done = await run(() => api.post(`/api/tickets/${seg(card.key)}/requeue`, { answer }), card.key + ' is back in to do.')
     if (done !== undefined) {
-      setAnswer('')
+      setDraft('')
     }
   }
 
@@ -220,6 +229,9 @@ export function CardView({
       {card.status === 'need_help' && ((card.help_steps ?? '') !== '' || card.help_note !== '') && (
         <NeedHelp steps={card.help_steps ?? ''} note={card.help_note} compact />
       )}
+      {card.status === 'need_help' && card.help_ready && (
+        <HelpReady ready={card.help_ready} />
+      )}
       {canEdit && card.status === 'human_approval' && (
         <div className="requeue">
           <button type="button" disabled={busy} onClick={() => void run(() => api.post(`/api/tickets/${seg(card.key)}/human-approve`, {}))}>Approve for review</button>
@@ -233,9 +245,9 @@ export function CardView({
             placeholder="What is missing: the decision, the access, the fix. Whoever picks it up next reads it."
             aria-label="Details for whoever picks it up next"
             value={answer}
-            onChange={(e) => setAnswer(e.target.value)}
+            onChange={(e) => setDraft(e.target.value)}
           />
-          <button type="submit" disabled={busy}>Add details and send back to To do</button>
+          <button type="submit" disabled={busy}>{card.help_ready ? 'Move to to-do' : 'Add details and send back to To do'}</button>
         </form>
       )}
       {card.status === 'need_help' && !(card.can_answer ?? canEdit) && (

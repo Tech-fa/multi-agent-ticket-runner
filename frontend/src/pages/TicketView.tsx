@@ -8,7 +8,9 @@ import { api, messageOf, seg } from '../api'
 import { Avatar } from '../components/Shell'
 import { Dialog } from '../components/Dialog'
 import { Linkified } from '../components/Linkified'
+import { HelpReady } from '../components/HelpReady'
 import { NeedHelp } from '../components/NeedHelp'
+import { suggestedReply } from '../helpSteps'
 import { statusLabel } from '../statusLabel'
 import { age, fullWhen } from '../proposing'
 import { priorityLabel } from '../priority'
@@ -183,6 +185,15 @@ function TicketBody({ card, projectId, statusByKey, glossary, canEdit }: {
       )}
       {card.status === 'need_help' && ((card.help_steps ?? '') !== '' || card.help_note !== '') && (
         <NeedHelp steps={card.help_steps ?? ''} note={card.help_note} />
+      )}
+      {card.status === 'need_help' && card.help_ready && (
+        <HelpReady ready={card.help_ready} />
+      )}
+      {card.status === 'need_help' && (card.can_answer ?? canEdit) && (
+        <NeedHelpAnswer card={card} />
+      )}
+      {card.status === 'need_help' && !(card.can_answer ?? canEdit) && (
+        <p className="hint">Waiting for a project owner{card.blocked_for ? ' or ' + card.blocked_for.login : ''} to answer.</p>
       )}
       {card.status !== 'need_help' && card.help_note !== '' && (
         <div className="note">
@@ -372,6 +383,40 @@ function HistorySection({ ticketKey }: { ticketKey: string }) {
         </ul>
       )}
     </details>
+  )
+}
+
+function NeedHelpAnswer({ card }: { card: Card }) {
+  const { run, busy } = useRun()
+  const readyReply = (card.help_ready?.reply ?? '').trim()
+  const suggested = readyReply !== '' ? readyReply : suggestedReply(card.help_reply)
+  const [seen, setSeen] = useState(suggested)
+  const [draft, setDraft] = useState<string | null>(null)
+  if (suggested !== seen) {
+    setSeen(suggested)
+    setDraft(null)
+  }
+  const answer = draft ?? suggested
+
+  async function requeue() {
+    const done = await run(() => api.post(`/api/tickets/${seg(card.key)}/requeue`, { answer }), card.key + ' is back in to do.')
+    if (done !== undefined) {
+      setDraft('')
+    }
+  }
+
+  return (
+    <form className="requeue" onSubmit={(e) => { e.preventDefault(); void requeue() }}>
+      <textarea
+        id={'ticket-answer-' + card.key}
+        rows={3}
+        placeholder="What is missing: the decision, the access, the fix. Whoever picks it up next reads it."
+        aria-label="Details for whoever picks it up next"
+        value={answer}
+        onChange={(e) => setDraft(e.target.value)}
+      />
+      <button type="submit" disabled={busy}>{card.help_ready ? 'Move to to-do' : 'Add details and send back to To do'}</button>
+    </form>
   )
 }
 

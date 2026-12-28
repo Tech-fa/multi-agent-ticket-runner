@@ -131,6 +131,12 @@ def _needs_human(ticket: dict, epic_row: dict | None) -> bool:
     return epic_row is not None and coerce.to_int(epic_row.get("human_approval") or 0) == 1
 
 
+def _help_ready(ticket: dict) -> dict | None:
+    from ...services.need_help import help_ready_out
+
+    return help_ready_out(ticket)
+
+
 def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict], epics: dict,
                req_text: dict[str, str], board: bool = False) -> dict:
     """Everything a card shows. The spec is decoded; links between tickets are keys."""
@@ -177,6 +183,7 @@ def ticket_out(ticket: dict, *, status_by_key: dict[str, str], files: list[dict]
         "help_note": board_help_note(str(ticket.get("help_note") or ""), status) if board else str(ticket.get("help_note") or ""),
         "help_steps": str(ticket.get("help_steps") or "") if status == "need_help" else "",
         "help_reply": str(ticket.get("help_reply") or "") if status == "need_help" else "",
+        "help_ready": _help_ready(ticket) if status == "need_help" else None,
         "blocked_from": str(ticket.get("blocked_from") or "") if status == "need_help" else "",
         "blocked_from_label": blocked_from_label(str(ticket.get("blocked_from") or ""))
         if status == "need_help" and str(ticket.get("blocked_from") or "") != "" else "",
@@ -610,6 +617,12 @@ def ticket_get(key: str, request: Request, db: Connection = Db):
         from ...services.presence import project_agents
 
         card["review_wait"] = review_wait(card, project_agents(db, project_id))
+    if str(ticket.get("status") or "") == "need_help":
+        from ...services.tickets import blocked_for
+
+        who = blocked_for(db, key)
+        card["blocked_for"] = who
+        card["can_answer"] = role in ("owner", "admin") or (who is not None and who["id"] == int(user_of(request)["id"]))
     editable = ticket["status"] != "in_progress"
     input = ticket_input_from_row(ticket) if editable else None
     spec = ticket_spec(ticket)

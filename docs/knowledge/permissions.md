@@ -55,7 +55,7 @@ A project's owners (and the admin) change the project. Owner-only:
 
 Anyone signed in may create a project for a GitHub repository they can push to. The creator becomes its first owner. Creating a project is browser-only. [`projects.py` router `project_create`](../../backend/ticket_runner/api/routers/projects.py)
 
-An owner answers a Needs human ticket. [`tickets.py` router `requeue`](../../backend/ticket_runner/api/routers/tickets.py)
+An owner answers a Needs human ticket, including moving it to to-do when the board suggests the cause may be fixed. [`tickets.py` router `requeue`](../../backend/ticket_runner/api/routers/tickets.py)
 
 **Needs you** on the board lists a ticket that waits for a GitHub approval for the requested reviewers and the code owners of the protected files, when they are members. The author of the pull request does not see it. When none of those people are members, the project's owners see the row. [`jobs.py` `github_approve_needs_you`](../../backend/ticket_runner/services/jobs.py)
 

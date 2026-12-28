@@ -316,6 +316,8 @@ export interface Card {
   help_steps?: string
   /** need_help only: suggested text when moving the ticket back to to-do. */
   help_reply?: string
+  /** need_help only: a pull request change that may mean the cause is fixed. */
+  help_ready?: { kind: string; summary: string; at: string; sha: string; reply: string } | null
   /** need_help only: the column it was in when it blocked (in_progress or in_review). */
   blocked_from?: string
   blocked_from_label?: string

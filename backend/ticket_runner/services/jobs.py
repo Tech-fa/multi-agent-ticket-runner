@@ -1951,8 +1951,10 @@ def report_draft(db: Connection, user: dict, run_id: str, answer: Any, usage: An
 
 def _mark_done(db: Connection, ticket: dict, now: datetime) -> bool:
     """Merged: the ticket is done. No local worktree to apply: the merge happened on GitHub."""
+    from .need_help import CLEAR_HELP_WATCH
+
     cur = db.execute(f"""UPDATE tickets SET status = 'done', claim_boost = 0, queue_order = NULL, {CLEAR_CLAIM}, {CLEAR_REVIEWER},
-                   {CLEAR_APPROVAL}, {CLEAR_OWNER_WAIT}, merge_failures = 0, updated_at = :now
+                   {CLEAR_APPROVAL}, {CLEAR_OWNER_WAIT}, {CLEAR_HELP_WATCH}, merge_failures = 0, updated_at = :now
                    WHERE id = :id AND status IN ('in_review', 'todo', 'in_progress', 'need_help')""",
                      {"now": _stamp(now), "id": int(ticket["id"])})
     return cur.rowcount == 1
@@ -2062,7 +2064,8 @@ def note_ignored_pr_comments(db: Connection, repo: str, number: int, comments: l
 def on_pr_state_changed(db: Connection, row: dict, now: datetime | None = None) -> None:
     """The CI gate and the review rules, run after every pr_state change, for each in-review ticket of that
     pull request (and once a tick for the no-CI timeout). A need_help ticket of that pull request becomes done
-    when every one of its pull requests is merged. Idempotent: a second call with the same state changes nothing."""
+    when every one of its pull requests is merged, or may show a suggestion when the pull request changed.
+    Idempotent: a second call with the same state changes nothing."""
     from .review import ticket_pr_list
 
     if not row or not row.get("repo"):
@@ -2119,7 +2122,9 @@ def evaluate_ticket(db: Connection, ticket: dict, now: datetime | None = None) -
             log_event(db, pid, key, None, "merged", {"pr": [r["number"] for r in rows]})
             return "done"
         if status == "need_help":
-            return ""  # still blocked: an open or partly merged pull request does not move it
+            from .need_help import check_help_ready
+
+            return check_help_ready(db, ticket, now)  # still blocked: suggest if the pull request changed
         if any(str(r.get("state") or "") == "closed" and not r.get("merged") for r in rows):
             from .need_help import notify_need_help, server_help
 
@@ -2492,7 +2497,8 @@ def owner_wait_tick(db: Connection, now: datetime | None = None) -> str:
 
 
 def merged_need_help_tick(db: Connection, now: datetime | None = None) -> str:
-    """A need_help ticket whose pull requests were already merged becomes done, with no new webhook."""
+    """A need_help ticket whose pull requests were already merged becomes done, with no new webhook.
+    The same pass compares the stored pull request state and may suggest moving the ticket to to-do."""
     notes = []
     for ticket in fetch_all(db, """SELECT t.* FROM tickets t JOIN projects p ON p.id = t.project_id
                                    WHERE t.status = 'need_help' AND t.pr_urls <> '' AND p.github_repo <> ''"""):
@@ -2504,7 +2510,7 @@ def merged_need_help_tick(db: Connection, now: datetime | None = None) -> str:
 
 def tick(db: Connection, now: datetime | None = None) -> str:
     """The worker's jobs step: expired leases, stale reviews, the CI timeouts, then blocked tickets whose
-    pull requests are already merged."""
+    pull requests are already merged or whose stored pull request state may mean the cause is fixed."""
     bits = [b for b in (expire_leases(db, now), review_stale_tick(db, now), ci_tick(db, now), owner_wait_tick(db, now),
                         merged_need_help_tick(db, now)) if b]
     return "; ".join(bits)

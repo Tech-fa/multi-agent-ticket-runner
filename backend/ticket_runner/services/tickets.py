@@ -347,6 +347,7 @@ def requeue_ticket(db: Connection, key: str, answer: str, login: str = "") -> No
         note = (coerce.rtrim(note) + "\n\n" if trim(note) != "" else "") + who + ": " + answer
     cur = db.execute(
         """UPDATE tickets SET status = 'todo', help_note = :note, help_steps = '', help_reply = '',
+            help_watch = '', help_ready = '', help_ready_mailed = 0,
             queue_order = NULL, help_attempts = 0, blocked_from = '', updated_at = :now
          WHERE ticket_key = :key AND status = 'need_help'""",
         {"note": note, "now": now_iso(), "key": key},
