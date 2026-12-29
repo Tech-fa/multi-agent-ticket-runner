@@ -16,4 +16,4 @@ Members read these pages on the board's Knowledge tab without opening GitHub. Se
 | [permissions.md](permissions.md) | what an owner, a member, an admin and a trun token may do |
 | [github.md](github.md) | what the GitHub App reads and writes, and which token a job uses |
 | [settings.md](settings.md) | every environment variable and `ticket-runner.yml` key, with its default and effect |
-| [board.md](board.md) | the Knowledge tab: where the pages come from, who may read them, and how they are shown |
+| [board.md](board.md) | the board on a phone, and the Knowledge tab: where the pages come from, who may read them, and how they are shown |

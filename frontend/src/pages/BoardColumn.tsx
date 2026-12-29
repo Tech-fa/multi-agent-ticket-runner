@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, messageOf } from '../api'
+import { PAGE_SCROLL_QUERY, useNarrow } from '../hooks'
 import type { Card, Column, ColumnTickets } from '../types'
 import { CardView } from './Card'
 
@@ -47,6 +48,7 @@ export function BoardColumn({
   const root = useRef<HTMLElement>(null)
   const sentinel = useRef<HTMLDivElement>(null)
   const [needLabel, setNeedLabel] = useState('')
+  const pageScrolls = useNarrow(PAGE_SCROLL_QUERY)
   const ticketsQuery = useInfiniteQuery({
     queryKey: ['board-tickets', projectId, column.status, epic, q, column.status === 'need_help' ? needLabel : ''],
     queryFn: ({ pageParam }) => api.get<ColumnTickets>(`/api/projects/${projectId}/tickets`, {
@@ -97,10 +99,10 @@ export function BoardColumn({
       if (entries.some((entry) => entry.isIntersecting) && hasNextPage && !fetchingNext) {
         void fetchNextPage()
       }
-    }, { root: columnEl, rootMargin: '80px' })
+    }, { root: pageScrolls ? columnEl.closest('.workspace-body') : columnEl, rootMargin: '80px' })
     observer.observe(node)
     return () => observer.disconnect()
-  }, [hasNextPage, fetchingNext, fetchNextPage, tickets.length])
+  }, [hasNextPage, fetchingNext, fetchNextPage, tickets.length, pageScrolls])
 
   return (
     <section

@@ -11,7 +11,7 @@ import { Dialog } from '../components/Dialog'
 import { GetStarted } from '../components/GetStarted'
 import { MoreMenu } from '../components/MoreMenu'
 import { Shell } from '../components/Shell'
-import { useMyAgent, useNarrow, useSession, useTitle } from '../hooks'
+import { PAGE_SCROLL_QUERY, useMyAgent, useNarrow, useSession, useTitle } from '../hooks'
 import type { Board, Card, JoinRequest, ProjectAgent, ProjectAgents } from '../types'
 import { useRun } from '../useRun'
 import { useDesign } from '../design'
@@ -36,14 +36,19 @@ function columnForCard(card: Card): string {
   return card.status
 }
 
-/** Scroll a card inside its column. The page and the board stay put, aside from bringing the column into view sideways. */
+/** Scroll a card into view: inside its column, or on phones inside the page body, below the column buttons. */
 function scrollCardInColumn(el: HTMLElement) {
   const column = el.closest('.column')
   if (column instanceof HTMLElement) {
-    const colRect = column.getBoundingClientRect()
+    const pageBody = window.matchMedia(PAGE_SCROLL_QUERY).matches ? column.closest('.workspace-body') : null
+    const scroller = pageBody ?? column
+    const covered = pageBody?.querySelector('.board-switch')?.getBoundingClientRect().height ?? 0
     const elRect = el.getBoundingClientRect()
-    const next = column.scrollTop + (elRect.top - colRect.top) - (column.clientHeight / 2) + (elRect.height / 2)
-    column.scrollTo({ top: Math.max(0, next) })
+    const room = scroller.clientHeight - covered
+    // Centred; on phones a card taller than the screen shows its top instead.
+    const above = covered + (pageBody ? Math.max(0, (room - elRect.height) / 2) : (room - elRect.height) / 2)
+    const next = scroller.scrollTop + (elRect.top - scroller.getBoundingClientRect().top) - above
+    scroller.scrollTo({ top: Math.max(0, next) })
     const board = column.closest('.board')
     if (board instanceof HTMLElement) {
       const boardRect = board.getBoundingClientRect()
@@ -58,6 +63,19 @@ function scrollCardInColumn(el: HTMLElement) {
   window.scrollTo(0, 0)
   document.documentElement.scrollTop = 0
   document.body.scrollTop = 0
+}
+
+/** After another column is picked on a phone: when scrolled past the top of the board, go back to it. */
+function scrollToColumnTop(columnSwitch: HTMLElement | null) {
+  const pageBody = columnSwitch?.closest('.workspace-body')
+  const board = pageBody?.querySelector('.board')
+  if (!columnSwitch || !pageBody || !board) {
+    return
+  }
+  const top = pageBody.scrollTop + board.getBoundingClientRect().top - pageBody.getBoundingClientRect().top - columnSwitch.offsetHeight
+  if (pageBody.scrollTop > top) {
+    pageBody.scrollTop = top
+  }
 }
 
 /** Where a dragged card should land: insert-before or insert-after the target, as a 1-based place. */
@@ -88,6 +106,7 @@ export function BoardPage() {
   const narrow = useNarrow()
   const [activeColumn, setActiveColumn] = useState('')
   const pickedColumn = useRef(false)
+  const columnSwitch = useRef<HTMLElement>(null)
   const [loaded, setLoaded] = useState<Record<string, Card[]>>({})
   const location = useLocation()
   const navigate = useNavigate()
@@ -239,6 +258,15 @@ export function BoardPage() {
     }
   }, [data, activeColumn])
 
+  // The column buttons scroll sideways on a phone: keep the current one in view.
+  useEffect(() => {
+    const nav = columnSwitch.current
+    const current = nav?.querySelector<HTMLElement>('.current')
+    if (nav && current) {
+      nav.scrollLeft += current.getBoundingClientRect().left - nav.getBoundingClientRect().left - (nav.clientWidth - current.offsetWidth) / 2
+    }
+  }, [activeColumn, narrow])
+
   const canEdit = data?.can_edit ?? false
   const canPropose = data?.can_propose ?? false
   const session = useSession()
@@ -367,7 +395,7 @@ export function BoardPage() {
           />
           {data.total === 0 && <p className="lede">{canEdit ? 'No tickets yet. Use Add ticket, or import a work items file from More.' : canPropose ? 'No tickets yet. Use Propose a ticket.' : 'No tickets yet.'}</p>}
           {narrow && (
-            <nav className="board-switch" aria-label="Columns">
+            <nav className="board-switch" aria-label="Columns" ref={columnSwitch}>
               {data.columns.map((col) => (
                 <button
                   key={col.status}
@@ -377,6 +405,7 @@ export function BoardPage() {
                   onClick={() => {
                     pickedColumn.current = true
                     setActiveColumn(col.status)
+                    scrollToColumnTop(columnSwitch.current)
                   }}
                 >
                   {col.label} <span className="count">{col.count}</span>
