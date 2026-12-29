@@ -1320,7 +1320,6 @@ button:disabled { opacity: 0.45; cursor: default; }
     .topbar-plain { padding-bottom: 0.35rem; }
     .project-heading { display: none; }
     .topbar-empty { display: none; }
-    .tabs { flex-wrap: wrap; }
     .tabs a { padding: 0.45rem 0.55rem 0.4rem; }
     .topbar-actions { padding-bottom: 0.35rem; }
     .workspace-body {
@@ -1578,4 +1577,64 @@ button.link:hover { background: none; color: var(--accent-text); }
     textarea.code {
         font-size: 16px;
     }
+}
+
+/* Phones, upright or on their side (PAGE_SCROLL_QUERY in hooks.ts): the board page scrolls as one, so the
+   banners above the columns move away and the tickets get the screen. Wider screens scroll each column. */
+@media (max-width: 52rem), (max-height: 30rem) and (pointer: coarse) {
+    body.app,
+    .shell { height: 100dvh; }
+    .topbar { flex-wrap: wrap; }
+    .topbar-lead { max-width: 100%; }
+    .tabs {
+        overflow-x: auto;
+        overflow-y: hidden;
+        scrollbar-width: none;
+    }
+    .tabs::-webkit-scrollbar { display: none; }
+    .tabs a { flex: none; margin-bottom: 0; white-space: nowrap; }
+    .topbar-actions button { white-space: nowrap; }
+    /* The top space scrolls away too, so the column buttons can stick to the very top. */
+    .workspace-body:has(.board) { overflow-y: auto; padding-top: 0; }
+    .workspace-body:has(.board)::before { content: ""; flex: none; height: 0.65rem; }
+    .workspace-body:has(.board) > .board { flex: none; }
+    .workspace-body .board .column { overflow: visible; }
+    .workspace-body .board .column h2 { position: static; }
+    .workspace-body .card { grid-template-columns: minmax(0, 1fr); }
+    .workspace-body .card .epic-link { max-width: 100%; }
+    .needs-you ul { gap: 0; }
+    .needs-you a {
+        display: inline-flex;
+        align-items: center;
+        min-height: 36px;
+    }
+}
+
+@media (max-width: 52rem) {
+    .workspace-body .board.board-one { overflow: visible; }
+    /* Links to a card, and the keyboard, stop below the column buttons. */
+    .workspace-body:has(> .board-switch) { scroll-padding-top: 4rem; }
+    .workspace-body > .board-switch {
+        position: sticky;
+        top: 0;
+        z-index: 5;
+        margin: 0 -0.75rem 0.25rem;
+        padding: 0.35rem 0.75rem;
+        background: var(--bg);
+        scrollbar-width: none;
+    }
+    .board-switch::-webkit-scrollbar { display: none; }
+    /* Long commands and links wrap or scroll inside the dialog instead of widening it. */
+    .modal-body { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+}
+
+/* A phone on its side: tabs and buttons share one line. */
+@media (max-height: 30rem) and (pointer: coarse) {
+    .topbar { flex-wrap: nowrap; }
+    .topbar-actions { flex: none; }
+}
+
+/* The public board inside the signed-in app: stacked columns at their full height and width. */
+@media (max-width: 40rem) {
+    .workspace-body .public-columns .column { flex: none; max-width: none; }
 }

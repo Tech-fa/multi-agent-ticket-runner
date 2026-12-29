@@ -65,6 +65,7 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
   const narrow = useNarrow()
   const [menuOpen, setMenuOpen] = useState(false)
   const menuBtn = useRef<HTMLButtonElement>(null)
+  const tabsNav = useRef<HTMLElement>(null)
 
   useEffect(() => {
     document.body.className = 'app'
@@ -123,6 +124,16 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
         ['settings', 'Settings', `/projects/${projectId}/settings`],
       ]
     : []
+
+  // On a phone the tabs are one line that scrolls sideways: keep the current one in view.
+  const tabCount = tabs.length
+  useEffect(() => {
+    const nav = tabsNav.current
+    const current = nav?.querySelector<HTMLElement>('[aria-current="page"]')
+    if (nav && current) {
+      nav.scrollLeft += current.getBoundingClientRect().left - nav.getBoundingClientRect().left - (nav.clientWidth - current.offsetWidth) / 2
+    }
+  }, [section, narrow, tabCount])
 
   function closeMenu() {
     setMenuOpen(false)
@@ -215,7 +226,7 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
           <div className="topbar-lead">
             <p className="project-heading">{project?.name ?? (PAGE_TITLES[section] || APP_NAME)}</p>
             {tabs.length > 0 && (
-              <nav className="tabs" aria-label="Project">
+              <nav className="tabs" aria-label="Project" ref={tabsNav}>
                 {tabs.map(([key, label, to]) => (
                   <Link key={key} to={to} aria-current={section === key ? 'page' : undefined}>
                     {label}

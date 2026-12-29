@@ -17,6 +17,9 @@ export function useNarrow(query = '(max-width: 52rem)'): boolean {
   )
 }
 
+/** Phones, upright or on their side: the whole board page scrolls, not each column. style.css uses the same query. */
+export const PAGE_SCROLL_QUERY = '(max-width: 52rem), (max-height: 30rem) and (pointer: coarse)'
+
 /** Who is signed in, their role and their project memberships. */
 export function useSession() {
   return useQuery({ queryKey: ['session'], queryFn: getSession, staleTime: 30_000 })

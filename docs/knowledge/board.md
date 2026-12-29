@@ -1,3 +1,15 @@
+# The board
+
+## On a phone
+
+When the window is at most 52rem wide, the board shows one column at a time. Buttons above it pick the column. The whole page scrolls, and the column buttons stay at the top, so the banners and **Needs you** move away while reading tickets. The project tabs are one line that scrolls sideways. A dialog fills the screen. [`Board.tsx`](../../frontend/src/pages/Board.tsx), [`style.css`](../../frontend/src/styles/style.css)
+
+A phone on its side can be wider than that. It then shows all the columns side by side, and the page still scrolls as one. [`hooks.ts` `PAGE_SCROLL_QUERY`](../../frontend/src/hooks.ts)
+
+On wider screens the page stays still and each column scrolls by itself. More tickets load at the end of a column in every layout. [`BoardColumn.tsx`](../../frontend/src/pages/BoardColumn.tsx)
+
+On the public board and share links, a window at most 52rem wide shows the list of projects as one line that scrolls sideways, above the board. At 40rem or less the columns are stacked. [`app.css`](../../frontend/src/styles/app.css)
+
 # Knowledge on the board
 
 Each project has a **Knowledge** tab. Members read how the project behaves there: which emails go out, what each status means, who may do what. The pages are Markdown files in the repository. [`Knowledge.tsx`](../../frontend/src/pages/Knowledge.tsx)

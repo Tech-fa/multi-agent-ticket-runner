@@ -534,6 +534,10 @@ button.public-card:hover { background: var(--white); }
         border-right: 0;
         border-bottom: 1px solid var(--line);
     }
+    /* The projects are one line that scrolls sideways, so the board starts near the top. */
+    .public-sidenav .sidenav-kicker { margin-top: 0.25rem; }
+    .public-sidenav .sidenav-scroll { flex-direction: row; padding-bottom: 0; }
+    .public-sidenav .project-item { flex: none; max-width: 16rem; }
 }
 
 @media (max-width: 40rem) {
