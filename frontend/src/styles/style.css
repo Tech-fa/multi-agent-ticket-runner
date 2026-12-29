@@ -1597,7 +1597,13 @@ button.link:hover { background: none; color: var(--accent-text); }
     /* The top space scrolls away too, so the column buttons can stick to the very top. */
     .workspace-body:has(.board) { overflow-y: auto; padding-top: 0; }
     .workspace-body:has(.board)::before { content: ""; flex: none; height: 0.65rem; }
-    .workspace-body:has(.board) > .board { flex: none; }
+    /* Holds the cards' hidden file fields; without it they widen the page and the phone zooms out. */
+    .workspace-body:has(.board) > .board { flex: none; position: relative; }
+    /* A long epic name is cut short, so its id and the clear button stay on the screen. */
+    .board-toolbar .board-filters { min-width: 0; max-width: 100%; }
+    .board-filter-clear,
+    .board-filter-chip .epic-link,
+    .epic-title .epic-link { flex: none; }
     .workspace-body .board .column { overflow: visible; }
     .workspace-body .board .column h2 { position: static; }
     .workspace-body .card { grid-template-columns: minmax(0, 1fr); }
