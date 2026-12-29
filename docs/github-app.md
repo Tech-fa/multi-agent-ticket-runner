@@ -82,7 +82,8 @@ Webhooks keep that copy up to date:
 The worker also polls every few minutes, in case a webhook is missed.
 
 Pushes, pull requests, reviews and merges made with a job's App token show the App's bot account
-(`<slug>[bot]`) on GitHub, not the person. Commits keep the person's name and email from their git settings.
+(`<slug>[bot]`) on GitHub, not the person. Commits are by the name and email
+of `trun git-identity` on the person's machine, or of their git settings.
 The ticket's author on the board is the person whose run it is.
 
 ## Existing projects

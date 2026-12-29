@@ -71,6 +71,7 @@ trun login https://tickets.example.com   # shows a code; approve it in the brows
 trun github                              # checks gh; offers `gh auth setup-git`
 trun agent claude                        # or grok, or codex
 # or: trun agent add my-agent            # another coding agent; see docs/custom-agents.md
+trun git-identity                        # who the commits are by; --name and --email set it
 trun work                                # take jobs until Ctrl-C; finds a browser tool by itself
 trun can                                 # optional: show what it found, or set desktop/mobile by hand
 ```
@@ -82,6 +83,7 @@ trun can                                 # optional: show what it found, or set 
 | `trun login <server> [--machine NAME] [--no-browser]` | Device flow: `POST /api/device/start`, prints the code and the URL, opens the browser, polls `/api/device/token`, stores the API token. The server must be `https://`, except `http://localhost`, `http://127.0.0.1` and `http://[::1]`. |
 | `trun logout` | Revokes this machine's token on the server when it can, and forgets it locally. |
 | `trun github [--yes]` | Checks that `gh` is installed and `gh auth status` is OK, shows the GitHub login, and offers `gh auth setup-git` so plain git over https uses gh's login. |
+| `trun git-identity [--name NAME] [--email EMAIL]` | Who the commits of jobs are by (see **Who the commits are by**). With options: saves it in `config.toml`. Without: shows the identity in use and where it comes from. The email becomes public in the commits of a public repository. |
 | `trun can [browser] [desktop] [mobile] \| --none \| --auto` | What the agent on this machine can do for a hands-on review test. A ticket can need a browser, a desktop app or a mobile simulator to be tested; its review is offered only to a machine that can. With no `can` in config.toml, `trun work` and `trun next` ask the agent which MCP servers it has (about 15 s, no prompt) and add `browser` when a connected server can open a page and click, or is a known browser server such as `chrome-devtools` or `playwright` when the actions cannot be listed. A person's `can` always wins. `--none`: none of them. `--auto`: remove `can` and find a browser again. No arguments: show the current answer and whether it was found by itself or set here. Desktop and mobile stay manual: set the whole list. |
 | `trun agent claude\|grok\|codex [--bin PATH] [--model NAME] [--review-model NAME] [--show] [--list-models] [--yes]` | Sets the default agent and checks its binary. `--model` is used for implement and draft jobs; `--review-model` for reviews (falls back to `--model`). Pass an empty value (`--model ""`) to clear. `--show` prints the command line trun uses (and a separate line for reviews when the model differs). `trun agent grok --list-models` lists Grok Build model names. The first time on a machine it shows the unattended-permissions warning (below) and asks you to confirm. A machine already set to the old Cursor agent keeps working; run `trun agent grok` to move it. `trun agent NAME` also chooses a custom agent already saved in config.toml. |
 | `trun agent add NAME` / `list` / `remove NAME` / `test [NAME]` | Add, list, remove or test a custom coding agent. Settings come only from this machine's config.toml. See [docs/custom-agents.md](../docs/custom-agents.md). |
@@ -94,7 +96,7 @@ trun can                                 # optional: show what it found, or set 
 | `trun report draft --answer-file F` | A requirement draft's JSON answer. |
 | `trun heartbeat [KEY]` | Extends the lease of an interactive job. |
 | `trun release [KEY] --reason "…"` | Gives a job back: the ticket returns to the queue with its branch and pull request. |
-| `trun status` | The agent on this machine (program, version, signed in or not), a usage-limit pause if one is on, then your token budget for this period and the open runs: lease, workspace, the last log lines. |
+| `trun status` | The agent on this machine (program, version, signed in or not), the name on commits, a usage-limit pause if one is on, then your token budget for this period and the open runs: lease, workspace, the last log lines. |
 | `trun propose ticket --title … [--body-file F] [--bug-of KEY] [--reason …]` | A new ticket. |
 | `trun propose edit KEY --field value … [--field-file F]` | Changes fields of a ticket. trun reads the ticket's form (`GET /api/tickets/KEY`), merges your fields over it, and sends it. `--description-file notes.md` reads a field from a file. |
 | `trun propose requirement --text … [--kind …] [--priority …] [--id …] [--edit ID]` | A new requirement, or a change to one. |
@@ -114,6 +116,32 @@ The report commands find the job from the folder you are in (any folder inside i
 `propose` goes through the normal write endpoints: a member's change becomes a proposal for the owners. An owner's
 token does the same in a project with more than one member, unless "Owners' agents may change tickets directly"
 is on. trun prints which happened. Inside a job, the proposal names the ticket it came from.
+
+## Who the commits are by
+
+```sh
+trun git-identity --name "Your Name" --email "you@example.com"
+```
+
+This is saved as `[git_identity]` in `config.toml` and used for every project on this machine. Without it, trun
+uses what git gives in a job's folder: it asks git in a throwaway repository under `~/.trun/work` with the
+project's remote, so `includeIf` rules for that folder or remote apply. A name or email git would guess from the
+machine does not count. (`trun git-identity` and `trun status` ask without a project, so a rule about a remote
+does not show there.)
+
+trun finds the identity before it asks for a job. With none, `trun work` and `trun next` take no job that could
+commit: they run the merge jobs that wait (`trun next`: one), which make no local commit, and otherwise exit with
+an error that shows the command above. `trun export` needs an identity too.
+
+The agent, the project's commands and trun's own git commands get it as `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`,
+`GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`, which win over every git setting. trun does not change your git
+settings. `trun next` does not start your agent, so it prints the `export` lines to run in the shell that commits.
+
+When a job reports done with commits it made under another author, trun prints a warning that names them. The
+report is still sent and the commits are not rewritten.
+
+The email becomes public in the commits of a public repository; GitHub's noreply address avoids that. trun does
+not send it to the ticket server and replaces it with `[redacted]` in uploaded logs, notes and reports.
 
 ## The unattended-permissions warning
 
@@ -189,7 +217,8 @@ Each job:
    they should find most of the work done. When `services.up` fails because the services are still up, trun
    runs `services.down` and tries once more.
 3. **The agent** runs with cwd `repo/`, in its own process group, with a short environment (see Security):
-   the allowlist, `TMPDIR` of the workspace, `TRUN_RUN_ID`, `TRUN_WORKSPACE` and `TRUN_HOME`, plus that
+   the allowlist, `TMPDIR` of the workspace, `TRUN_RUN_ID`, `TRUN_WORKSPACE` and `TRUN_HOME`, the commit
+   author (`GIT_AUTHOR_*`, `GIT_COMMITTER_*`), plus that
    agent's own sign-in variables. When the App may write, `GH_CONFIG_DIR` points at `<workspace>/gh`
    (`hosts.yml`, mode 0600) and `GH_TOKEN` is unset; trun rewrites the file when the token has less than 15
    minutes left. When the App may only read, `GH_TOKEN` comes from `gh auth token`. The prompt is the brief (a
@@ -279,6 +308,10 @@ auto_update = "ask"         # ask | on | off. Whether this server may replace tr
 trusted_builds = "Tech-fa/multi-agent-ticket-runner"  # GitHub owner/repo whose signed CLI releases this machine installs
 when_limited = "wait"       # wait, or the name of another agent set up on this machine
 
+[git_identity]            # who the commits of jobs are by, set by `trun git-identity`. Missing: git's settings
+name = "Your Name"
+email = "you@example.com"
+
 [agents.claude]
 bin = "/opt/homebrew/bin/claude"   # default: found on PATH
 model = "opus"                     # or: trun agent claude --model opus
@@ -327,7 +360,7 @@ answer. Tool results stay in the local `agent.log`.
   `trun login` again. The Profile page shows when each token was last used and from which address.
 - Logs, notes, test output and report bodies are scrubbed before they are uploaded, and the server scrubs
   the same shapes again when it stores them (so an older trun is covered too). Replaced with `[redacted]`:
-  the trun API token; the job's GitHub token; the value of every job environment variable whose name looks
+  the trun API token; the job's GitHub token; the email on the commits; the value of every job environment variable whose name looks
   secret (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*PASSWD*`, `*KEY*`, `*CREDENTIAL*`, `*_DSN`, `DATABASE_URL`)
   when the value is 8 characters or longer; GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `github_pat_`);
   `sk-…` and `sk-ant-…` keys; `AKIA…` AWS key ids; Slack tokens (`xox?-`); `-----BEGIN … PRIVATE KEY-----`
@@ -381,7 +414,7 @@ answer. Tool results stay in the local `agent.log`.
   allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TERM`, `TZ`, the workspace `TMPDIR`,
   proxy settings (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, both cases), `SSL_CERT_FILE`, `SSL_CERT_DIR`,
   `NODE_EXTRA_CA_CERTS`, `XDG_*`, `DOCKER_HOST`, plus what trun sets itself (`GH_TOKEN` or `GH_CONFIG_DIR`
-  and the git credential helper, `TRUN_RUN_ID`, `TRUN_WORKSPACE`, `TRUN_HOME`, `GH_PROMPT_DISABLED`,
+  and the git credential helper, `GIT_AUTHOR_*` and `GIT_COMMITTER_*`, `TRUN_RUN_ID`, `TRUN_WORKSPACE`, `TRUN_HOME`, `GH_PROMPT_DISABLED`,
   `GIT_TERMINAL_PROMPT`). Cloud keys, database URLs and other tokens stay out. `TRUN_TOKEN` is never passed
   into a job.
 - The chosen agent's sign-in variables go only to that agent, not to setup: Claude `ANTHROPIC_API_KEY` and

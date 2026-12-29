@@ -25,6 +25,7 @@ trun agent claude                        # or grok, or codex
 # another coding agent: see docs/custom-agents.md
 # trun agent add my-agent
 # trun agent test my-agent
+trun git-identity --name "Your Name" --email "you@example.com"  # optional: who the commits are by
 trun agent grok --model grok-4           # optional: model for implement and draft jobs
 trun agent grok --review-model grok-4    # optional: a different model for review jobs
 trun agent grok --list-models            # Grok Build: print model names you can pass to --model
@@ -52,12 +53,17 @@ trun work --once     # one job, then exit
 trun work --reviews-only
 ```
 
+`trun work` checks that it knows a name and email for commits before it takes a job. It uses `trun git-identity` when you
+set it, else what git gives for `~/.trun/work` (`includeIf` rules included). With neither, it runs only the merge jobs that
+wait, then stops and prints the command to run. The email becomes public in the commits of a public repository; it is
+never sent to the ticket server.
+
 `trun work` checks that the agent is signed in before it takes a job. For Grok Build, sign in with `grok login`.
 
 For each job trun prepares a clone under `~/.trun/work/`, checks the repository's `ticket-runner.yml`
 (prerequisites, setup, services), starts your agent with the brief and streams its output to the ticket's Log. While
 `trun work` runs it keeps the clone, its installed packages and the services for the next job, with the code reset in
-between, and removes them all when it stops. Your agent opens, reviews and merges pull requests as the App's bot account when the App may write, or as your GitHub account otherwise. Commits keep your name and email from git settings. The board
+between, and removes them all when it stops. Your agent opens, reviews and merges pull requests as the App's bot account when the App may write, or as your GitHub account otherwise. Commits are by the name and email of `trun git-identity`, or of your git settings. The board
 shows your avatar, machine, agent and model on the card while you work on it, and the tokens each run used.
 
 **Limit what your agents spend.** On each project's settings page, set a token budget: the most tokens per day, week or
@@ -86,7 +92,8 @@ trun next            # takes one job, prepares the clone, prints the brief and t
 
 Open that folder in your agent, give it the brief, and let it finish with `trun report …` (the brief says
 which). When the App may write, `trun next` writes the job token to a gh config folder in the workspace and
-prints `export GH_CONFIG_DIR=…`; the brief says the same. Do not set `GH_TOKEN`. Such a job has a 30-minute
+prints `export GH_CONFIG_DIR=…`; the brief says the same. It also prints the `export GIT_AUTHOR_…` and
+`GIT_COMMITTER_…` lines that set the commit author: run them in the shell that commits. Do not set `GH_TOKEN`. Such a job has a 30-minute
 lease (`INTERACTIVE_LEASE_SECONDS`), extended by every `trun` command for it: run `trun heartbeat KEY` at least
 that often, or the job goes back to the queue. Jobs run by `trun work` have a 5-minute lease
 (`JOB_LEASE_SECONDS`) instead, because trun sends a heartbeat every minute while the agent runs.
