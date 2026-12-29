@@ -18,7 +18,7 @@ from typing import Any, List, Optional
 import click
 import typer
 
-from . import adapters, agent_cmd, approve, config, custom, gh, jobrun, limits, projconf, sandbox
+from . import adapters, agent_cmd, approve, config, custom, gh, identity, jobrun, limits, projconf, sandbox
 from . import selfupdate, warm
 from .client import Api, ApiError, BudgetReached, UpdateRequired, server_url_problem
 from .relay import RelayApi, parent_alive
@@ -385,6 +385,34 @@ def can(abilities: Optional[List[str]] = typer.Argument(None, help="browser, des
         say("This agent can do none of them: reviews whose ticket needs a browser, desktop or mobile test go elsewhere.")
 
 
+@app.command("git-identity")
+def git_identity(name: str = typer.Option("", "--name", help="The name on the commits."),
+                 email: str = typer.Option("", "--email", help="The email on the commits. Public in a public repository.")) -> None:
+    """Say who the commits of jobs on this machine are by. Kept in config.toml; your git settings are not changed.
+    Without options, show the identity in use and where it comes from."""
+    if not name and not email:
+        try:
+            who = identity.current()
+        except identity.IdentityError as e:
+            fail(str(e))
+        say(f"Commits are by {who.name} <{who.email}> (from {who.source}).")
+        say(identity.PUBLIC_NOTE)
+        return
+    saved = config.load().get("git_identity")
+    saved = saved if isinstance(saved, dict) else {}
+    name, email = name or str(saved.get("name") or ""), email or str(saved.get("email") or "")
+    if not name or not email:
+        fail("Pass both:\n  " + identity.FIX)
+    try:
+        who = identity.checked(name, email, str(config.config_path()))
+    except identity.IdentityError as e:
+        fail(str(e))
+    config.update(git_identity={"name": who.name, "email": who.email})
+    say(f"Commits of jobs on this machine are by {who.name} <{who.email}>. Saved in {who.source}. "
+        "A running `trun work` uses it after a restart.")
+    say(identity.PUBLIC_NOTE)
+
+
 # --- work and next -------------------------------------------------------------------------------------------
 
 def merges_only(kinds: list[str] | None) -> list[str]:
@@ -481,13 +509,33 @@ def _job_models(settings: jobrun.Settings) -> dict[str, str]:
     return out
 
 
-def _work_project_id(api: Api, hint: Optional[str]) -> int:
+def _work_project(api: Api, hint: Optional[str]) -> dict:
     try:
         projects = api.projects()
     except ApiError as e:
         _api_error(e)
-    picked = choose_work_project(projects, hint)
-    return int(picked.get("id") or 0)
+    return choose_work_project(projects, hint)
+
+
+def _merges_without_identity(api: Api, settings: jobrun.Settings, project_id: int, once: bool, why: str) -> None:
+    """No identity: run the merge jobs that wait now (they make no local commit), then stop with an error."""
+    say("Only merge jobs can run without a name and email for commits.")
+    while True:
+        try:
+            job = api.next_job(settings.machine, settings.agent, ["merge"], project_id)
+        except ApiError as e:
+            say(f"Could not ask for a job: {e.message}")
+            break
+        if job is None:
+            break
+        runner = jobrun.JobRunner(api, job, settings, threading.Event(), say)
+        runner.run()
+        if runner.update_required is not None:
+            raise runner.update_required
+        # A job given back would be offered again at once. A failed merge is counted by the server.
+        if once or not runner.outcome.startswith("merge") or runner.outcome.startswith("merge report failed"):
+            break
+    fail(why)
 
 
 @app.command()
@@ -530,10 +578,14 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
     except ApiError as e:
         _api_error(e)
     work_project = choose_work_project(projects, project)
-    settings.can, can_source, browser_found = _resolve_can(cfg)
     project_id = int(work_project.get("id") or 0)
-    parallel = int(at_a_time or cfg.get("at_a_time") or 1)
     kinds = _kinds(tickets_only, reviews_only)
+    try:
+        settings.identity = identity.find(cfg, str(work_project.get("github_repo") or ""))
+    except identity.IdentityError as e:
+        _merges_without_identity(api, settings, project_id, once, str(e))
+    settings.can, can_source, browser_found = _resolve_can(cfg)
+    parallel = int(at_a_time or cfg.get("at_a_time") or 1)
     stop = threading.Event()
     previous = {}
 
@@ -568,6 +620,8 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
     for line in sandbox.start_warnings(cfg):
         say(line)
     say(gh.held_back_line())
+    if settings.identity is not None:
+        say(f"Commits by: {settings.identity.name} (from {settings.identity.source}).")
     try:
         while not stop.is_set():
             still: list[tuple[threading.Thread, jobrun.JobRunner]] = []
@@ -661,6 +715,7 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
                             switched_said = True
                         run_settings = _settings_named(cfg, keep, alt)
                         run_settings.can = settings.can
+                        run_settings.identity = settings.identity
                         switched = True
                         paused = False
                 if paused:
@@ -762,24 +817,34 @@ def next_job(project: Optional[str] = typer.Option(None, "--project", help="Only
     cfg = config.load()
     api = api_from_config(cfg)
     settings = _settings(cfg, keep=True)
-    settings.can, _, _ = _resolve_can(cfg)
+    kinds = _kinds(tickets_only, reviews_only)
     try:
         sandbox.ensure_ready(cfg)
     except sandbox.SandboxError as e:
         fail(str(e))
-    project_id = _work_project_id(api, project)
-    if project_id is not None:
+    work_project = _work_project(api, project)
+    project_id = int(work_project.get("id") or 0)
+    no_identity = ""
+    try:
+        settings.identity = identity.find(cfg, str(work_project.get("github_repo") or ""))
+    except identity.IdentityError as e:
+        no_identity = str(e)
+        kinds = ["merge"]  # merges make no local commit
+    if not no_identity:
+        settings.can, _, _ = _resolve_can(cfg)
         budget = read_budget(api, project_id)
         if budget and budget.get("exceeded"):
             fail(budget_message(budget), EXIT_BUDGET)
     try:
-        job = api.next_job(settings.machine, settings.agent, _kinds(tickets_only, reviews_only), project_id, interactive=True,
+        job = api.next_job(settings.machine, settings.agent, kinds, project_id, interactive=True,
                            can=settings.can, **_job_models(settings))
     except BudgetReached as e:
         fail(budget_message(e.budget), EXIT_BUDGET)
     except ApiError as e:
         _api_error(e)
     if job is None:
+        if no_identity:
+            fail(no_identity)
         say("No job right now.")
         return
     key = jobrun.job_key(job)
@@ -788,7 +853,7 @@ def next_job(project: Optional[str] = typer.Option(None, "--project", help="Only
         runner.run()
         return
     ws = Workspace.create(key)
-    github = jobrun.JobToken()
+    github = jobrun.JobToken(settings.identity)
     try:
         github.start(api, job, ws, say)
         jobrun.arm_job_scrubbing(api, github.env(ws, job))
@@ -808,13 +873,18 @@ def next_job(project: Optional[str] = typer.Option(None, "--project", help="Only
         ws.remove()
         fail("Released the job: " + str(e))
     note = github.brief_note(ws)
+    if settings.identity is not None:
+        note += ("\n\n## Commit author\n\nRun these lines before you commit, in every shell that commits. They are the "
+                 "author this machine's owner chose:\n\n```sh\n" + "\n".join(settings.identity.exports()) + "\n```\n")
     if note:
         ws.brief.write_text(ws.brief.read_text(encoding="utf-8") + note, encoding="utf-8")
-    jobrun.write_json(ws.root / "trun.json", {"run_id": job["run_id"], "pid": 0, "mode": "interactive",
+    author = {"git_identity": settings.identity.entry() if settings.identity else None,
+              "start_commit": prepared.start_commit}
+    jobrun.write_json(ws.root / "trun.json", {**author, "run_id": job["run_id"], "pid": 0, "mode": "interactive",
                                               "server": api.server, "key": key, "kind": job["kind"],
                                               "github_token_expires": github.expires})
     config.put_run(str(job["run_id"]), {
-        "mode": "interactive", "server": api.server, "key": key, "kind": job["kind"], "workspace": str(ws.root),
+        **author, "mode": "interactive", "server": api.server, "key": key, "kind": job["kind"], "workspace": str(ws.root),
         "project_id": int((job.get("project") or {}).get("id") or 0), "started_at": time.time(),
         "lease_expires_at": str(job.get("lease_expires_at") or ""), "agent": settings.agent, "config": prepared.cfg,
         "github_token_expires": github.expires, "run_id": str(job["run_id"]),
@@ -829,6 +899,10 @@ def next_job(project: Optional[str] = typer.Option(None, "--project", help="Only
     say(f"Finish with `trun report …` from inside {ws.repo}, or give it back with `trun release {key} --reason …`.")
     if github.app and github.gh_dir is not None:
         say(f"GitHub for this job: export GH_CONFIG_DIR={github.gh_dir}  (do not set GH_TOKEN).")
+    if settings.identity is not None:
+        say("Commit author for this job, in the shell that commits:")
+        for line in settings.identity.exports():
+            say("  " + line)
 
 
 # --- finding the current run ----------------------------------------------------------------------------------
@@ -899,6 +973,9 @@ def api_for_run(entry: dict) -> Any:
                          {"run_id": str(entry.get("run_id") or "")})
     env.update(os.environ)
     jobrun.arm_job_scrubbing(api, env)
+    who = identity.from_entry(entry)
+    if who is not None:
+        api.add_secret(who.email)
     if ws_root.is_dir():
         token = gh.read_hosts_token(ws_root / "gh")
         if token:
@@ -947,6 +1024,9 @@ def finish_interactive(run_id: str, entry: dict) -> None:
         ws = Workspace(ws_root)
         cfg = entry.get("config") if isinstance(entry.get("config"), dict) else None
         env = jobrun.job_env(ws, {"run_id": run_id})
+        who = identity.from_entry(entry)
+        if who is not None:
+            env.update(who.env())
         try:
             here = Path.cwd().resolve()
             inside = here == ws_root.resolve() or ws_root.resolve() in here.parents
@@ -992,8 +1072,19 @@ def report_done(pr: List[str] = typer.Option(..., "--pr", help="The pull request
             output = test_output_file.read_text(encoding="utf-8", errors="replace")[-16000:]
         except OSError as e:
             fail(f"Could not read {test_output_file}: {e}")
-    _do_report(key, lambda api, run_id, entry: api.report_done(run_id, list(pr), test_cmd, output,
-                                                                usage=_interactive_usage(entry, usage_input, usage_output)))
+
+    def send(api: Any, run_id: str, entry: dict) -> dict:
+        result = api.report_done(run_id, list(pr), test_cmd, output,
+                                 usage=_interactive_usage(entry, usage_input, usage_output))
+        if entry.get("mode") == "interactive":  # under `trun work`, the running trun prints it
+            warning = identity.other_authors_warning(Path(str(entry.get("workspace") or "")) / "repo",
+                                                     str(entry.get("key") or ""), str(entry.get("start_commit") or ""),
+                                                     identity.from_entry(entry))
+            if warning:
+                typer.echo(warning, err=True)
+        return result
+
+    _do_report(key, send)
 
 
 def _read_optional_file(path: Optional[Path], what: str) -> str:
@@ -1133,6 +1224,10 @@ def status() -> None:
     runs = config.runs()
     cfg = config.load()
     say(_agent_status_line(cfg))
+    try:
+        say(f"Commits by: {identity.current(cfg).name}.")
+    except identity.IdentityError as e:
+        say(str(e))
     pause = limits.current(str(cfg.get("agent") or "claude"))
     if pause:
         say(limits.status_line(str(cfg.get("agent") or "claude"), pause))
@@ -1393,7 +1488,11 @@ def export(project: int = typer.Option(..., "--project", help="The project to ex
         token = gh.token()
     except gh.GhError as e:
         fail(str(e))
-    env = gh.job_env(gh_token=token)
+    try:
+        who = identity.find(repo=repo)
+    except identity.IdentityError as e:
+        fail(str(e))
+    env = {**gh.job_env(gh_token=token), **who.env()}
     ws = Workspace.create("export-" + str(project))
     try:
         ws.clone(repo, env)

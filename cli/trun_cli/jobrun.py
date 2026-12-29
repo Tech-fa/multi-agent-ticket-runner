@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from . import adapters, approve, config, gh, limits, procs, projconf, sandbox
+from . import adapters, approve, config, gh, identity, limits, procs, projconf, sandbox
 from .client import Api, ApiError, UpdateRequired
 from .log_scrub import scrub_host_paths, secrets_from_env
 from .warm import MARKER, Pool
@@ -69,6 +69,7 @@ class Settings:
     log_seconds: float = LOG_SECONDS
     can: list[str] = field(default_factory=list)  # hands-on review tests this agent can do (config `can`)
     sandbox: dict = field(default_factory=dict)  # config.toml snapshot for the file sandbox (mode, deny, write)
+    identity: identity.Identity | None = None  # who the commits are by (identity.py). Merge jobs need none
 
 
 def job_key(job: dict) -> str:
@@ -175,6 +176,7 @@ class Prepared:
         self.notes = notes
         self.pgids = pgids
         self.box = box
+        self.start_commit = ""  # HEAD before the job made any commit
 
 
 def job_env(ws: Workspace | None, job: dict, gh_token: str = "", gh_config_dir: str = "") -> dict:
@@ -188,8 +190,10 @@ def job_env(ws: Workspace | None, job: dict, gh_token: str = "", gh_config_dir: 
 
 
 def arm_job_scrubbing(api: Api, env: dict | None = None) -> None:
-    """Register the trun token and secret-looking job environment values for request scrubbing."""
+    """Register the trun token, secret-looking job environment values and the commit email for request scrubbing."""
     api.add_secret(api.token)
+    for name in identity.EMAIL_VARS:
+        api.add_secret((env or {}).get(name, ""))
     for value in secrets_from_env(env):
         api.add_secret(value)
 
@@ -212,7 +216,8 @@ def _parse_expires(value: str) -> float:
 class JobToken:
     """The GitHub token of one job: an App token in GH_CONFIG_DIR, or the person's `gh` token as GH_TOKEN."""
 
-    def __init__(self) -> None:
+    def __init__(self, who: identity.Identity | None = None) -> None:
+        self.who = who
         self.token = ""
         self.expires = 0.0
         self.app = False
@@ -262,8 +267,12 @@ class JobToken:
 
     def env(self, ws: Workspace | None, job: dict) -> dict:
         if self.app and self.gh_dir is not None:
-            return job_env(ws, job, gh_config_dir=str(self.gh_dir))
-        return job_env(ws, job, gh_token=self.token)
+            env = job_env(ws, job, gh_config_dir=str(self.gh_dir))
+        else:
+            env = job_env(ws, job, gh_token=self.token)
+        if self.who is not None:
+            env.update(self.who.env())
+        return env
 
     def renew_if_needed(self, api: Api, run_id: str) -> None:
         if not self.app or self.gh_dir is None:
@@ -285,7 +294,7 @@ class JobToken:
         return ("\n\n## GitHub token\n\nThis job uses a short-lived token for this repository only, in `"
                 + folder + "/hosts.yml`. Set `GH_CONFIG_DIR` to `" + folder + "` (`export GH_CONFIG_DIR="
                 + folder + "`) and do not set `GH_TOKEN`. `gh` and `git push` read the file, and trun "
-                "rewrites it when the token is close to ending. Commits keep your name and email from git settings.\n")
+                "rewrites it when the token is close to ending.\n")
 
 
 def renew_interactive(api: Api, entry: dict) -> None:
@@ -385,6 +394,7 @@ def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[st
                 notes.append(ws.checkout_base(base, env))
     except (GitError, gh.GhError, OSError, subprocess.SubprocessError, ValueError) as e:
         raise _release(api, job, "Could not prepare the clone on this machine: " + str(e)) from None
+    start_commit = identity.head_commit(ws.repo, env)
     cfg, note = projconf.read(ws.repo, job.get("config"), base)
     if note:
         notes.append(note)
@@ -430,7 +440,9 @@ def prepare(api: Api, job: dict, ws: Workspace, gh_token: str, log: Callable[[st
         if code != 0:
             _cleanup_commands(cfg, ws, env, pgids, box=box)
             raise _release(api, job, _command_failed("services.up", str(up), code, out, box))
-    return Prepared(ws, cfg, env, notes, pgids, box)
+    prepared = Prepared(ws, cfg, env, notes, pgids, box)
+    prepared.start_commit = start_commit
+    return prepared
 
 
 def _command_failed(kind: str, command: str, code: int, out: str, box: sandbox.Session | None) -> str:
@@ -533,7 +545,7 @@ class JobRunner:
         self.prepared: Prepared | None = None
         self.proc: subprocess.Popen | None = None
         self.outcome = ""
-        self.github = JobToken()
+        self.github = JobToken(settings.identity)
         self.update_required: UpdateRequired | None = None
 
     def log(self, text: str) -> None:
@@ -777,6 +789,8 @@ class JobRunner:
         argv = self.adapter.argv(binary, adapters.prompt_for(brief, str(self.ws.brief)), self.settings.agent_flags,
                                  extra)
         env = {**self.prepared.env, **self.adapter.env()}
+        if self.settings.identity is not None:
+            env.update(self.settings.identity.env())  # an agent's own pass_env cannot replace it
         arm_job_scrubbing(self.api, env)
         limit = self._max_seconds()
         model = config.model_for_job(agent_cfg, self.kind)
@@ -1047,11 +1061,21 @@ class JobRunner:
             return {"ok": False, "status": e.status, "message": e.message, "data": e.data}
         except (TypeError, ValueError) as e:
             return {"ok": False, "status": 400, "message": str(e)}
+        if op == "report_done":
+            self._warn_other_authors()
         if op in ENDING_OPS:
             self.reported.set()
             self.outcome = ("released by the agent" if op == "release" else
                             "reported " + op.replace("report_", "").replace("_", "-"))
         return {"ok": True, "result": result}
+
+    def _warn_other_authors(self) -> None:
+        if self.ws is None or self.prepared is None:
+            return
+        warning = identity.other_authors_warning(self.ws.repo, self.key, self.prepared.start_commit,
+                                                 self.settings.identity)
+        if warning:
+            self.log(warning)
 
     # --- merge jobs: no agent -------------------------------------------------------------------------------
 

@@ -133,11 +133,14 @@ These are read by the image and release scripts, not by the running server.
 | `TRUN_RUN_ID`, `TRUN_WORKSPACE` | set by trun during a job | Marks a process as inside a job; blocks self-update. [`selfupdate.py`](../../cli/trun_cli/selfupdate.py) |
 | `TRUN_JUST_UPDATED` | set by trun after an update | The version just installed. A second 426 for that same version is not retried in a loop. [`selfupdate.py`](../../cli/trun_cli/selfupdate.py) |
 | `GH_CONFIG_DIR` | set by trun for an App token | Folder of the job's short-lived GitHub token. trun never copies a leftover from the person's environment. [`cli/trun_cli/gh.py`](../../cli/trun_cli/gh.py) |
+| `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL` | set by trun during a job | Who the job's commits are by. [`identity.py`](../../cli/trun_cli/identity.py) |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Where trun reads Claude transcripts. [`transcript.py`](../../cli/trun_cli/transcript.py) |
 
 `trusted_builds` is not an environment variable. It lives in `~/.trun/config.toml` (default `Tech-fa/multi-agent-ticket-runner`) and is set only by `trun trust`. [`selfupdate.py`](../../cli/trun_cli/selfupdate.py)
 
 `when_limited` is also in `~/.trun/config.toml`. Default `wait`: when this agent reaches its own usage limit, `trun work` pauses that agent until the reset. A person may set it to another agent installed on this machine (`claude`, `grok`, `codex`, or a custom agent); trun then uses that agent until the reset and records the agent that ran each job. If that other agent is itself paused, trun waits. It never switches unless this is set. [`cli/trun_cli/config.py`](../../cli/trun_cli/config.py), [`main.py` `work`](../../cli/trun_cli/main.py)
+
+`[git_identity]` in `~/.trun/config.toml` holds the `name` and `email` on the commits of jobs, and is set by `trun git-identity`. Missing: git's own settings for `~/.trun/work`. See [github.md](github.md#who-the-commits-are-by). [`cli/trun_cli/identity.py`](../../cli/trun_cli/identity.py)
 
 `HOME`, `PATH`, `DOCKER_HOST`, `PIPX_HOME`, `PIPX_BIN_DIR` and `PIPX_LOCAL_VENVS` are the machine's own; the sandbox uses them to know what a job must not write. [`sandbox.py`](../../cli/trun_cli/sandbox.py)
 

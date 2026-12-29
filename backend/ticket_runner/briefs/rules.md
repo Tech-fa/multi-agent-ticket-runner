@@ -15,7 +15,7 @@
 ### Branch and pull request
 
 - Commit on `${key}` and push with `git push -u origin ${key}`. Never force-push. Never commit on `${base}`. Do not merge your own pull request.
-- Commits keep your name and email from this machine's git settings (`user.name`, `user.email`).
+- The commit author is already set: trun gives git the name and email this machine's owner chose (`GIT_AUTHOR_*` and `GIT_COMMITTER_*`). Do not choose or change it: no `git config user.name` or `user.email`, no `--author`, no other value for those variables. If git says it has no name or email, report need-help with `--needs-person`; the step to give is `trun git-identity --name "…" --email "…"` on that machine.
 - The job's GitHub token cannot change files under `.github/workflows/`. Changing the GitHub App's permissions does not help: job tokens never get permission to change workflow files. A ticket that must change CI is done by a person: report need-help with `--needs-person`. The step to give is that a person reviews the file and pushes it with their own GitHub login.
 - Look for an open pull request first: `gh pr list --head ${key} --base ${base} --state open`. On a re-run there usually is one: push to it and update its body with `gh pr edit <url> --body-file <file>`.
 - Otherwise open one: `gh pr create --base ${base} --head ${key} --title "${key}: <summary>" --body-file <file>`. Keep the body file out of the commit.

@@ -26,11 +26,13 @@ def trun_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("TRUN_HOME", str(home))
     monkeypatch.setenv("TRUN_NO_KEYRING", "1")
     for name in ("TRUN_TOKEN", "TRUN_RUN_ID", "TRUN_WORKSPACE", "TRUN_GIT_URL_TEMPLATE", "GH_TOKEN",
-                 "TRUN_UPSTREAM_REPO", "UPSTREAM_REPO", "SOURCE_DATE_EPOCH"):
+                 "TRUN_UPSTREAM_REPO", "UPSTREAM_REPO", "SOURCE_DATE_EPOCH", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
+                 "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
         monkeypatch.delenv(name, raising=False)
     from trun_cli import client, config
 
     monkeypatch.setattr(client, "HTTP_FACTORY", None)
     # Existing job tests write outside the workspace (fake gh logs, traces). Sandbox tests turn it back on.
-    config.update(sandbox="off")
+    # A saved identity, so `trun work` and `trun next` take jobs on a machine whose git has none (test_identity.py).
+    config.update(sandbox="off", git_identity={"name": "Trun Tests", "email": "trun-tests@example.com"})
     return home

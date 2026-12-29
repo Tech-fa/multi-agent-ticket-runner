@@ -21,6 +21,10 @@ config.toml:
     trusted_builds = "Tech-fa/multi-agent-ticket-runner"  # GitHub owner/repo whose signed CLI releases this machine installs
     when_limited = "wait"       # wait, or the name of another agent set up on this machine
 
+    [git_identity]              # who the commits of jobs are by, set by `trun git-identity`. Missing: git's settings
+    name = "Your Name"
+    email = "you@example.com"
+
     [agents.claude]
     bin = "/usr/local/bin/claude"   # default: found on PATH
     model = "opus"                  # `trun agent claude --model …`; passed as --model on each job

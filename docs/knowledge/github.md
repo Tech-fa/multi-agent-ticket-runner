@@ -24,9 +24,23 @@ The server itself writes nothing on GitHub.
 
 When the installation grants Contents write and Pull requests write, the server mints a short-lived installation token for a job. That token is limited to that one repository, with contents write, pull requests write, checks read, statuses read, metadata read. GitHub gives it about one hour. The token is never stored and never written to the ticket history. [`github_app.py` `JOB_TOKEN_PERMISSIONS`, `job_installation_token`](../../backend/ticket_runner/services/github_app.py), [`jobs.py` `github_token`](../../backend/ticket_runner/services/jobs.py)
 
-The job's `gh` and `git` then use that token to clone, push, open a pull request, comment a review and merge. Pushes, pull requests, reviews and merges made with it show the App's bot account (`<slug>[bot]`) on GitHub. Commits keep the person's name and email from their git settings. [`jobs.py`](../../backend/ticket_runner/services/jobs.py), [`cli/trun_cli/gh.py`](../../cli/trun_cli/gh.py)
+The job's `gh` and `git` then use that token to clone, push, open a pull request, comment a review and merge. Pushes, pull requests, reviews and merges made with it show the App's bot account (`<slug>[bot]`) on GitHub. [`jobs.py`](../../backend/ticket_runner/services/jobs.py), [`cli/trun_cli/gh.py`](../../cli/trun_cli/gh.py)
 
 The App is not given Workflows permission. A push that changes a file in `.github/workflows/` is refused by GitHub. Changing the App's permissions does not help: job tokens never request that permission. A person reviews the file and pushes it with their own GitHub login.
+
+## Who the commits are by
+
+The App's token does not decide the author of a commit. `trun` does, on the person's machine, before it asks for a job. [`cli/trun_cli/identity.py`](../../cli/trun_cli/identity.py)
+
+1. The name and email saved with `trun git-identity --name "…" --email "…"` are used for every project.
+2. Without them, `trun` uses what git gives in a job's folder under `~/.trun/work`, `includeIf` rules included. A name or email git would guess from the machine does not count.
+3. With neither, `trun work` and `trun next` take no implement, review or draft job. They run the merge jobs that wait, because a merge makes no local commit. Then they stop with an error that shows the command. [`main.py` `work`, `next_job`](../../cli/trun_cli/main.py)
+
+`trun` gives the identity to the agent and to its own git commands as `GIT_AUTHOR_*` and `GIT_COMMITTER_*`. It never changes the person's git settings. For `trun next`, the person's own session must run the `export` lines `trun` prints. The brief tells the agent that the author is set and must not be changed. [`rules.md`](../../backend/ticket_runner/briefs/rules.md)
+
+When a job reports done, `trun` prints a warning on that machine that names the job's commits by another author. The report is still sent and the commits stay as they are. [`identity.py` `other_authors_warning`](../../cli/trun_cli/identity.py)
+
+The email becomes public in the commits of a public repository. `trun` does not send it to the ticket server, and replaces it with `[redacted]` in uploaded logs and reports. [`client.py` `add_secret`](../../cli/trun_cli/client.py)
 
 ## Which token a job uses
 

@@ -2,8 +2,8 @@
 
 Every request body is built here from fixed fields: there is no "send this dict" method, and no body has a
 field for a GitHub token. As a second guard, every request (path, query and body) is scrubbed of the secrets
-registered with the client (the trun token, the GitHub token, secret-looking job environment values) and of
-known secret shapes before it leaves, so even an agent that prints a secret into the chat log cannot send it.
+registered with the client (the trun token, the GitHub token, secret-looking job environment values, the commit
+email) and of known secret shapes before it leaves, so even an agent that prints a secret into the chat log cannot send it.
 
 Tests replace HTTP_FACTORY to serve the real backend app in-process.
 """
@@ -115,8 +115,9 @@ class Api:
     # --- plumbing -------------------------------------------------------------------------------------------
 
     def add_secret(self, value: str) -> None:
+        """Remove this value from every request. Short values would eat ordinary words, except an email address."""
         value = (value or "").strip()
-        if len(value) >= 8:
+        if len(value) >= 8 or "@" in value:
             with self._lock:
                 self._secrets.add(value)
 
