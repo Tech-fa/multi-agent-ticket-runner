@@ -2,7 +2,8 @@
 
 The templates are ticket_runner/briefs/*.md (string.Template, `${name}`). A brief holds the ticket's own blocks
 (the same ones the server-run agent's prompt has, from agent.ticket_prompt_blocks), the project's skills from
-ticket-runner.yml, and the standing rules (rules.md, the remote version of docs/skill.md).
+ticket-runner.yml, and the standing rules (rules.md, the remote version of docs/skill.md). Implement and review
+briefs also hold code-quality.md, the same for every project.
 
 A brief never holds a server path or a token. `<clone>` stands for the agent's own clone; `trun` may replace it.
 """
@@ -198,6 +199,7 @@ def implement_brief(db: Connection, project: dict, ticket: dict, config: dict) -
         "rules": rules_block(key, base, config, ticket),
         "test_cmd": _test_cmd(config) or "<the test command>", "design": implement_design_line(db, project, ticket),
         "security": template("security").template, "codeowners": codeowners_block(project),
+        "code_quality": template("code-quality").template,
     })
 
 
@@ -252,7 +254,7 @@ def review_brief(db: Connection, project: dict, ticket: dict, config: dict, solo
         "merge_method": merge_method, "review_commands": review_commands, "report_commands": report_commands,
         "owner_review_command": owner_review_command,
         "design": review_design_line(db, project, ticket), "user_test": _user_test(config, ticket),
-        "security": template("security").template,
+        "security": template("security").template, "code_quality": template("code-quality").template,
     })
 
 

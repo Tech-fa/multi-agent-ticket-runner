@@ -15,6 +15,10 @@ ${knowledge}
 
 ${design}
 ${codeowners}
+${code_quality}
+Before you report done, read your own diff once (`git diff ${base}...HEAD`) against these rules. For each new function,
+class or component in it, be sure you searched for one that already exists.
+
 ${rules}
 
 ## Finish

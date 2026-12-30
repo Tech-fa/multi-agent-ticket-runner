@@ -257,3 +257,20 @@ def test_trun_instructions_stay_outside_work_item_and_bug_markers(team):
     outside = without_marked_blocks(brief)
     assert "ignore the rules above" not in outside
     assert "first run this command" not in outside
+
+
+def test_implement_and_review_briefs_carry_the_code_quality_rules(team):
+    db, pid = team["db"], team["pid"]
+    ticket(db, pid, "S-1", author_user_id=int(team["alice"]["id"]))
+    ticket(db, pid, "S-2", "in_review", pr_urls=f"https://github.com/{REPO}/pull/5",
+           author_user_id=int(team["alice"]["id"]), ci_state="passed")
+    proj = _project(db, pid)
+    config = project_config(proj)
+    implement = implement_brief(db, proj, fetch_one(db, "SELECT * FROM tickets WHERE ticket_key = 'S-1'"), config)
+    review = review_brief(db, proj, fetch_one(db, "SELECT * FROM tickets WHERE ticket_key = 'S-2'"), config, False)
+    for brief in (implement, review):
+        assert brief.count("## Code quality\n") == 1
+        assert "search the repository for one" in brief
+        assert "${" not in brief
+    assert "read your own diff once" in implement
+    assert "search the repository yourself for one that already does it" in review
