@@ -120,7 +120,8 @@ replace `model` with the one the agent actually used.
 ```
 
 - `brief` is the agent's prompt: the ticket, earlier notes and chat, review comments, the skills to read,
-  the knowledge pages, and the standing rules. It holds no server path and no token. `<clone>` stands for the agent's working folder;
+  the knowledge pages, and the standing rules. Implement and review briefs also carry the code quality rules
+  ([`code-quality.md`](../backend/ticket_runner/briefs/code-quality.md)), the same for every project. It holds no server path and no token. `<clone>` stands for the agent's working folder;
   replace it with the real path. When knowledge is on, the brief says to read `<knowledge>/README.md` first.
 - `config` is the project's settings from the base branch, already normalised. With no `ticket-runner.yml`, these are the server's defaults (`skills.always`: `AGENTS.md`, merge method `merge`, no test command). `trun` keeps no second copy of those defaults. `setup`, `services` and `cleanup` in the job are empty unless the file names them: the server never supplies commands that `trun` runs.
 - A review job adds `review_mode` (`approve`, or `comment` when GitHub would refuse an approval: a

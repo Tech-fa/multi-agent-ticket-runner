@@ -18,6 +18,7 @@ ${skills}
 ${knowledge}
 
 ${design}
+${code_quality}
 ## How to review
 
 1. In the clone at `<clone>`, check out the pull request: `gh pr checkout ${pr_number}`. Packages an earlier job
@@ -27,6 +28,9 @@ ${design}
 2. Judge it against the ticket above, not only the diff (`gh pr diff ${pr_number}`): does the change do what the
    ticket asks, every acceptance criterion and requirement, within its scope and the project skills' rules? Read
    the code around the change too: a criterion the diff never touches is still a criterion.
+   Then judge the code against **Code quality** above. For each function, class, component or constant the diff adds,
+   search the repository yourself for one that already does it; do not trust that the author did. Check too for a rule
+   now written in two places, code nothing uses, missing tests, and queries or calls inside loops.
 3. Do not repeat what CI did. `gh pr checks ${pr_number}`: when every check passed on the latest commit, do not run
    the full test suite. Only when a check is missing, failed or did not run the tests, run them: `${test_cmd}`.
 4. Test it as a user. Tests passing is not enough: use what was built, by hand, the way a person would.
@@ -38,7 +42,9 @@ ${user_test}
      (`docker ps --filter label=trun.workspace=$TRUN_WORKSPACE`) before you start another. Start it with
      `--label trun.workspace=$TRUN_WORKSPACE`, so trun removes it after the job. Never touch other containers.
 5. Fix what you found. For every problem (a criterion not met, a bug in the user test, a failing test, a broken
-   skill rule):
+   skill rule, or a code quality rule broken in a way that will cost someone later):
+   - Do not rewrite code because you would have written it differently. Duplicates and problems that were there before
+     this pull request become proposals.
    - Fix it in this clone, on the pull request's branch. Keep to the ticket's scope: unrelated bugs or follow-up
      work become proposals (`trun propose ticket --title "..." --body-file <file> --bug-of ${key}`), not fixes here.
    - Run the tests that cover what you changed (CI runs the full suite on your commit) and repeat that part of the
@@ -48,7 +54,8 @@ ${user_test}
    - Wait for CI on your commit: `gh pr checks ${pr_number} --watch`. If it fails, fix it the same way.
 6. When the ticket does what it should and CI is green, post your review with `gh`:
 ${review_commands}
-   The body says what you checked, the user test (what you did and saw), and each fix you pushed.
+   The body says what you checked, the user test (what you did and saw), whether the new code repeats something that
+   already existed, and each fix you pushed.
 7. Merge it: `gh pr merge ${pr_number} --${merge_method}`.
    If it cannot be merged yet (the branch is behind, CI still running), do not wait for it: report it approved.
    A merge job merges it later, as long as no new commit lands.

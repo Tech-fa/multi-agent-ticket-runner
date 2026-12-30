@@ -112,6 +112,10 @@ A successful report done resets `quiet_returns` and `help_attempts`. [`jobs.py` 
 
 Each need-help note must be 4000 characters or fewer. Later notes are kept with the earlier ones so the next agent reads them. [`jobs.py` `report_need_help`](../../backend/ticket_runner/services/jobs.py)
 
+## Code quality rules
+
+Every agent that implements or reviews a ticket gets the same code quality rules, in every project: look for existing code before writing new code, do not share too early, and keep code easy to maintain, test and grow. The project's own skills and `AGENTS.md` win where they differ. The reviewer searches again for code the pull request repeats, and fixes what it finds in the new code. There is no setting to turn the rules off. [`code-quality.md`](../../backend/ticket_runner/briefs/code-quality.md), [`briefs.py` `implement_brief`, `review_brief`](../../backend/ticket_runner/services/briefs.py)
+
 ## How a review is chosen, and by whom
 
 A review job is offered only when the ticket is `in_review`, CI has passed, nobody is reviewing, it is not yet approved, and the agent's `can` list covers the ticket's `test_needs` (`browser`, `desktop`, `mobile`). Oldest green CI first. [`jobs.py` `eligible_reviews`](../../backend/ticket_runner/services/jobs.py)
