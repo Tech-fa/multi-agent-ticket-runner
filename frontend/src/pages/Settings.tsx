@@ -6,6 +6,7 @@ import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-route
 import { api, messageOf, seg } from '../api'
 import { BudgetCard } from '../components/Budget'
 import { ConfirmDialog, RejectJoinDialog } from '../components/ConfirmDialog'
+import { ContributionsCard } from '../components/Contributions'
 import { DesignCard } from '../components/Design'
 import { Avatar, Shell } from '../components/Shell'
 import { useSession, useTitle } from '../hooks'
@@ -19,6 +20,7 @@ import { NewProjectForm } from './NewProject'
 const SECTIONS = [
   { id: 'general', label: 'General' },
   { id: 'members', label: 'Members' },
+  { id: 'contributions', label: 'Contributions' },
   { id: 'budget', label: 'Budget' },
   { id: 'github', label: 'GitHub' },
   { id: 'design', label: 'Design' },
@@ -33,6 +35,7 @@ const HASH_SECTION: Record<string, SettingsSection> = {
   settings: 'general',
   sharing: 'general',
   members: 'members',
+  contributions: 'contributions',
   budget: 'budget',
   github: 'github',
   design: 'design',
@@ -149,6 +152,7 @@ export function SettingsPage() {
                 </>
               )}
               {section === 'members' && <MemberList projectId={projectId} isAdmin={isAdmin} canEdit={canEdit} joinCount={joinCount} />}
+              {section === 'contributions' && <ContributionsCard projectId={projectId} />}
               {section === 'budget' && <BudgetCard projectId={projectId} />}
               {section === 'github' && <GitHubPanel projectId={projectId} canEdit={canEdit} />}
               {section === 'design' && <DesignCard projectId={projectId} />}

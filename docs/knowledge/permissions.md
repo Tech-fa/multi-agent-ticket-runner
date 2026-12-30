@@ -93,7 +93,7 @@ An owner answers a Needs human ticket, including moving it to to-do when the boa
 
 An approved member of a project:
 
-- sees the board, tickets, members, skills, knowledge pages, GitHub panel, usage of projects they can see;
+- sees the board, tickets, members, skills, knowledge pages, GitHub panel, usage of projects they can see (their own runs and agents, and the project's totals);
 - asks to join any project that is not hidden, and may leave;
 - takes jobs with `trun` for projects they belong to;
 - proposes ticket and requirement changes, imports, drafts and design changes; an owner approves them;

@@ -459,6 +459,10 @@ dialog.modal .modal-body > p { margin: 0; }
 .usage-table thead th { border-top: 0; color: var(--muted); font-weight: 600; }
 .usage-table .num, .top-tickets .num { text-align: right; font-variant-numeric: tabular-nums; }
 .who-cell { display: inline-flex; align-items: center; gap: 0.4rem; }
+#contributions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.75rem; }
+#contributions > * { margin: 0; }
+.share-cell { display: inline-flex; align-items: center; gap: 0.5rem; font-variant-numeric: tabular-nums; }
+.share-bar { flex: none; width: 6rem; height: 0.5rem; border-radius: 0.25rem; }
 .top-tickets { display: grid; gap: 0.35rem; margin: 0; padding-left: 1.4rem; }
 .top-tickets li { display: list-item; }
 .top-tickets li > * + * { margin-left: 0.5rem; }

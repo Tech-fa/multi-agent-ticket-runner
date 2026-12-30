@@ -1,4 +1,4 @@
-"""Token usage: the /usage dashboard and a card's run history. Visibility is decided in services/usage.py."""
+"""Token usage: the /usage dashboard, a project's contributions and a card's run history. Visibility is decided in services/usage.py."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 
 from ...db import Connection
-from ..deps import SIGNED_IN, ApiError, Db, ok, user_of
+from ..deps import SIGNED_IN, ApiError, Db, ok, require_project_member, user_of
 from ..openapi import ANY, MEMBER, SIGNED_IN_ERRORS, describe
 
 router = APIRouter(prefix="/api", tags=["usage"], dependencies=SIGNED_IN, responses=SIGNED_IN_ERRORS)
@@ -26,6 +26,16 @@ def usage(request: Request, db: Connection = Db, project_id: int = 0, user_id: i
         raise ApiError(404, str(e)) from None
     except UsageForbidden as e:
         raise ApiError(403, str(e)) from None
+
+
+@router.get("/projects/{project_id}/contributions", summary="What each agent contributed to a project",
+            description=describe(MEMBER, "Tickets and tokens per person and agent, over all time. A member sees only their own agents, and the project's totals."))
+def contributions(project_id: int, request: Request, db: Connection = Db):
+    """{scope, agents: [{user, agent, last_run_at, tickets_done, tickets_reviewed, ...tokens}], totals}."""
+    from ...services.usage import project_contributions
+
+    require_project_member(db, request, project_id)
+    return ok(project_contributions(db, user_of(request), project_id))
 
 
 @router.get("/tickets/{key}/runs", summary="A ticket's job runs", description=describe(MEMBER))

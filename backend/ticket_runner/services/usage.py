@@ -276,6 +276,39 @@ def usage_report(db: Connection, user: dict, from_: str = "", to: str = "", proj
     }
 
 
+# --- a project's agents ----------------------------------------------------------------------------------------
+
+# Done tickets the agent handed in a pull request for, and tickets it gave a review verdict on.
+_TICKET_COUNTS = """COUNT(DISTINCT r.ticket_key) FILTER (WHERE r.kind = 'implement' AND r.outcome = 'done'
+                        AND t.status = 'done') AS tickets_done,
+                    COUNT(DISTINCT r.ticket_key) FILTER (WHERE r.kind = 'review'
+                        AND r.outcome IN ('approved', 'changes_requested', 'commented_approve')) AS tickets_reviewed"""
+
+
+def _contribution(row: dict) -> dict:
+    return {"tickets_done": to_int(row["tickets_done"]), "tickets_reviewed": to_int(row["tickets_reviewed"]), **_num(row)}
+
+
+def project_contributions(db: Connection, user: dict, project_id: int) -> dict:
+    """What each agent (a person and the coding agent they run) did in the project, over all time.
+
+    `agents` holds the rows scope() lets the viewer see: a member gets only their own. `totals` is the whole
+    project for everyone; a ticket two agents worked on counts once there. The caller checks membership."""
+    scope_ = scope(db, user, project_id)
+    source = "job_runs r LEFT JOIN tickets t ON t.ticket_key = r.ticket_key"
+    rows = fetch_all(db, f"""SELECT r.user_id, r.agent, MAX(u.login) AS login, MAX(u.avatar_url) AS avatar_url,
+                               MAX(r.started_at) AS last_run_at, {_TICKET_COUNTS}, {_SUMS}
+                             FROM {source} LEFT JOIN users u ON u.id = r.user_id
+                             WHERE {scope_["where"]} GROUP BY r.user_id, r.agent""", scope_["params"])
+    agents = [{
+        "user": {"id": int(r["user_id"]), "login": str(r["login"] or ""), "avatar_url": str(r["avatar_url"] or "")},
+        "agent": str(r["agent"]), "last_run_at": str(r["last_run_at"]), **_contribution(r),
+    } for r in rows]
+    agents.sort(key=lambda a: (-a["tickets_done"], -a["total"], a["user"]["login"].lower(), a["agent"]))
+    totals = fetch_all(db, f"SELECT {_TICKET_COUNTS}, {_SUMS} FROM {source} WHERE r.project_id = :pid", {"pid": project_id})[0]
+    return {"scope": scope_["kind"], "agents": agents, "totals": _contribution(totals)}
+
+
 # --- a card's history ------------------------------------------------------------------------------------------
 
 def _seconds(start: str, end: str) -> int | None:
