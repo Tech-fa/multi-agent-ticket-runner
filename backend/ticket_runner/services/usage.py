@@ -278,11 +278,12 @@ def usage_report(db: Connection, user: dict, from_: str = "", to: str = "", proj
 
 # --- a project's agents ----------------------------------------------------------------------------------------
 
-# Done tickets the agent handed in a pull request for, and tickets it gave a review verdict on.
+# Done tickets the agent handed in a pull request for, and tickets it gave a review verdict on. A review that also
+# merged ends as 'merged', and one that approved with a comment as 'approved' (jobs.report_review).
 _TICKET_COUNTS = """COUNT(DISTINCT r.ticket_key) FILTER (WHERE r.kind = 'implement' AND r.outcome = 'done'
                         AND t.status = 'done') AS tickets_done,
                     COUNT(DISTINCT r.ticket_key) FILTER (WHERE r.kind = 'review'
-                        AND r.outcome IN ('approved', 'changes_requested', 'commented_approve')) AS tickets_reviewed"""
+                        AND r.outcome IN ('approved', 'changes_requested', 'merged')) AS tickets_reviewed"""
 
 
 def _contribution(row: dict) -> dict:

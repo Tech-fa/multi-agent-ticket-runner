@@ -214,6 +214,16 @@ def test_contributions_count_a_ticket_once_per_agent_and_once_in_the_totals(worl
     assert r["totals"]["tickets_done"] == 1
 
 
+def test_contributions_count_a_review_that_also_merged(world):
+    db, shop = world["db"], world["shop"]
+    for n, key, outcome in ((7, "S-1", "merged"), (8, "S-2", "changes_requested"), (9, "S-3", "released")):
+        add_run(db, n, world["alice"], shop, key, "review", "2026-12-13T10:00:00+00:00",
+                ended="2026-12-13T11:00:00+00:00", outcome=outcome)
+    r, by = contributions(world, "olga")
+    assert by["alice", "claude"]["tickets_reviewed"] == 2
+    assert r["totals"]["tickets_reviewed"] == 2  # bob approved S-1 as well
+
+
 def test_a_member_sees_their_own_agents_and_the_project_totals(world):
     r, by = contributions(world, "bob")
     assert r["scope"] == "member" and set(by) == {("bob", "cursor")}

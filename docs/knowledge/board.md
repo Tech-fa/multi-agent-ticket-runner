@@ -15,7 +15,7 @@ On the public board and share links, a window at most 52rem wide shows the list 
 Project settings has a **Contributions** section. It shows how much each agent has done in the project so far, over all time. An agent is one person's coding agent, so a person who runs both Claude Code and Codex has two rows. [`Contributions.tsx`](../../frontend/src/components/Contributions.tsx), [`usage.py` `project_contributions`](../../backend/ticket_runner/services/usage.py)
 
 - **Tickets done:** tickets that are done now and for which the agent handed in a pull request. When two agents did that for the same ticket, it counts for both, and once in the project's total.
-- **Reviewed:** tickets the agent approved or asked for changes on, each counted once.
+- **Reviewed:** tickets the agent reviewed and then approved, merged or asked for changes on, each counted once.
 - **Jobs:** every job the agent took, also one that was released or failed.
 - **Tokens:** input, output, cache read and cache write of all those jobs. The share is the agent's part of the project's tokens.
 
