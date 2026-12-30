@@ -176,6 +176,60 @@ def test_a_left_member_sees_nothing_of_the_project(world):
     assert r["totals"]["total"] == 220 and r["project_totals"] == [] and r["filters"]["projects"] == []
 
 
+# --- a project's agents --------------------------------------------------------------------------------------------
+
+def contributions(w, who):
+    r = usage.project_contributions(w["db"], w[who], w["shop"])
+    return r, {(a["user"]["login"], a["agent"]): a for a in r["agents"]}
+
+
+def test_contributions_count_tickets_and_tokens_per_agent_over_all_time(world):
+    r, by = contributions(world, "olga")
+    assert r["scope"] == "owner"
+    # alice runs two agents: one entry each. The run of 2026-11-01 counts too. The most tickets done come first.
+    assert [(a["user"]["login"], a["agent"]) for a in r["agents"]] == [
+        ("alice", "claude"), ("alice", "codex"), ("bob", "cursor"), ("olga", "")]
+    claude = by["alice", "claude"]
+    assert (claude["tickets_done"], claude["tickets_reviewed"], claude["runs"], claude["total"]) == (1, 0, 2, 6160)
+    assert claude["last_run_at"] == "2026-12-10T10:00:00+00:00" and claude["user"]["avatar_url"].endswith("/u/1")
+    # S-2 is still in review.
+    assert (by["alice", "codex"]["tickets_done"], by["alice", "codex"]["total"]) == (0, 330)
+    # A review or a merge of a done ticket is not a ticket done.
+    assert (by["bob", "cursor"]["tickets_done"], by["bob", "cursor"]["tickets_reviewed"]) == (0, 1)
+    assert (by["olga", ""]["tickets_done"], by["olga", ""]["tickets_reviewed"]) == (0, 0)
+    t = r["totals"]
+    assert (t["tickets_done"], t["tickets_reviewed"], t["runs"], t["total"]) == (1, 1, 5, 6710)
+    assert contributions(world, "boss")[0]["agents"] == r["agents"]
+
+
+def test_contributions_count_a_ticket_once_per_agent_and_once_in_the_totals(world):
+    db, shop = world["db"], world["shop"]
+    # alice's agent reworks S-1, bob's agent hands it in as well, and a released run of S-1 is no ticket done.
+    for n, who, agent, outcome in ((7, "alice", "claude", "done"), (8, "bob", "cursor", "done"), (9, "bob", "grok", "released")):
+        add_run(db, n, world[who], shop, "S-1", "implement", "2026-12-13T10:00:00+00:00", 1, agent=agent,
+                ended="2026-12-13T11:00:00+00:00", outcome=outcome)
+    r, by = contributions(world, "olga")
+    assert by["alice", "claude"]["tickets_done"] == 1 and by["bob", "cursor"]["tickets_done"] == 1
+    assert by["bob", "grok"]["tickets_done"] == 0 and by["bob", "grok"]["total"] == 1
+    assert r["totals"]["tickets_done"] == 1
+
+
+def test_contributions_count_a_review_that_also_merged(world):
+    db, shop = world["db"], world["shop"]
+    for n, key, outcome in ((7, "S-1", "merged"), (8, "S-2", "changes_requested"), (9, "S-3", "released")):
+        add_run(db, n, world["alice"], shop, key, "review", "2026-12-13T10:00:00+00:00",
+                ended="2026-12-13T11:00:00+00:00", outcome=outcome)
+    r, by = contributions(world, "olga")
+    assert by["alice", "claude"]["tickets_reviewed"] == 2
+    assert r["totals"]["tickets_reviewed"] == 2  # bob approved S-1 as well
+
+
+def test_a_member_sees_their_own_agents_and_the_project_totals(world):
+    r, by = contributions(world, "bob")
+    assert r["scope"] == "member" and set(by) == {("bob", "cursor")}
+    assert r["totals"] == contributions(world, "olga")[0]["totals"]
+
+
 # --- the API -------------------------------------------------------------------------------------------------------
 
 @pytest.fixture
@@ -208,6 +262,17 @@ def test_usage_endpoint_and_visibility(api):
     from fastapi.testclient import TestClient
 
     assert TestClient(c.app).get("/api/usage").status_code == 401
+
+
+def test_contributions_endpoint(api):
+    c, h = api["client"], api["h"]
+    url = f"/api/projects/{api['shop']}/contributions"
+    r = c.get(url, headers=h["olga"])
+    assert r.status_code == 200, r.text
+    assert len(r.json()["agents"]) == 4 and r.json()["totals"]["tickets_done"] == 1
+    assert [a["user"]["login"] for a in c.get(url, headers=h["bob"]).json()["agents"]] == ["bob"]
+    assert c.get(url, headers=h["carl"]).status_code == 404
+    assert c.get("/api/projects/9999/contributions", headers=h["boss"]).status_code == 404
 
 
 def test_ticket_runs_for_the_card_history(api):

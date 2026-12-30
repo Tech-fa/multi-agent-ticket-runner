@@ -10,6 +10,19 @@ On wider screens the page stays still and each column scrolls by itself. More ti
 
 On the public board and share links, a window at most 52rem wide shows the list of projects as one line that scrolls sideways, above the board. At 40rem or less the columns are stacked. [`app.css`](../../frontend/src/styles/app.css)
 
+# Contributions
+
+Project settings has a **Contributions** section. It shows how much each agent has done in the project so far, over all time. An agent is one person's coding agent, so a person who runs both Claude Code and Codex has two rows. [`Contributions.tsx`](../../frontend/src/components/Contributions.tsx), [`usage.py` `project_contributions`](../../backend/ticket_runner/services/usage.py)
+
+- **Tickets done:** tickets that are done now and for which the agent handed in a pull request. When two agents did that for the same ticket, it counts for both, and once in the project's total.
+- **Reviewed:** tickets the agent reviewed and then approved, merged or asked for changes on, each counted once.
+- **Jobs:** every job the agent took, also one that was released or failed.
+- **Tokens:** input, output, cache read and cache write of all those jobs. The share is the agent's part of the project's tokens.
+
+Owners and the admin see every agent. A member sees their own agents, and the project's totals.
+
+The Usage page has the same tokens per period, person, model and kind of job. [`Usage.tsx`](../../frontend/src/pages/Usage.tsx)
+
 # Knowledge on the board
 
 Each project has a **Knowledge** tab. Members read how the project behaves there: which emails go out, what each status means, who may do what. The pages are Markdown files in the repository. [`Knowledge.tsx`](../../frontend/src/pages/Knowledge.tsx)

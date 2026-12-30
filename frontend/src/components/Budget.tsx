@@ -4,22 +4,11 @@
 import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api, messageOf } from '../api'
+import { compactTokens } from '../numbers'
 import type { BudgetPeriod, TokenBudget } from '../types'
 import { useRun } from '../useRun'
 
 const PERIOD_WORDS: Record<BudgetPeriod, string> = { day: 'today', week: 'this week', month: 'this month' }
-
-/** 2100000 -> "2.1M", 500000 -> "500k" */
-function compactTokens(n: number): string {
-  const one = (v: number) => v.toFixed(1).replace(/\.0$/, '')
-  if (n >= 1_000_000_000) {
-    return one(n / 1_000_000_000) + 'B'
-  }
-  if (n >= 1_000_000) {
-    return one(n / 1_000_000) + 'M'
-  }
-  return n >= 1000 ? (n >= 10_000 ? Math.round(n / 1000) : one(n / 1000)) + 'k' : String(n)
-}
 
 /** "500k", "2M", "1.5m", "2,000,000" or "2000000" -> a whole number of tokens; null when it is not one. */
 function parseTokens(text: string): number | null {

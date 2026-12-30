@@ -661,6 +661,7 @@ Every job run's usage, as stored by the jobs API. Visibility is decided by the s
 | Method | Path | Query | Response |
 |---|---|---|---|
 | GET | `/api/usage` | `from`, `to` (UTC days `YYYY-MM-DD`, both inclusive; default the last 30 days up to today; at most 400 days), `project_id`, `user_id`, `kind` (`implement`\|`review`\|`draft`\|`merge`), `group` (`user`\|`project`\|`ticket`\|`kind`\|`agent`\|`model`\|`day`, default `user`) | `UsageReport` (below). 400 for a bad filter |
+| GET | `/api/projects/{id}/contributions` | | `Contributions` (below): what each agent did in the project, over all time. Anyone in the project |
 | GET | `/api/tickets/{key}/runs` | | `{key, runs: [TicketRun], totals: {runs, input, output, cache_read, cache_write, total, cost_usd}}`: every run of the ticket, oldest first. Anyone in the ticket's project |
 
 ```
@@ -678,6 +679,14 @@ UsageReport = {
   top_tickets: [{key, summary, project_id, total, runs}],   // the 10 largest
   project_totals: [{project_id, project_name, ...totals}],  // members only, see above
   filters: {projects: [{id, name, role}], users: [{id, login, avatar_url}]}   // what the viewer may pick
+}
+Contributions = {
+  scope: "all"|"owner"|"member",
+  agents: [{user: {id, login, avatar_url}, agent, last_run_at, tickets_done, tickets_reviewed,
+            runs, input, output, cache_read, cache_write, total, cost_usd}],
+           // one entry per person and coding agent, most tickets done first; a member gets only their own
+  totals: {tickets_done, tickets_reviewed, runs, input, output, cache_read, cache_write, total, cost_usd}
+           // everyone's runs in the project; a ticket several agents worked on counts once
 }
 TicketRun = {run_id, kind, user: {id, login, avatar_url}, machine, agent, model, started_at, ended_at,
              duration_seconds: int|null (null while running), outcome ("running" while open), usage: Usage + {total_tokens}}

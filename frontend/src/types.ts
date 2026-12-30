@@ -860,6 +860,28 @@ export interface UsageReport {
   }
 }
 
+/** Tickets and tokens on the Contributions section of the project settings, over all time. */
+export interface ContributionNumbers extends UsageNumbers {
+  /** Done tickets with a pull request handed in by the agent. */
+  tickets_done: number
+  tickets_reviewed: number
+}
+
+/** One person's coding agent in a project. */
+export interface AgentContribution extends ContributionNumbers {
+  user: UserBrief
+  agent: string
+  last_run_at: string
+}
+
+export interface Contributions {
+  /** member: `agents` holds only the viewer's own. */
+  scope: 'all' | 'owner' | 'member'
+  agents: AgentContribution[]
+  /** Everyone's, whatever the scope. */
+  totals: ContributionNumbers
+}
+
 /** One job run of a ticket, for the card history. */
 export interface TicketRun {
   run_id: string

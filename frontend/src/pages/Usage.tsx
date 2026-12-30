@@ -7,22 +7,14 @@ import { Link } from 'react-router-dom'
 import { api, messageOf } from '../api'
 import { BudgetLine } from '../components/Budget'
 import { Avatar, Shell } from '../components/Shell'
+import { Tile } from '../components/Tile'
 import { useTitle } from '../hooks'
+import { compactTokens as compact, full } from '../numbers'
 import type { UsageGroup, UsageGroupBy, UsageReport } from '../types'
 
 type Period = '7' | '30' | '90' | 'custom'
 const KINDS = ['implement', 'review', 'draft', 'merge'] as const
 const TABS: [UsageGroupBy, string][] = [['user', 'People'], ['project', 'Projects'], ['agent', 'Agents'], ['model', 'Models'], ['kind', 'Job kinds']]
-
-/** 182000 -> "182k" */
-function compact(n: number): string {
-  if (n >= 1_000_000) {
-    return (n / 1_000_000).toFixed(1).replace(/\.0$/, '') + 'M'
-  }
-  return n >= 1000 ? (n >= 10_000 ? Math.round(n / 1000) : (n / 1000).toFixed(1).replace(/\.0$/, '')) + 'k' : String(n)
-}
-
-const full = (n: number) => n.toLocaleString('en-US')
 
 function utcDay(offsetDays = 0): string {
   const d = new Date()
@@ -201,16 +193,6 @@ export function UsagePage() {
         )}
       </main>
     </Shell>
-  )
-}
-
-function Tile({ label, value, note, title }: { label: string; value: string; note?: string; title?: string }) {
-  return (
-    <div className="stat-tile">
-      <p className="stat-label">{label}</p>
-      <p className="stat-value" title={title}>{value}</p>
-      {note && <p className="stat-note">{note}</p>}
-    </div>
   )
 }
 
