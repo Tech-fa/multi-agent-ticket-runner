@@ -434,6 +434,32 @@ def notify_join_request(db: Connection, user: dict, project_id: int, note: str, 
     enqueue_mail(to=recipients, subject=f"[{name}] {login} asks to join", text="\n".join(lines) + "\n")
 
 
+def notify_invitation(db: Connection, person: dict, inviter: dict, project_id: int, invitation_id: int) -> None:
+    """Email a person who has an account that they are invited. One per person and project in 24 hours, so inviting,
+    cancelling and inviting again does not fill their inbox."""
+    to = notification_address(person)
+    if to == "":
+        return
+    earlier = fetch_one(db, """SELECT MAX(notified_at) AS at FROM project_invitations
+                               WHERE project_id = :p AND github_id = :g""",
+                        {"p": int(project_id), "g": int(person["github_id"])})
+    if _within_hours(trim(to_str((earlier or {}).get("at") or "")), JOIN_EMAIL_HOURS):
+        return
+    from ..config import now_iso
+
+    db.execute("UPDATE project_invitations SET notified_at = :now WHERE id = :id",
+               {"now": now_iso(), "id": int(invitation_id)})
+    name = _project_name(db, project_id)
+    who = trim(to_str(inviter.get("login") or "")) or "An owner"
+    base = public_url()
+    where = f"{base}/join" if base != "" else "Your projects"
+    text = (
+        f"{who} invites you to {name}. You become a member only if you accept.\n\n"
+        f"Accept or decline: {where}\n"
+    )
+    enqueue_mail(to=[to], subject=f"[{name}] {who} invites you", text=text)
+
+
 def notify_confirm_email(to: str, token: str) -> None:
     base = public_url()
     link = (base + "/api/profile/email/confirm?token=" + quote(token, safe="")) if base != "" else ("token " + token)

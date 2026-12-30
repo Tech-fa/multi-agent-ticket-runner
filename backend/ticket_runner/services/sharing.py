@@ -71,8 +71,11 @@ def project_by_share_code(db: Connection, code: str) -> dict | None:
 
 
 def set_public_board(db: Connection, project_id: int, enabled: bool) -> None:
-    db.execute("UPDATE projects SET public_board = :v WHERE id = :id",
-               {"v": 1 if enabled else 0, "id": project_id})
+    """A hidden project cannot have a public board (checked in the UPDATE, so hiding it at the same time wins)."""
+    cur = db.execute("UPDATE projects SET public_board = :v WHERE id = :id AND (:v = 0 OR hidden = 0)",
+                     {"v": 1 if enabled else 0, "id": project_id})
+    if cur.rowcount != 1:
+        raise ValueError("A hidden project cannot have a public board. Stop hiding the project first.")
 
 
 def create_share_link(db: Connection, project_id: int) -> str:

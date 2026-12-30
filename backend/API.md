@@ -58,6 +58,8 @@ so client routes work. Everything under `/api/` is JSON. It replaces the PHP pag
   a draft) becomes a **proposal** for the owners: same URL, 202 `{proposal, notice: "Sent to the project owners
   for approval."}`, and nothing on the board changes. Every other write gets 403.
 - Anyone else gets **404** for the project, its tickets and its files, as if they did not exist.
+- A **hidden** project answers 404 to anyone outside it on `POST /api/projects/{id}/join` and `/leave` too (a request
+  sent before it was hidden can still be cancelled), and is not in the directory.
 - A signed-in user with no project sees only `/api/projects/directory` (names) and can ask to join one
   project at a time.
 
@@ -67,10 +69,10 @@ Project-scoped responses carry the caller's `role` (`admin`|`owner`|`member`), `
 | Who | Routes |
 |---|---|
 | anyone | `GET /api/session`, `POST /api/session/login\|logout`, `GET /api/auth/github/*`, `POST /api/device/start\|token`, `POST /api/github/webhook` (HMAC), `GET /api/public/projects`, `GET /api/public/projects/{id}/board`, `GET /api/share/{code}`, `GET /api/share/{code}/tickets/{key}` |
-| signed in | `GET /api/projects` (only visible ones), `GET /api/projects/directory`, `POST /api/projects/{id}/join\|leave`, `/api/tokens*`, `GET /api/device`, `POST /api/device/approve`, `GET /api/jobs/mine`, the caller's own runs under `/api/jobs/{run_id}/*` |
+| signed in | `GET /api/projects` (only visible ones), `GET /api/projects/directory`, `POST /api/projects/{id}/join\|leave`, `GET /api/invitations`, `POST /api/invitations/{id}/accept\|decline` (browser only), `/api/tokens*`, `GET /api/device`, `POST /api/device/approve`, `GET /api/jobs/mine`, the caller's own runs under `/api/jobs/{run_id}/*` |
 | member+ (jobs) | `POST /api/jobs/next` for their approved project (the admin: any project) |
 | member+ | `GET` board, ticket-form, ticket, ticket history, chat, map, requirements, project detail, style, style-page, members, file download, github, skills, knowledge, proposals (members: their own); propose ticket create/edit/delete/requeue, requirement writes, import, drafts queue; `GET export/requirements`, `export/backlog`; withdraw their own proposal; `GET /api/me/proposals` |
-| owner+ | `PUT /api/projects/{id}` and parallel/auto-approve/cypress-directory, start/stop, documents, style writes, `POST github/refresh`, `GET export`, ticket create/edit/delete/move/requeue/stop/assignee directly, file upload/delete, import, requirement writes, drafts queue/accept/discard/retry, approve/reject proposals, public board and share-link switches |
+| owner+ | `PUT /api/projects/{id}` and parallel/auto-approve/cypress-directory, start/stop, documents, style writes, `POST github/refresh`, `GET export`, ticket create/edit/delete/move/requeue/stop/assignee directly, file upload/delete, import, requirement writes, drafts queue/accept/discard/retry, approve/reject proposals, public board and share-link switches, `GET\|POST /api/projects/{id}/invitations`, `DELETE /api/projects/{id}/invitations/{invitation_id}` (inviting and cancelling: browser only) |
 | admin | `POST /api/projects`, `DELETE /api/projects/{id}`, `/api/admin/requests*`, `PUT\|DELETE /api/projects/{id}/members/{user_id}` |
 
 ## Session and sign-in
@@ -96,8 +98,8 @@ not set). The GitHub token is used once to read `/user` and is not kept.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/projects/directory` | | `{projects: [{id, name}]}`: every project, names only |
-| POST | `/api/projects/{id}/join` | `{note?}` | 201 `{membership, notice}`. 400 while the user has a pending or approved membership anywhere ("One project at a time: …"), or for the admin |
+| GET | `/api/projects/directory` | | `{projects: [{id, name}]}`: every project, names only. A hidden one only for its members and the admin |
+| POST | `/api/projects/{id}/join` | `{note?}` | 201 `{membership, notice}`. 400 while the user has a pending or approved membership anywhere ("One project at a time: …"), or for the admin. 404 for a hidden project |
 | POST | `/api/projects/{id}/leave` | | `{notice}`. Leaves the project, or cancels a pending request |
 | GET | `/api/projects/{id}/members` | | `{project_id, members: [{user: {id, login, name, avatar_url}, role, since}]}`, owners first. Members+. The Settings page shows it read-only to owners; the admin changes roles on the Admin page |
 | PUT | `/api/projects/{id}/members/{user_id}` | `{role: "owner"\|"member"}` | `{members, notice}`. Admin |
@@ -105,6 +107,12 @@ not set). The GitHub token is used once to read `/user` and is not kept.
 | GET | `/api/admin/requests` | | `{requests: [Membership + {user}]}`, the pending ones, oldest first. Admin |
 | POST | `/api/admin/requests/{id}/approve` | `{note?}` | `{id, notice}`. Admin |
 | POST | `/api/admin/requests/{id}/reject` | `{note?}` | `{id, notice}`. Admin. The note is shown to the person |
+| GET | `/api/projects/{id}/invitations` | | `{invitations: [{id, login, avatar_url, invited_by, created_at, may_sign_in}]}`, the open ones, oldest first. Owner+. `may_sign_in: false`: the sign-in allowlist keeps the person out |
+| POST | `/api/projects/{id}/invitations` | `{login}` | 201 `{invitation, notice}`. Owner+, browser only. A GitHub username; the invitation is tied to that account's GitHub id. 400 when GitHub has no such user, or they are in the project, asked to join, are invited already, or are an admin |
+| DELETE | `/api/projects/{id}/invitations/{invitation_id}` | | `{id, notice}`. Owner+, browser only. 404 when it is not open |
+| GET | `/api/invitations` | | `{invitations: [{id, project_name, invited_by}]}`: the caller's own open invitations |
+| POST | `/api/invitations/{id}/accept` | | `{project_id, notice}`. Browser only. The caller becomes a member. 404 unless it is their own open invitation |
+| POST | `/api/invitations/{id}/decline` | | `{id, notice}`. Browser only. 404 as above |
 
 ## API tokens and device login (`trun login`)
 
@@ -128,7 +136,7 @@ The device code is stored hashed.
 ## Projects (project.php, side nav, runner controls)
 
 `Project` = `{id, name, github_repo: "owner/name"|"", installed: bool, base_branch, key_prefix, parallel: int,
-review_threshold: int, auto_approve: bool, needs_design: bool, runner: "on"|"stopping"|"off", hue: 0-7, initials, created_at, updated_at,
+review_threshold: int, auto_approve: bool, needs_design: bool, hidden: bool, runner: "on"|"stopping"|"off", hue: 0-7, initials, created_at, updated_at,
 role, can_edit, can_propose, directory, checkout_skill, cypress_directory}`. In `GET /api/projects` each project
 also has `pending_proposals` (a count for owners and the admin, null for a member).
 
@@ -150,6 +158,8 @@ POST /api/projects
   asked for and nothing waits. It can be changed later with `PUT /api/projects/{id}`; turning it off releases
   tickets waiting for the design.
 - Every field is checked before the project is created: a 400 leaves nothing behind.
+- `hidden` (only on `PUT /api/projects/{id}`; default `false`): only members, invited people and the admin can see that
+  the project exists. Turning it on turns the public board off. A share link keeps working.
 - **Legacy fields**, for projects the server's own agent runs from a local checkout: `directory` (an existing
   directory on the server), `checkout_skill` (a path inside it), `cypress_directory` (an existing directory outside
   it). Optional; GitHub projects leave them out (they are `""`).
@@ -403,7 +413,7 @@ A ticket in Needs human has `status: "Needs human"`, the label, what to do, what
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api/projects/{id}/sharing` | | `{public_board, public_url, share_url}`. Owner+. Empty URLs when off |
-| PUT | `/api/projects/{id}/public-board` | `{enabled}` | same. Owner+. Takes effect on the next request |
+| PUT | `/api/projects/{id}/public-board` | `{enabled}` | same. Owner+. Takes effect on the next request. 400 when turned on while the project is hidden |
 | POST | `/api/projects/{id}/share-link` | | same. Owner+. 400 when a link is already on |
 | POST | `/api/projects/{id}/share-link/replace` | | same. Owner+. The old code stops working |
 | DELETE | `/api/projects/{id}/share-link` | | same. Owner+. The link stops working on the next request |

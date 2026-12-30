@@ -100,13 +100,19 @@ def scope(db: Connection, user: dict, project_id: int = 0, user_id: int = 0) -> 
     owned_in = ", ".join(f":o{i}" for i in range(len(owned)))
     params.update({f"o{i}": p for i, p in enumerate(owned)})
     parts = [f"r.project_id IN ({owned_in})"] if owned else []
-    # Their own rows everywhere they are a member (and, with no project filter, anywhere they worked before).
+    # Their own rows everywhere they are a member (and, with no project filter, anywhere they worked before
+    # that is not hidden from them now).
     if project_id:
         if member_of:
             parts.append("(r.project_id = :pid AND r.user_id = :me)")
             params["pid"] = project_id
     else:
-        parts.append("r.user_id = :me")
+        from .members import hidden_from
+
+        unseen = hidden_from(db, user)
+        params.update({f"h{i}": p for i, p in enumerate(unseen)})
+        parts.append("(r.user_id = :me" + (" AND r.project_id NOT IN (" + ", ".join(f":h{i}" for i in range(len(unseen)))
+                                           + ")" if unseen else "") + ")")
     where = "(" + " OR ".join(parts) + ")" if parts else "0 = 1"
     if user_id:
         where += " AND r.user_id = :uid"

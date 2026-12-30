@@ -108,6 +108,7 @@ class ProjectUpdateIn(BaseModel):
     review_threshold: Optional[int] = REVIEW_THRESHOLD
     auto_approve: Optional[bool] = None
     agents_direct: Optional[bool] = Field(None, description="When true, owners' agents may change tickets and requirements directly in a project with more than one member.")
+    hidden: Optional[bool] = Field(None, description="true: only members, invited people and the admin may know the project exists. Turns the public board off.")
     needs_design: Optional[bool] = Field(None, description="See ProjectCreateIn. Turning it off releases tickets waiting for the design.")
     human_interview: Optional[bool] = Field(None, description="When on, pull requests target the testing branch before merging to the base branch.")
     testing_branch: Optional[str] = Field(None, description="Required when human_interview is on.")
@@ -129,6 +130,7 @@ class ProjectOut(BaseModel):
     agents_direct: bool = Field(description="true: owners' agents may change tickets and requirements directly.")
     needs_design: bool = Field(description="false: no design theme is asked for and implement tickets never wait for one.")
     human_interview: bool = Field(description="When on, agents open pull requests against the testing branch.")
+    hidden: bool = Field(description="true: people outside the project cannot see that it exists.")
     testing_branch: str = Field(description="The branch human interview uses; empty when human_interview is off.")
     runner: Literal["on", "stopping", "off"] = Field(description="The server's own runner (legacy projects).")
     hue: int
@@ -425,7 +427,7 @@ class TicketHistoryOut(BaseModel):
 # --- members ----------------------------------------------------------------------------------------------
 
 class DirectoryOut(BaseModel):
-    projects: list[dict[str, Any]] = Field(description="[{id, name}] of every project.")
+    projects: list[dict[str, Any]] = Field(description="[{id, name}] of every project, without the hidden ones the caller is not in.")
 
 
 class JoinIn(BaseModel):
@@ -484,6 +486,44 @@ class JoinRequest(MembershipOut):
 
 class JoinRequestsOut(BaseModel):
     requests: list[JoinRequest]
+
+
+class InviteIn(BaseModel):
+    login: str = Field(description="A GitHub username.", examples=["octocat"])
+
+
+class InvitationOut(BaseModel):
+    """An open invitation, as the project's owners see it."""
+    id: int
+    login: str
+    avatar_url: str
+    invited_by: str = Field(description="The username of the owner or admin who sent it.")
+    created_at: str
+    may_sign_in: bool = Field(description="false: the server has a sign-in allowlist and this person is not on it.")
+
+
+class InvitationsOut(BaseModel):
+    invitations: list[InvitationOut]
+
+
+class InvitationSaved(BaseModel):
+    invitation: InvitationOut
+    notice: str
+
+
+class MyInvitation(BaseModel):
+    id: int
+    project_name: str
+    invited_by: str
+
+
+class MyInvitationsOut(BaseModel):
+    invitations: list[MyInvitation]
+
+
+class InvitationAccepted(BaseModel):
+    project_id: int
+    notice: str
 
 
 class IdNotice(BaseModel):

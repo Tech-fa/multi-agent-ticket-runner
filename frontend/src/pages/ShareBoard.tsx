@@ -23,12 +23,14 @@ export function ShareBoardPage() {
     refetchInterval: 30_000,
     retry: false,
   })
+  // Signed in, the server sends members to the real board. Someone outside a hidden project gets the shared board.
+  const reads = session.data?.signed_in !== true || (share.data !== undefined && 'name' in share.data)
   const ticket = useQuery({
     queryKey: ['share-ticket', code, ticketKey],
     queryFn: () => publicGet<ShareTicket | { redirect: string }>(
       `/api/share/${encodeURIComponent(code)}/tickets/${encodeURIComponent(ticketKey)}`,
     ),
-    enabled: code !== '' && ticketKey !== '' && session.isSuccess && session.data?.signed_in !== true,
+    enabled: code !== '' && ticketKey !== '' && session.isSuccess && reads,
     refetchInterval: 30_000,
     retry: false,
   })

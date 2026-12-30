@@ -699,9 +699,10 @@ def withdraw(db: Connection, user: dict, id: int) -> dict:
 
 
 def can_see(db: Connection, user: dict, row: dict) -> bool:
-    """The proposer, or an owner (or the admin) of its project."""
-    from .members import project_role
+    """The proposer, or an owner (or the admin) of its project. Not a proposer who is no longer in a project that
+    is hidden."""
+    from .members import hidden_from, project_role
 
     if int(row["proposed_by_user_id"]) == int(user["id"]):
-        return True
+        return int(row["project_id"]) not in hidden_from(db, user)
     return project_role(db, user, int(row["project_id"])) in ("owner", "admin")

@@ -116,6 +116,19 @@ def set_project_agents_direct(db: Connection, project_id: int, on: bool) -> None
                {"on": 1 if on else 0, "now": now_iso(), "id": project_id})
 
 
+def project_hidden(project: dict) -> bool:
+    """True when only members, invited people and the admin may know the project exists."""
+    return to_int(get(project, "hidden", 0)) == 1
+
+
+def set_project_hidden(db: Connection, project_id: int, on: bool) -> None:
+    """Hiding also turns the public board off, in the same statement. A share link is left alone."""
+    if project_by_id(db, project_id) is None:
+        raise ValueError("That project does not exist.")
+    db.execute("""UPDATE projects SET hidden = :on, public_board = CASE WHEN :on = 1 THEN 0 ELSE public_board END,
+                  updated_at = :now WHERE id = :id""", {"on": 1 if on else 0, "now": now_iso(), "id": project_id})
+
+
 def set_project_auto_approve(db: Connection, project_id: int, on: bool) -> None:
     if project_by_id(db, project_id) is None:
         raise ValueError("That project does not exist.")

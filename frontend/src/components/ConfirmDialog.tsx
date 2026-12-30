@@ -76,7 +76,7 @@ export function RejectJoinDialog({ login, projectName, onClose, onReject }: {
     >
       <p>
         <strong>{login}</strong>&apos;s request to join <strong>{projectName}</strong> will be declined.
-        They can ask again later.
+        They can ask again later, unless the project is hidden.
       </p>
       <label htmlFor={fieldId}>
         Reason <span className="hint">optional, shown to them</span>

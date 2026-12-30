@@ -10,7 +10,7 @@ import { DesignCard } from '../components/Design'
 import { Avatar, Shell } from '../components/Shell'
 import { useSession, useTitle } from '../hooks'
 import { useFlash } from '../flashContext'
-import type { ExportFile, GitHubView, JoinRequest, Member, Project, ProjectDetail, ProjectDocument, Sharing, SkillContent } from '../types'
+import type { ExportFile, GitHubView, Invitation, JoinRequest, Member, Project, ProjectDetail, ProjectDocument, Sharing, SkillContent } from '../types'
 import { useRun } from '../useRun'
 import { GitHubAccess } from '../components/GitHubAccess'
 import { useDesign } from '../design'
@@ -145,7 +145,7 @@ export function SettingsPage() {
                     readOnly={!canEdit}
                     isAdmin={isAdmin}
                   />
-                  {canEdit && <SharingCard projectId={projectId} />}
+                  {canEdit && <SharingCard projectId={projectId} hidden={detail.data.project.hidden} />}
                 </>
               )}
               {section === 'members' && <MemberList projectId={projectId} isAdmin={isAdmin} canEdit={canEdit} joinCount={joinCount} />}
@@ -220,14 +220,68 @@ function MemberList({ projectId, isAdmin, canEdit, joinCount }: { projectId: num
           ))}
         </ul>
       )}
+      {canEdit && <Invitations projectId={projectId} />}
       <p className="hint">
         {isAdmin
           ? <>Approve people and change roles on the <Link to="/admin">Admin page</Link>.</>
           : canEdit
-            ? 'You approve people who ask to join. The admin sets who is an owner.'
+            ? 'You approve people who ask to join, and invite others. The admin sets who is an owner.'
             : 'The owners approve people who ask to join. The admin sets who is an owner.'}
       </p>
     </section>
+  )
+}
+
+/** Invite a person by GitHub username, and the invitations nobody answered yet. Owners and the admin only. */
+function Invitations({ projectId }: { projectId: number }) {
+  const invitations = useQuery({
+    queryKey: ['invitations', projectId],
+    queryFn: () => api.get<{ invitations: Invitation[] }>(`/api/projects/${projectId}/invitations`),
+  })
+  const [login, setLogin] = useState('')
+  const { run, busy } = useRun()
+  const list = invitations.data?.invitations ?? []
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    const result = await run(() => api.post(`/api/projects/${projectId}/invitations`, { login }))
+    if (result !== undefined) {
+      setLogin('')
+    }
+  }
+
+  return (
+    <>
+      <h3>Invite a person</h3>
+      <form className="edit" onSubmit={(e) => void submit(e)}>
+        <label htmlFor="invite-login">GitHub username
+          <input id="invite-login" required maxLength={100} autoComplete="off" autoCapitalize="none" spellCheck={false} value={login} onChange={(e) => setLogin(e.target.value)} />
+          <FieldHint>They join as a member when they accept. A member&apos;s agent downloads the project&apos;s code, also when the person has no access to the repository on GitHub.</FieldHint>
+        </label>
+        <button type="submit" disabled={busy || login.trim() === ''}>Invite</button>
+      </form>
+      {invitations.isError && <p className="error" role="alert">{messageOf(invitations.error)}</p>}
+      {list.length > 0 && (
+        <>
+          <h3>Open invitations</h3>
+          <ul className="rows member-list">
+            {list.map((i) => (
+              <li key={i.id}>
+                <Avatar user={i} />
+                <span className="grow">
+                  <strong>{i.login}</strong>
+                  <span className="hint"> · invited by {i.invited_by} on <time dateTime={i.created_at}>{i.created_at.slice(0, 10)}</time></span>
+                  {!i.may_sign_in && (
+                    <><br /><span className="hint">Not on this server&apos;s sign-in allowlist. The server&apos;s admin must add {i.login} before they can sign in.</span></>
+                  )}
+                </span>
+                <button type="button" className="secondary" aria-label={'Cancel the invitation of ' + i.login} disabled={busy} onClick={() => void run(() => api.del(`/api/projects/${projectId}/invitations/${i.id}`))}>Cancel</button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </>
   )
 }
 
@@ -310,6 +364,7 @@ function ProjectForm({ project, checkouts = [], readOnly = false, isAdmin = fals
     needs_design: project?.needs_design ?? true,
     agents_direct: project?.agents_direct ?? false,
     human_interview: project?.human_interview ?? false,
+    hidden: project?.hidden ?? false,
     testing_branch: project?.testing_branch ?? '',
     github_repo: project?.github_repo ?? '',
     review_threshold: String(project?.review_threshold ?? 3),
@@ -344,7 +399,8 @@ function ProjectForm({ project, checkouts = [], readOnly = false, isAdmin = fals
       }
       return
     }
-    await run(() => api.put(`/api/projects/${project.id}`, general))
+    // Sent only when it was changed here, so a page opened earlier cannot show a project that was hidden since.
+    await run(() => api.put(`/api/projects/${project.id}`, fields.hidden === project.hidden ? general : { ...general, hidden: fields.hidden }))
   }
 
   return (
@@ -406,6 +462,16 @@ function ProjectForm({ project, checkouts = [], readOnly = false, isAdmin = fals
               <FieldHint>The branch agents open pull requests against while this is on.</FieldHint>
             </label>
           )}
+          {project !== undefined && (
+            <div className="span-2">
+              <label className="check" htmlFor="hidden">
+                <input id="hidden" type="checkbox" checked={fields.hidden} onChange={(e) => setFields((f) => ({ ...f, hidden: e.target.checked }))} />
+                Hide this project
+              </label>
+              <FieldHint>Only its members, the people you invite and the server&apos;s admin can see that it exists. Nobody can ask to join it.</FieldHint>
+              {fields.hidden && !readOnly && <HideEffects projectId={project.id} saved={project.hidden} />}
+            </div>
+          )}
         </div>
         {creating && isAdmin && <details className="spec" open={legacyInUse && fields.github_repo === ''}>
           <summary>Legacy: a checkout on the server{fields.github_repo === '' ? '' : ' (not used: this project has a GitHub repository)'}</summary>
@@ -434,6 +500,32 @@ function ProjectForm({ project, checkouts = [], readOnly = false, isAdmin = fals
         {!readOnly && <button type="submit" disabled={busy}>{creating ? 'Create project' : 'Save'}</button>}
       </form>
     </section>
+  )
+}
+
+/** What hiding does to the public board and the share link, shown before it is saved. */
+function HideEffects({ projectId, saved }: { projectId: number; saved: boolean }) {
+  const sharing = useQuery({
+    queryKey: ['sharing', projectId],
+    queryFn: () => api.get<Sharing>(`/api/projects/${projectId}/sharing`),
+  })
+  const { run, busy } = useRun()
+  return (
+    <>
+      {!saved && (
+        <p className="banner" role="status">
+          {sharing.data?.public_board
+            ? 'The public board is on. Saving turns it off.'
+            : 'A hidden project cannot have a public board.'}
+        </p>
+      )}
+      {(sharing.data?.share_url ?? '') !== '' && (
+        <div className="banner">
+          <p>This project has a view-only share link. It keeps working while the project is hidden: anyone with the link can read the board.</p>
+          <p><button type="button" className="secondary" disabled={busy} onClick={() => void run(() => api.del(`/api/projects/${projectId}/share-link`))}>Turn off the share link</button></p>
+        </div>
+      )}
+    </>
   )
 }
 
@@ -490,7 +582,7 @@ function CheckoutForm({ project, checkouts }: { project: Project; checkouts: Pro
   )
 }
 
-function SharingCard({ projectId }: { projectId: number }) {
+function SharingCard({ projectId, hidden }: { projectId: number; hidden: boolean }) {
   const sharing = useQuery({
     queryKey: ['sharing', projectId],
     queryFn: () => api.get<Sharing>(`/api/projects/${projectId}/sharing`),
@@ -518,12 +610,13 @@ function SharingCard({ projectId }: { projectId: number }) {
               id="public-board"
               type="checkbox"
               checked={data.public_board}
-              disabled={busy}
+              disabled={busy || hidden}
               onChange={(e) => void run(() => api.put(`/api/projects/${projectId}/public-board`, { enabled: e.target.checked }))}
             />
             Public board
           </label>
           <p className="hint">Visitors see the project name, the column names and counts, and each ticket&apos;s key, title and priority.</p>
+          {hidden && <p className="hint">This project is hidden, so it cannot have a public board.</p>}
           {data.public_board && (
             <p className="share-row">
               <code>{data.public_url || publicUrl}</code>
