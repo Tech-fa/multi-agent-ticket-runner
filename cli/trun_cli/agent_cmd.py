@@ -303,6 +303,7 @@ def test_agent(
     env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
     env["TMPDIR"] = str(root / "tmp")
     Path(env["TMPDIR"]).mkdir()
+    env.update(ad.temp_env(Path(env["TMPDIR"])))
     box = None
     try:
         box = sandbox.Session.for_job({**cfg, "sandbox": cfg.get("sandbox") or "auto"}, root, agent=agent)
