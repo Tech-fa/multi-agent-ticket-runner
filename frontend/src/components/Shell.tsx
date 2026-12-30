@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 're
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { api, logout } from '../api'
-import { useNarrow, useProjects, usePublicProjects, useSession } from '../hooks'
+import { useMyInvitations, useNarrow, useProjects, usePublicProjects, useSession } from '../hooks'
 import { AppBrand } from './AppBrand'
 import { APP_NAME, LOGO_SRC } from '../brand'
 import { FlashMessages } from '../flash'
@@ -53,6 +53,7 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
   const session = useSession()
   const user = session.data?.user ?? null
   const isAdmin = user?.role === 'admin'
+  const invited = useMyInvitations(user !== null && !isAdmin).data?.invitations.length ?? 0
   const mine = projects.data?.projects ?? []
   const extras = (publicProjects.data?.projects ?? []).filter((p) => !mine.some((item) => item.id === p.id))
   const list: SideProject[] = [...mine, ...extras].sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id)
@@ -196,7 +197,10 @@ export function Shell({ projectId = 0, section, actions, children, ownFlash = fa
             <>
               <Link className="project-item" to="/join" aria-current={section === 'join' ? 'page' : undefined}>
                 <span className="project-mark project-mark-add" aria-hidden="true">+</span>
-                <span className="project-label">Join a project</span>
+                <span className="project-label">
+                  Join a project
+                  {invited > 0 && <span className="tab-badge" aria-label={invited === 1 ? '1 invitation' : invited + ' invitations'}>{invited}</span>}
+                </span>
               </Link>
               <Link className="project-item" to="/projects/new" aria-current={section === 'new' ? 'page' : undefined}>
                 <span className="project-mark project-mark-add" aria-hidden="true">+</span>

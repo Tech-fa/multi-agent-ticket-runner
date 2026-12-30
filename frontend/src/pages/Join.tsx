@@ -1,4 +1,5 @@
-// Your projects: the ones you are in or asked to join (leave or cancel), and a form to ask to join another.
+// Your projects: invitations to answer, the ones you are in or asked to join (leave or cancel), and a form to ask
+// to join another.
 
 import { useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -7,8 +8,8 @@ import { api, messageOf } from '../api'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Shell } from '../components/Shell'
 import { useFlash } from '../flashContext'
-import { useSession, useTitle } from '../hooks'
-import type { Membership } from '../types'
+import { useMyInvitations, useSession, useTitle } from '../hooks'
+import type { Membership, MyInvitation } from '../types'
 import { useRun } from '../useRun'
 
 interface Directory {
@@ -25,6 +26,7 @@ export function JoinPage() {
   const rejected = memberships.filter((m) => m.status === 'rejected')
   const open = (directory.data?.projects ?? []).filter((p) => !taken.has(p.id))
   const isAdmin = session.data?.user?.role === 'admin'
+  const invitations = useMyInvitations(session.data?.signed_in === true && !isAdmin)
 
   return (
     <Shell section="join">
@@ -34,6 +36,8 @@ export function JoinPage() {
         {isAdmin && <p className="lede">You are the admin: you see every project already.</p>}
         {!isAdmin && session.data && (
           <>
+            {invitations.isError && <p className="error" role="alert">{messageOf(invitations.error)}</p>}
+            {(invitations.data?.invitations ?? []).map((i) => <InvitationCard key={i.id} invitation={i} />)}
             {current.map((m) => <Current key={m.project_id} membership={m} />)}
             {rejected.map((m) => (
               <p key={m.project_id} className="banner" role="status">
@@ -41,7 +45,7 @@ export function JoinPage() {
               </p>
             ))}
             <h2>Join a project</h2>
-            <p className="lede">Ask to join as many projects as you like. Each project&apos;s owners approve its requests. You can also <Link to="/projects/new">create a project</Link> for a GitHub repository you can push to.</p>
+            <p className="lede">Ask to join as many projects as you like. Each project&apos;s owners approve its requests. A hidden project is not listed: its owners invite you. You can also <Link to="/projects/new">create a project</Link> for a GitHub repository you can push to.</p>
             {directory.isError && <p className="error" role="alert">{messageOf(directory.error)}</p>}
             {directory.data && open.length === 0 && <p className="hint">There is no other project to join right now.</p>}
             {open.length > 0 && <JoinForm key={open.map((p) => p.id).join(',')} projects={open} />}
@@ -49,6 +53,21 @@ export function JoinPage() {
         )}
       </main>
     </Shell>
+  )
+}
+
+function InvitationCard({ invitation }: { invitation: MyInvitation }) {
+  const { run, busy } = useRun()
+  const answer = (what: 'accept' | 'decline') => () => void run(() => api.post(`/api/invitations/${invitation.id}/${what}`))
+  return (
+    <section className="panel">
+      <h2>{invitation.project_name}</h2>
+      <p><strong>{invitation.invited_by}</strong> invites you to this project. You become a member when you accept.</p>
+      <p className="share-actions">
+        <button type="button" disabled={busy} onClick={answer('accept')}>Accept</button>
+        <button type="button" className="secondary" disabled={busy} onClick={answer('decline')}>Decline</button>
+      </p>
+    </section>
   )
 }
 
@@ -110,7 +129,7 @@ function Current({ membership }: { membership: Membership }) {
                 await client.invalidateQueries()
               }}
             >
-              <p>You will leave <strong>{membership.project_name}</strong>. You can ask to join again later; its owners decide.</p>
+              <p>You will leave <strong>{membership.project_name}</strong>. To come back you ask to join again, or, when the project is hidden, need a new invitation.</p>
             </ConfirmDialog>
           )}
         </>

@@ -8,6 +8,35 @@ Each person may set **Email for notifications** on their profile. Empty means th
 
 A person who is not in a project gets the same 404 as for a project that does not exist. [`deps.py` `require_project_member`](../../backend/ticket_runner/api/deps.py)
 
+## Hidden projects
+
+**Hide this project** is a setting in the project's General settings, for owners and the admin, in the browser. It is off by default. [`projects.py` `set_project_hidden`](../../backend/ticket_runner/services/projects.py), [`Settings.tsx`](../../frontend/src/pages/Settings.tsx)
+
+A hidden project is seen by its members, the people invited to it, and the admin. For everyone else:
+
+- it is not in the "Join a project" list, and nobody can ask to join it, not even an invited person (they accept the invitation);
+- its page and API addresses answer like a project id that does not exist.
+
+[`members.py` router](../../backend/ticket_runner/api/routers/members.py), [`deps.py` `require_project_member`](../../backend/ticket_runner/api/deps.py)
+
+Hiding turns the public board off, and it cannot be turned on while the project is hidden. Showing the project again does not turn it back on. [`sharing.py` `set_public_board`](../../backend/ticket_runner/services/sharing.py)
+
+A share link keeps working until an owner turns it off. The setting says so and offers to turn it off. A signed-in person outside the hidden project reads the shared board there, as a signed-out visitor does. [`sharing.py` router `share_board`](../../backend/ticket_runner/api/routers/sharing.py)
+
+Members keep their access. A request that was already waiting stays: the owners decide it, and the person still sees it on "Your projects" and can cancel it. A refused request is no longer shown to the person. Someone who left or was removed no longer sees the project, nor their old proposals and usage in it. They need a new invitation. [`members.py` `hidden_from`](../../backend/ticket_runner/services/members.py)
+
+## Invitations
+
+An owner or the admin invites a person by GitHub username in the project's members settings, in the browser. This works for every project, and is the only way to join a hidden one. The person becomes a member, not an owner, and only when they accept. [`invitations.py`](../../backend/ticket_runner/services/invitations.py)
+
+- The server asks GitHub which account has that username now, and ties the invitation to that account's id. Someone who takes the username later does not get in, and a renamed account keeps its invitation. Organizations and bots cannot be invited. [`users.py` `github_account`](../../backend/ticket_runner/services/users.py)
+- The person does not need to have signed in before. The invitation is there when they first do. When `ALLOWED_GITHUB_LOGINS` keeps them out, the owner is told that the server's admin must add them.
+- The person sees it on "Your projects", with the project's name and who sent it, and nothing else of the project. They accept or decline in the browser. trun gets no jobs from an open invitation.
+- It works once. Owners see the open ones and can cancel them. A cancelled, declined or used one gives no access, and so does one left over when the person got in another way.
+- Someone who is already in the project, already asked to join, is already invited, or is an admin cannot be invited.
+
+A member's agent downloads the project's code, also when the person has no access to the repository on GitHub. The invite form says so.
+
 ## Admin
 
 GitHub logins in `ADMIN_GITHUB_LOGINS` are instance admins, checked again at every sign-in. The break-glass login is a local admin with no GitHub account. [`users.py` `is_admin`](../../backend/ticket_runner/services/users.py)
@@ -38,6 +67,7 @@ A project's owners (and the admin) change the project. Owner-only:
 
 - save project settings, the parallel limit and auto-approve, in the browser;
 - approve or reject join requests, in the browser;
+- hide the project, invite people and cancel invitations, in the browser;
 - approve or reject proposals, in the browser;
 - approve a ticket in Needs human labelled Approve the work, or ask for changes on it, in the browser;
 - accept a ready draft, in the browser;
@@ -64,7 +94,7 @@ An owner answers a Needs human ticket, including moving it to to-do when the boa
 An approved member of a project:
 
 - sees the board, tickets, members, skills, knowledge pages, GitHub panel, usage of projects they can see;
-- asks to join any project, and may leave;
+- asks to join any project that is not hidden, and may leave;
 - takes jobs with `trun` for projects they belong to;
 - proposes ticket and requirement changes, imports, drafts and design changes; an owner approves them;
 - answers a Needs human ticket when their agent ran it last;
@@ -86,7 +116,7 @@ A token is `tr_` plus 40 URL-safe characters. The request sends `Authorization: 
 
 The token can do what its user can do, except browser-only actions. Those answer 403 `Do this in the browser.` so a stolen or agent-held token cannot do them. [`deps.py` `require_web_session`](../../backend/ticket_runner/api/deps.py)
 
-Browser-only (a trun token gets 403 `Do this in the browser.`): creating a project; saving project settings, the parallel limit and auto-approve; join decisions; listing or minting API tokens; approving the device login; approving or rejecting proposals; human-approving a ticket or asking for changes on it; accepting a draft; setting a budget; adding the ticket that writes `AGENTS.md` and `docs/knowledge/`; changing design and style, skipping or unskipping the design; changing or deleting a saved project document (adding one is refused); changing sharing; starting or stopping the legacy runner; and every admin action. An owner token may read the export files so `trun export` can open the pull request. [`deps.py` `require_web_session`](../../backend/ticket_runner/api/deps.py), [`tokens.py` router](../../backend/ticket_runner/api/routers/tokens.py), [`projects.py` router](../../backend/ticket_runner/api/routers/projects.py)
+Browser-only (a trun token gets 403 `Do this in the browser.`): creating a project; saving project settings, the parallel limit and auto-approve; join decisions; hiding a project; inviting, and cancelling, accepting or declining an invitation; listing or minting API tokens; approving the device login; approving or rejecting proposals; human-approving a ticket or asking for changes on it; accepting a draft; setting a budget; adding the ticket that writes `AGENTS.md` and `docs/knowledge/`; changing design and style, skipping or unskipping the design; changing or deleting a saved project document (adding one is refused); changing sharing; starting or stopping the legacy runner; and every admin action. An owner token may read the export files so `trun export` can open the pull request. [`deps.py` `require_web_session`](../../backend/ticket_runner/api/deps.py), [`tokens.py` router](../../backend/ticket_runner/api/routers/tokens.py), [`projects.py` router](../../backend/ticket_runner/api/routers/projects.py)
 
 A trun token may still refresh `ticket-runner.yml` and stop a running ticket, when the user is an owner. [`github.py` router `github/refresh`](../../backend/ticket_runner/api/routers/github.py), [`tickets.py` router `stop`](../../backend/ticket_runner/api/routers/tickets.py)
 

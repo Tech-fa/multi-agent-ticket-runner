@@ -112,7 +112,11 @@ def project_proposals(project_id: int, request: Request, status: str = "", db: C
 def my_proposals(request: Request, status: str = "", db: Connection = Db):
     from ...services.proposals import list_proposals
 
-    return ok({"proposals": list_proposals(db, None, status or None, int(user_of(request)["id"]))})
+    from ...services.members import hidden_from
+
+    unseen = hidden_from(db, user_of(request))
+    mine = list_proposals(db, None, status or None, int(user_of(request)["id"]))
+    return ok({"proposals": [p for p in mine if p["project_id"] not in unseen]})
 
 
 @router.get("/proposals/{id}", summary="Get a proposal", response_model=s.ProposalGetOut,

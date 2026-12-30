@@ -311,7 +311,9 @@ Both are off until an owner (or the admin) turns them on in *Project settings*. 
   dependencies, goal, scope and acceptance criteria. They cannot change anything. A ticket that needs human is marked
   *Needs human*, without its note. *Replace link* makes a new address and the old one stops working. *Turn off*
   does the same. Signed in, the link opens the real board (or *Request to join* when the project is private and
-  you are not a member).
+  you are not a member; the shared board itself when the project is hidden from you).
+- **Hide the project.** Tick *Hide this project* in *General* and save. Only its members, the people you invite and the
+  admin can then see that it exists. It turns the public board off; a share link keeps working until you turn it off.
 
 ```sh
 # owner
@@ -328,6 +330,8 @@ curl -s $TR/api/share/<code>
 - **Web:** a teammate signs in and opens *Join a project*, picks it and asks (as many projects as they like). The
   project's owners approve it in the project's *Settings* (under Members), or the admin on the *Admin* page, where
   the admin can also make them an owner. Owners decide members' proposals on the project's *Proposals* page.
+- **Invite:** an owner enters a GitHub username in *Settings*, under Members. The person accepts on *Join a project*
+  after they sign in. This is the only way into a hidden project.
 - **trun:** joining and deciding are people's decisions, made in the web app or through the API below. A member
   proposes with `trun requirement add` (above) and `trun propose ticket|edit|requirement`.
 - **curl:**

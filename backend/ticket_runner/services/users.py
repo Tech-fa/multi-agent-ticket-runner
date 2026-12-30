@@ -12,7 +12,7 @@ import os
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 
@@ -22,6 +22,7 @@ from ..db import Connection, fetch_one, lock, transaction
 GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
 GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
 GITHUB_USER_URL = "https://api.github.com/user"
+GITHUB_USERS_URL = "https://api.github.com/users/"
 GITHUB_SCOPE = "read:user"
 LOCAL_SUFFIX = "~local"
 NOTIFY_EMAIL_HOURS = 24
@@ -335,4 +336,24 @@ def github_identity(code: str, redirect_uri: str, transport: httpx.BaseTransport
     if isinstance(email, str) and email.strip() != "":
         out["email"] = email.strip()
     return out
+
+
+def github_account(login: str, transport: httpx.BaseTransport | None = None) -> dict | None:
+    """{id, login, avatar_url} of the person who has this GitHub username now, or None. Public data, asked with the
+    OAuth app's own id and secret when they are set (GitHub allows more requests then). Tests replace this."""
+    auth = (github_client_id(), github_client_secret()) if github_enabled() else None
+    headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+    with httpx.Client(transport=transport, timeout=15.0) as client:
+        try:
+            res = client.get(GITHUB_USERS_URL + quote(login, safe=""), headers=headers, auth=auth)
+            data = res.json() if res.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            raise RuntimeError("GitHub could not be reached. Try again.") from None
+    if res.status_code == 404:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("id"), int) or not data.get("login"):
+        raise RuntimeError("GitHub could not look up that username. Try again.")
+    if data.get("type") != "User":  # an organization or a bot cannot sign in
+        return None
+    return {"id": data["id"], "login": str(data["login"]), "avatar_url": str(data.get("avatar_url") or "")}
 

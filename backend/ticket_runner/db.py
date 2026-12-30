@@ -36,7 +36,7 @@ from .config import env_value
 Row = dict[str, Any]
 
 # The schema version migrate() leaves in schema_version. Raise it with a schema change.
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 
 # --- types: make Postgres values look like the SQLite ones the services were written for ----------------
@@ -534,7 +534,8 @@ TABLES: dict[str, str] = {
         codeowners TEXT NOT NULL DEFAULT '',
         knowledge_wanted INTEGER NOT NULL DEFAULT 0,
         knowledge_ticket_added INTEGER NOT NULL DEFAULT 0,
-        knowledge_check_pending INTEGER NOT NULL DEFAULT 0
+        knowledge_check_pending INTEGER NOT NULL DEFAULT 0,
+        hidden INTEGER NOT NULL DEFAULT 0
     )""",
     "project_documents": f"""(
         id {ID},
@@ -602,6 +603,20 @@ TABLES: dict[str, str] = {
         decision_note TEXT NOT NULL DEFAULT '',
         join_notified_at TEXT NOT NULL DEFAULT '',
         UNIQUE (project_id, user_id)
+    )""",
+    # services/invitations.py. status: open, accepted, declined or cancelled. github_id is who may use it.
+    "project_invitations": f"""(
+        id {ID},
+        project_id BIGINT NOT NULL,
+        github_id BIGINT NOT NULL,
+        login TEXT NOT NULL,
+        avatar_url TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'open',
+        invited_by BIGINT NOT NULL,
+        created_at TEXT NOT NULL,
+        decided_by BIGINT,
+        decided_at TEXT NOT NULL DEFAULT '',
+        notified_at TEXT NOT NULL DEFAULT ''
     )""",
     "api_tokens": f"""(
         id {ID},
@@ -780,6 +795,9 @@ INDEXES = (
     "CREATE INDEX IF NOT EXISTS events_ticket ON events (ticket_key, id)",
     "CREATE INDEX IF NOT EXISTS pr_state_sha ON pr_state (repo, head_sha)",
     "CREATE INDEX IF NOT EXISTS project_members_user ON project_members (user_id, status)",
+    """CREATE UNIQUE INDEX IF NOT EXISTS project_invitations_open ON project_invitations (project_id, github_id)
+       WHERE status = 'open'""",
+    "CREATE INDEX IF NOT EXISTS project_invitations_person ON project_invitations (github_id, status)",
     "CREATE INDEX IF NOT EXISTS job_runs_open ON job_runs (ended_at, lease_expires_at)",
     "CREATE INDEX IF NOT EXISTS job_runs_user ON job_runs (user_id, ended_at)",
     "CREATE INDEX IF NOT EXISTS job_runs_ticket ON job_runs (ticket_key)",

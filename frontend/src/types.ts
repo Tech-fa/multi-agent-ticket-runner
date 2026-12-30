@@ -81,6 +81,23 @@ export interface Member {
   app_may_write?: boolean
 }
 
+/** An open invitation as the project's owners see it. may_sign_in false: the sign-in allowlist keeps them out. */
+export interface Invitation {
+  id: number
+  login: string
+  avatar_url: string
+  invited_by: string
+  created_at: string
+  may_sign_in: boolean
+}
+
+/** GET /api/invitations: the signed-in person's own. The project's name and who sent it, nothing else. */
+export interface MyInvitation {
+  id: number
+  project_name: string
+  invited_by: string
+}
+
 export type BudgetPeriod = 'day' | 'week' | 'month'
 
 /** GET /api/projects/{id}/budget: the user's own token budget for one project and what the current period has used. */
@@ -143,6 +160,8 @@ export interface Project {
   /** false: no UI, so no design theme is asked for and tickets never wait for one. */
   needs_design: boolean
   human_interview: boolean
+  /** true: people outside the project cannot see that it exists, and it has no public board. */
+  hidden: boolean
   testing_branch: string
   parallel: number
   github_repo: string

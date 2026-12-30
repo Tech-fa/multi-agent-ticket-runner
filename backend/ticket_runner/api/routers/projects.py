@@ -36,7 +36,7 @@ router = APIRouter(prefix="/api/projects", tags=["projects"], dependencies=SIGNE
 
 def project_out(project: dict, role: str | None = None) -> dict:
     """A project as the API shows it. role: the caller's role in it (admin, owner, member)."""
-    from ...services.projects import (project_agents_direct, project_auto_approve, project_human_interview,
+    from ...services.projects import (project_agents_direct, project_auto_approve, project_hidden, project_human_interview,
                                       project_parallel_limit, project_testing_branch)
 
     return {
@@ -56,6 +56,7 @@ def project_out(project: dict, role: str | None = None) -> dict:
         # False for projects with no UI: no design theme is asked for, and implement tickets never wait for one.
         "needs_design": int(project.get("design_skipped") or 0) == 0,
         "human_interview": project_human_interview(project),
+        "hidden": project_hidden(project),
         "testing_branch": project_testing_branch(project),
         "runner": runner_label(project),
         "hue": chrome_hue(str(project["name"])),
@@ -310,7 +311,8 @@ def project_get(project_id: int, request: Request, db: Connection = Db):
             openapi_extra=json_body(s.ProjectUpdateIn, form_too=True),
             responses={400: {"model": s.RepoNotInstalledOut, "description": "Bad input, or the App is not installed on the new github_repo."}},
             description=describe(OWNER, "A field left out keeps its stored value. A changed github_repo is checked "
-                                        "through the GitHub App, as on create; an empty one unlinks the repository."))
+                                        "through the GitHub App, as on create; an empty one unlinks the repository. "
+                                        "hidden: true also turns the public board off."))
 async def project_save(project_id: int, request: Request, db: Connection = Db):
     """Save the settings. A field left out keeps its stored value (cypress_directory, auto_approve, parallel,
     github_repo, review_threshold)."""
@@ -318,7 +320,7 @@ async def project_save(project_id: int, request: Request, db: Connection = Db):
     from ...services.github_sync import RepoNotInstalled, set_project_repo, set_review_threshold
     from ...services.projects import (project_by_id, project_human_interview, project_testing_branch,
                                       set_project_agents_direct, set_project_auto_approve, set_project_human_interview,
-                                      set_project_parallel, update_project)
+                                      set_project_hidden, set_project_parallel, update_project)
 
     require_web_session(request, db)
     project, role = require_project_owner(db, request, project_id)
@@ -347,6 +349,8 @@ async def project_save(project_id: int, request: Request, db: Connection = Db):
         text(body, "key_prefix", "T") if "key_prefix" in body else str(project.get("key_prefix") or "T"),
         text(body, "cypress_directory") if "cypress_directory" in body else None,
     )
+    if "hidden" in body:
+        set_project_hidden(db, project_id, _flag(body.get("hidden")))
     if "auto_approve" in body:
         set_project_auto_approve(db, project_id, confirmed(body.get("auto_approve")))
     if "agents_direct" in body:

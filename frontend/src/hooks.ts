@@ -2,7 +2,7 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { APP_NAME } from './brand'
 import { useQuery } from '@tanstack/react-query'
 import { api, getSession, publicGet } from './api'
-import type { AgentsMe, ProjectList, PublicProjectList } from './types'
+import type { AgentsMe, MyInvitation, ProjectList, PublicProjectList } from './types'
 
 /** True when the viewport is at most `query` (the phone layout uses 52rem). */
 export function useNarrow(query = '(max-width: 52rem)'): boolean {
@@ -38,6 +38,15 @@ export function usePublicProjects() {
     queryKey: ['public-projects'],
     queryFn: () => publicGet<PublicProjectList>('/api/public/projects'),
     retry: false,
+  })
+}
+
+/** The signed-in person's open invitations. The admin has none: they see every project. */
+export function useMyInvitations(enabled: boolean) {
+  return useQuery({
+    queryKey: ['my-invitations'],
+    queryFn: () => api.get<{ invitations: MyInvitation[] }>('/api/invitations'),
+    enabled,
   })
 }
 

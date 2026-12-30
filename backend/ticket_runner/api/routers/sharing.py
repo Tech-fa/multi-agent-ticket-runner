@@ -22,6 +22,7 @@ from ..deps import (
     chrome_initials,
     client_address,
     ok,
+    project_role,
     require_project_owner,
     require_web_session,
     session_user,
@@ -100,6 +101,14 @@ def _base(request: Request) -> str:
     return public_url() or str(request.base_url).rstrip("/")
 
 
+def _opens_real_board(db: Connection, user: dict | None, project: dict) -> bool:
+    """A signed-in visitor goes from a share link to the real board. Not when the project is hidden and they are not
+    in it: there is no page for them there, so they read the shared view like a signed-out visitor."""
+    from ...services.projects import project_hidden
+
+    return user is not None and (not project_hidden(project) or project_role(db, user, int(project["id"])) is not None)
+
+
 def _share_project(db: Connection, code: str) -> dict:
     from ...services.sharing import project_by_share_code
 
@@ -144,7 +153,8 @@ def public_board(project_id: int, request: Request, db: Connection = Db):
 
 @router.get("/share/{code}", summary="A view-only share link's board",
             openapi_extra=PUBLIC_OP, responses=errors(404, 429),
-            description=describe(PUBLIC, "Signed out: the board. Signed in: {redirect} to the real board. "
+            description=describe(PUBLIC, "Signed out: the board. Signed in: {redirect} to the real board (the board itself "
+                                         "for someone outside a hidden project). "
                                          "404 when the link is wrong, replaced or turned off."))
 def share_board(code: str, request: Request, db: Connection = Db):
     from ...services.sharing import share_board_out
@@ -152,7 +162,7 @@ def share_board(code: str, request: Request, db: Connection = Db):
     _limit(request)
     project = _share_project(db, code)
     user = session_user(db, request)
-    if user is not None:
+    if _opens_real_board(db, user, project):
         return _json({"redirect": "/projects/" + str(int(project["id"])) + "/board"}, share=True)
     return _json(share_board_out(db, project), share=True)
 
@@ -168,7 +178,7 @@ def share_ticket(code: str, key: str, request: Request, db: Connection = Db):
     _limit(request)
     project = _share_project(db, code)
     user = session_user(db, request)
-    if user is not None:
+    if _opens_real_board(db, user, project):
         return _json({"redirect": "/projects/" + str(int(project["id"])) + "/board?edit=" + key}, share=True)
     try:
         ticket = load_ticket(db, key)
@@ -196,7 +206,7 @@ def sharing_get(project_id: int, request: Request, db: Connection = Db):
 
 @owner_router.put("/{project_id}/public-board", summary="Turn a project's public board on or off",
                   response_model=s.SharingOut, openapi_extra=json_body(s.PublicBoardIn),
-                  description=describe(OWNER, "Off by default. Takes effect on the next request."))
+                  description=describe(OWNER, "Off by default. Takes effect on the next request. 400 while the project is hidden."))
 async def public_board_set(project_id: int, request: Request, db: Connection = Db):
     from ...services.projects import project_by_id
     from ...services.sharing import set_public_board, sharing_out

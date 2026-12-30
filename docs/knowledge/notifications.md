@@ -12,7 +12,7 @@ A sign-in never changes the notification email. A new address is used only after
 
 Mail is plain text. A subject has line breaks removed and is cut at 100 characters. A note in the body is cut at 500. Names, notes and summaries are written by other people.
 
-The newer messages (new sign-in, join request, a ticket that needs human, a waiting ticket that may be ready to continue, and more than 5 tickets that need human) are handed to the background after the database transaction has ended, so a send that waits up to 15 seconds does not slow down or break the sign-in, the request or the worker tick. A send that fails (HTTP 400 or higher, or a network error) is written to the server's log without the text or the API key. Notifications never break the board. [`email.py` `send_mail`, `enqueue_mail`](../../backend/ticket_runner/services/email.py)
+The newer messages (new sign-in, join request, invitation, a ticket that needs human, a waiting ticket that may be ready to continue, and more than 5 tickets that need human) are handed to the background after the database transaction has ended, so a send that waits up to 15 seconds does not slow down or break the sign-in, the request or the worker tick. A send that fails (HTTP 400 or higher, or a network error) is written to the server's log without the text or the API key. Notifications never break the board. [`email.py` `send_mail`, `enqueue_mail`](../../backend/ticket_runner/services/email.py)
 
 The GitHub profile email is stored on the user when GitHub returns one, and each sign-in overwrites it. [`users.py`](../../backend/ticket_runner/services/users.py)
 
@@ -31,6 +31,13 @@ The GitHub profile email is stored on the user when GitHub returns one, and each
 - **To:** that project's approved owners. When none of them has a usable address, the admins instead, and the body says so.
 - **Subject:** `[{project name}] {login} asks to join`
 - **Body:** who, their note, and a link to the project's members settings, where the owner accepts or refuses.
+
+### Invitation to a project
+
+- **When:** an owner or the admin invites a person who already has an account here and may sign in. Inviting the same person to the same project again within 24 hours of the last such email sends no second one. [`email.py` `notify_invitation`](../../backend/ticket_runner/services/email.py)
+- **To:** the invited person. Someone who has never signed in has no address here and gets nothing.
+- **Subject:** `[{project name}] {login} invites you`
+- **Body:** who invites them, that they become a member only if they accept, and a link to "Your projects".
 
 ### A ticket needs human
 
@@ -98,7 +105,7 @@ These events change the board and send no email.
 - A ticket that stays `need_help` sends no further *needs human* mail after the one sent when it became `need_help`. It may send one *may be ready to continue* email if a pull request change is a sign the cause is fixed. The worker still emails owners when more than 5 tickets of that project need human at the same time.
 - A ticket sent back to to-do because CI failed, review requested changes, a person commented, or the pull request has conflicts. [`jobs.py` `evaluate_ticket`, `report_review`](../../backend/ticket_runner/services/jobs.py)
 - A ticket claimed, a review started, a merge started, a job released, a lease expired without blocking.
-- Join decisions, role changes.
+- Join decisions, role changes, and an invitation that is accepted, declined or cancelled.
 - Token budget reached.
 - Proposal approved, rejected or withdrawn.
 - Human approval granted (the ticket moves on to review).
