@@ -188,7 +188,7 @@ write, every run of yours on that project and machine. Merge jobs run no agent a
 Each job:
 
 1. **Workspace** `~/.trun/work/<OWNER>__<REPO>-<random>/`: `repo/` (the clone), `files/` (the ticket's attachments),
-   `brief.md`, `agent.log`, `tmp/` (the agent's `TMPDIR`). The clone uses a mirror,
+   `brief.md`, `agent.log`, `tmp/` (the agent's `TMPDIR`, and Claude's `CLAUDE_CODE_TMPDIR`). The clone uses a mirror,
    `~/.trun/mirrors/OWNER__REPO.git` (`git clone --mirror`, then `git fetch --prune` before each clone):
    `git -c core.hooksPath=/dev/null -c core.commitGraph=false clone --reference-if-able <mirror> --dissociate https://github.com/OWNER/REPO.git repo`.
    Every git command trun itself runs passes `-c core.hooksPath=/dev/null`, so a hook cannot run inside trun's
@@ -419,6 +419,8 @@ answer. Tool results stay in the local `agent.log`.
   into a job.
 - The chosen agent's sign-in variables go only to that agent, not to setup: Claude `ANTHROPIC_API_KEY` and
   `CLAUDE_*`, Grok Build `XAI_API_KEY`, `GROK_CODE_XAI_API_KEY` and `GROK_*`, Codex `OPENAI_API_KEY` and `CODEX_*`.
+  For Claude, trun sets `CLAUDE_CODE_TMPDIR` to the workspace's `tmp/`, in place of your own value: Claude's Bash
+  tool does not use `TMPDIR`, and the sandbox blocks its default folder, `/tmp/claude-<uid>`.
 - `env_keep = ["NAME", "PREFIX_*"]` in `config.toml` adds more names or prefixes. `trun config-show` lists it.
   At start, `trun work` prints how many variables were held back and how to keep one.
 - `sandbox = "auto"` (default) uses the sandbox when the tool is there. `trun work` (unattended) refuses to

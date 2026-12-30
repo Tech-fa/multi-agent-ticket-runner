@@ -6,6 +6,7 @@ import json
 import os
 import threading
 
+import pytest
 from typer.testing import CliRunner
 
 from helpers import APP_TOKEN, approve_yml, bare_repo, fake_agent, fake_gh, trun_shim
@@ -165,6 +166,51 @@ def test_a_job_hides_secrets_from_setup_and_the_agent_except_its_own_sign_in(tmp
     assert "CURSOR_API_KEY" not in agent_env
     assert "ANTHROPIC_API_KEY" not in setup_env
     assert "CURSOR_API_KEY" not in setup_env
+
+
+def _agent_env_of_a_job(tmp_path, monkeypatch, agent):
+    bin_dir = _machine(tmp_path, monkeypatch, "version: 1\n")
+    config.update(agent=agent)
+    dump = tmp_path / "agent-env.json"
+    fake_agent(bin_dir, agent, f"""\
+        open({str(dump)!r}, "w").write(json.dumps(dict(os.environ)))
+        sh("trun", "report", "done", "--pr", "https://github.com/acme/shop/pull/5", "--test-cmd", "npm test")
+        """)
+    api = FakeApi()
+    settings = jobrun.Settings(machine="box", agent=agent, heartbeat_seconds=60, log_seconds=0.2)
+    jobrun.JobRunner(api, _job(), settings, threading.Event(), say=lambda _t: None).run()
+    assert ("done",) in api.calls, api.calls
+    return json.loads(dump.read_text())
+
+
+@pytest.mark.parametrize("own_value", [None, "/person/claude-tmp"])
+def test_a_claude_job_keeps_claudes_temp_files_in_the_workspace(tmp_path, monkeypatch, own_value):
+    monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
+    if own_value is not None:
+        monkeypatch.setenv("CLAUDE_CODE_TMPDIR", own_value)
+    env = _agent_env_of_a_job(tmp_path, monkeypatch, "claude")
+    assert env["CLAUDE_CODE_TMPDIR"] == env["TRUN_WORKSPACE"] + "/tmp"
+
+
+def test_other_agents_do_not_get_claudes_temp_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_TMPDIR", "/person/claude-tmp")
+    assert "CLAUDE_CODE_TMPDIR" not in _agent_env_of_a_job(tmp_path, monkeypatch, "codex")
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_the_practice_job_sets_the_same_temp_folder_as_a_real_job(tmp_path, monkeypatch, agent):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    dump = tmp_path / "agent-env.json"
+    fake_agent(bin_dir, agent, f"""\
+        open({str(dump)!r}, "w").write(json.dumps(dict(os.environ)))
+        """)
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("CLAUDE_CODE_TMPDIR", "/person/claude-tmp")
+    # The fake agent does none of the practice steps, so the command itself fails; only its environment matters.
+    CliRunner().invoke(trun_app, ["agent", "test", agent, "--yes"], catch_exceptions=False)
+    env = json.loads(dump.read_text())
+    assert env.get("CLAUDE_CODE_TMPDIR") == (env["TMPDIR"] if agent == "claude" else None)
 
 
 def test_config_show_lists_env_keep(trun_home):

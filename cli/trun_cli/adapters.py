@@ -137,6 +137,11 @@ class Adapter:
                 out[key] = str(value)
         return out
 
+    def temp_env(self, tmp: Path) -> dict[str, str]:
+        """The variables, besides TMPDIR, that keep this agent's temp files in the job's own folder.
+        Set them after `env()`, which can copy the person's own value."""
+        return {}
+
     def state_dirs(self) -> list[Path]:
         """Folders this agent writes for sign-in and session state. The sandbox allows writes here."""
         return [Path.home() / f".{self.name}"]
@@ -197,6 +202,10 @@ class ClaudeAdapter(Adapter):
     sign_in_prefixes = ("CLAUDE_",)
     default_flags = ["--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions"]
     verified = "claude 2.1.349 --help: -p/--print, --output-format stream-json, --verbose, --permission-mode bypassPermissions"
+
+    def temp_env(self, tmp: Path) -> dict[str, str]:
+        # The Bash tool keeps its files in /tmp/claude-<uid> and ignores TMPDIR; the sandbox blocks that folder.
+        return {"CLAUDE_CODE_TMPDIR": str(tmp)}
 
     def sign_in_argv(self, binary: str) -> list[str] | None:
         return [binary, "auth", "status", "--text"]

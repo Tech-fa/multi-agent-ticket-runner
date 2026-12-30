@@ -788,7 +788,7 @@ class JobRunner:
         extra = config.agent_extra_args(agent_cfg, self.kind)
         argv = self.adapter.argv(binary, adapters.prompt_for(brief, str(self.ws.brief)), self.settings.agent_flags,
                                  extra)
-        env = {**self.prepared.env, **self.adapter.env()}
+        env = {**self.prepared.env, **self.adapter.env(), **self.adapter.temp_env(self.ws.tmp)}
         if self.settings.identity is not None:
             env.update(self.settings.identity.env())  # an agent's own pass_env cannot replace it
         arm_job_scrubbing(self.api, env)
