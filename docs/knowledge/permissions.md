@@ -78,6 +78,8 @@ A member cannot change tickets directly. Those writes become proposals. [`deps.p
 
 Jobs: an approved member (or owner) of a GitHub project. When the App may only read, the person must be able to push to the repository, or they get no job there. When the App may write, the person's own GitHub access is not used. [`jobs.py` `_projects_without_push`](../../backend/ticket_runner/services/jobs.py), [`repo_access.py`](../../backend/ticket_runner/services/repo_access.py)
 
+The members and join requests lists, in the project settings and on the Admin page, show each person's own access to the repository. Someone who can only read it, or has no access, gets a warning when the App may only read. When the App may write, they get the neutral **Works through the GitHub App** instead. [`GitHubAccess.tsx`](../../frontend/src/components/GitHubAccess.tsx)
+
 ## trun token
 
 A token is `tr_` plus 40 URL-safe characters. The request sends `Authorization: Bearer tr_…` and acts as the token's user. A token unused for 30 days stops working. [`tokens.py`](../../backend/ticket_runner/services/tokens.py), [`deps.py` `session_user`](../../backend/ticket_runner/api/deps.py)

@@ -214,7 +214,7 @@ function MemberList({ projectId, isAdmin, canEdit, joinCount }: { projectId: num
               <Avatar user={m.user} />
               <span className="grow"><strong>{m.user.login}</strong>{m.user.name !== '' && m.user.name !== m.user.login && <span className="hint"> · {m.user.name}</span>}</span>
               <span className="chip">{m.role}</span>
-              <GitHubAccess level={m.github_access} />
+              <GitHubAccess level={m.github_access} appMayWrite={m.app_may_write} />
               {m.since !== '' && <span className="hint">since <time dateTime={m.since}>{m.since.slice(0, 10)}</time></span>}
             </li>
           ))}
@@ -260,7 +260,7 @@ function JoinRequestRow({ projectId, request }: { projectId: number; request: Jo
     <li>
       <Avatar user={request.user} />
       <span className="grow">
-        <strong>{request.user.login}</strong> <GitHubAccess level={request.github_access} />
+        <strong>{request.user.login}</strong> <GitHubAccess level={request.github_access} appMayWrite={request.app_may_write} />
         {!request.app_may_write && (request.github_access === 'read' || request.github_access === 'none') && (
           <><br /><span className="hint">Add {request.user.login} to {request.github_repo} with write access on GitHub, or their agent gets no work.</span></>
         )}

@@ -61,7 +61,7 @@ function RequestRow({ request }: { request: JoinRequest }) {
       <span className="grow">
         <strong>{request.user.login}</strong> wants to join <strong>{request.project_name}</strong>
         <span className="hint"> · {request.requested_at.slice(0, 10)}</span>
-        {' '}<GitHubAccess level={request.github_access} />
+        {' '}<GitHubAccess level={request.github_access} appMayWrite={request.app_may_write} />
         {!request.app_may_write && (request.github_access === 'read' || request.github_access === 'none') && (
           <><br /><span className="hint">Their agent pushes with their own GitHub login: add {request.user.login} to {request.github_repo} with write access on GitHub, or they get no work.</span></>
         )}
@@ -117,7 +117,7 @@ function MemberRow({ projectId, projectName, member }: { projectId: number; proj
   return (
     <li>
       <Avatar user={member.user} />
-      <span className="grow"><strong>{member.user.login}</strong> <span className="chip">{member.role}</span> <GitHubAccess level={member.github_access} /></span>
+      <span className="grow"><strong>{member.user.login}</strong> <span className="chip">{member.role}</span> <GitHubAccess level={member.github_access} appMayWrite={member.app_may_write} /></span>
       <button type="button" className="secondary" disabled={busy} onClick={() => void run(() => api.put(`/api/projects/${projectId}/members/${member.user.id}`, { role: other }))}>
         Make {other}
       </button>
