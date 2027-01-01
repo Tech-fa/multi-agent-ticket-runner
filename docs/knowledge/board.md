@@ -23,6 +23,8 @@ Owners and the admin see every agent. A member sees their own agents, and the pr
 
 The Usage page has the same tokens per period, person, model and kind of job. [`Usage.tsx`](../../frontend/src/pages/Usage.tsx)
 
+Shortened token counts are written the same way on every page, also on a ticket and its log: `1.5k`, `182k`, `2M`, `3.2B`. [`numbers.ts`](../../frontend/src/numbers.ts)
+
 # Knowledge on the board
 
 Each project has a **Knowledge** tab. Members read how the project behaves there: which emails go out, what each status means, who may do what. The pages are Markdown files in the repository. [`Knowledge.tsx`](../../frontend/src/pages/Knowledge.tsx)

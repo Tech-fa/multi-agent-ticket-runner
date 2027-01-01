@@ -12,6 +12,7 @@ import { HelpReady } from '../components/HelpReady'
 import { HumanNeedActions, HumanNeedSummary } from '../components/HumanNeed'
 import { NeedHelp } from '../components/NeedHelp'
 import { suggestedReply } from '../helpSteps'
+import { compactTokens } from '../numbers'
 import { statusLabel } from '../statusLabel'
 import { age, fullWhen } from '../proposing'
 import { priorityLabel } from '../priority'
@@ -24,14 +25,6 @@ function statusText(status: string): string {
 }
 
 const CI_LABELS: Record<string, string> = { pending: 'Awaiting CI', passed: 'CI passed', failed: 'CI failed', none: 'No CI' }
-
-/** 182000 -> "182k" */
-function tokens(n: number): string {
-  if (n >= 1_000_000) {
-    return (n / 1_000_000).toFixed(1).replace(/\.0$/, '') + 'M'
-  }
-  return n >= 1000 ? Math.round(n / 1000) + 'k' : String(n)
-}
 
 function usageTitle(u: UsageTotal): string {
   const runs = u.runs + ' run' + (u.runs === 1 ? '' : 's')
@@ -158,7 +151,7 @@ function TicketBody({ card, projectId, statusByKey, glossary, canEdit }: {
         Updated <time dateTime={card.updated_at} title={fullWhen(card.updated_at)}>{age(card.updated_at)}</time>
         {card.created_at !== '' && <> · created <time dateTime={card.created_at} title={fullWhen(card.created_at)}>{age(card.created_at)}</time></>}
         {card.usage_total && card.usage_total.total_tokens > 0 && (
-          <> · <span className="usage" title={usageTitle(card.usage_total)}>{tokens(card.usage_total.total_tokens)} tokens</span></>
+          <> · <span className="usage" title={usageTitle(card.usage_total)}>{compactTokens(card.usage_total.total_tokens)} tokens</span></>
         )}
         {card.has_log && <> · <Link className="log-link" to={`/tickets/${encodeURIComponent(card.key)}/log`}>Log</Link></>}
       </p>
@@ -353,7 +346,7 @@ function HistorySection({ ticketKey }: { ticketKey: string }) {
       {runs.isError && <p className="error">{messageOf(runs.error)}</p>}
       {runList.length > 0 && (
         <>
-          <p className="dod-label">Runs ({runList.length}{runs.data && runs.data.totals.total > 0 ? ', ' + tokens(runs.data.totals.total) + ' tokens' : ''})</p>
+          <p className="dod-label">Runs ({runList.length}{runs.data && runs.data.totals.total > 0 ? ', ' + compactTokens(runs.data.totals.total) + ' tokens' : ''})</p>
           <ul className="history runs">
             {runList.map((r) => <RunRow key={r.run_id} run={r} />)}
           </ul>
@@ -450,7 +443,7 @@ function RunRow({ run }: { run: TicketRun }) {
         <span title={u.input_tokens + ' input, ' + u.output_tokens + ' output, ' + u.cache_read_tokens + ' cache read, '
           + u.cache_write_tokens + ' cache write (' + SOURCE_NOTE[u.source] + ')'
           + (u.cost_usd !== null ? ' · about USD ' + u.cost_usd.toFixed(2) + ' at API prices' : '')}>
-          {u.source === 'unavailable' ? 'unavailable' : tokens(u.total_tokens) + ' tokens'}
+          {u.source === 'unavailable' ? 'unavailable' : compactTokens(u.total_tokens) + ' tokens'}
           {u.source === 'self_reported' && ' (self-reported)'}
         </span>
         {' '}<time className="hint" dateTime={run.started_at} title={fullWhen(run.started_at)}>{age(run.started_at)}</time>
