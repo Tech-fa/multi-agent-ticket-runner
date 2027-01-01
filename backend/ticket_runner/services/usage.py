@@ -26,9 +26,14 @@ DEFAULT_DAYS = 30
 MAX_DAYS = 400
 TOP_TICKETS = 10
 
-_SUMS = """COUNT(*) AS runs, COALESCE(SUM(r.input_tokens), 0) AS input, COALESCE(SUM(r.output_tokens), 0) AS output,
-           COALESCE(SUM(r.cache_read_tokens), 0) AS cache_read, COALESCE(SUM(r.cache_write_tokens), 0) AS cache_write,
-           SUM(r.cost_usd) AS cost_usd, COUNT(r.cost_usd) AS cost_known_runs"""
+# Runs whose tokens are known, and runs whose tokens are not. A merge runs no agent, so without usage it really used
+# 0 and is in neither count.
+_COVERAGE = """COUNT(*) FILTER (WHERE r.usage_source IN ('measured', 'self_reported')) AS measured_runs,
+               COUNT(*) FILTER (WHERE r.usage_source NOT IN ('measured', 'self_reported')
+                                  AND r.kind <> 'merge') AS unmeasured_runs"""
+_SUMS = f"""COUNT(*) AS runs, {_COVERAGE}, COALESCE(SUM(r.input_tokens), 0) AS input, COALESCE(SUM(r.output_tokens), 0) AS output,
+            COALESCE(SUM(r.cache_read_tokens), 0) AS cache_read, COALESCE(SUM(r.cache_write_tokens), 0) AS cache_write,
+            SUM(r.cost_usd) AS cost_usd, COUNT(r.cost_usd) AS cost_known_runs"""
 
 
 class UsageForbidden(PermissionError):
@@ -122,10 +127,14 @@ def scope(db: Connection, user: dict, project_id: int = 0, user_id: int = 0) -> 
 
 # --- numbers ---------------------------------------------------------------------------------------------------
 
+def _coverage(row: dict) -> dict:
+    return {k: to_int(row.get(k) or 0) for k in ("measured_runs", "unmeasured_runs")}
+
+
 def _num(row: dict) -> dict:
     tokens = {k: to_int(row.get(k) or 0) for k in ("input", "output", "cache_read", "cache_write")}
     cost = row.get("cost_usd")
-    return {"runs": to_int(row.get("runs") or 0), **tokens, "total": sum(tokens.values()),
+    return {"runs": to_int(row.get("runs") or 0), **_coverage(row), **tokens, "total": sum(tokens.values()),
             "cost_usd": None if cost is None else round(float(cost), 4)}
 
 
@@ -186,8 +195,7 @@ def _groups(db: Connection, group: str, where: str, params: dict, start: date, e
         day = start
         while day <= end:
             k = day.isoformat()
-            out.append(seen.get(k) or {"key": k, "label": k, "runs": 0, "input": 0, "output": 0, "cache_read": 0,
-                                       "cache_write": 0, "total": 0, "cost_usd": None})
+            out.append(seen.get(k) or {"key": k, "label": k, **_num({})})
             day += timedelta(days=1)
         return out
     out.sort(key=lambda g: (-g["total"], -g["runs"], str(g["label"]).lower()))
@@ -196,24 +204,24 @@ def _groups(db: Connection, group: str, where: str, params: dict, start: date, e
 
 def _merged(db: Connection, where: str, params: dict) -> tuple[int, int | None]:
     """(merged tickets, tokens per merged ticket) among the rows in view: tickets that are done now, and the
-    tokens of their runs in view (every kind: implement, review, merge)."""
-    row = fetch_all(db, f"""SELECT COUNT(DISTINCT r.ticket_key) AS n,
+    tokens of their runs in view (every kind: implement, review, merge). None when none of those runs was measured."""
+    row = fetch_all(db, f"""SELECT COUNT(DISTINCT r.ticket_key) AS n, {_COVERAGE},
                                COALESCE(SUM(r.input_tokens + r.output_tokens + r.cache_read_tokens + r.cache_write_tokens), 0) AS total
                              FROM job_runs r JOIN tickets t ON t.ticket_key = r.ticket_key
                              WHERE {where} AND r.ticket_key <> '' AND t.status = 'done'""", params)[0]
     n = to_int(row.get("n") or 0)
-    return n, (round(to_int(row.get("total") or 0) / n) if n else None)
+    return n, (round(to_int(row.get("total") or 0) / n) if n and to_int(row["measured_runs"]) else None)
 
 
 def _top_tickets(db: Connection, where: str, params: dict) -> list[dict]:
     rows = fetch_all(db, f"""SELECT r.ticket_key AS key, MAX(t.summary) AS summary, MAX(r.project_id) AS project_id,
-                               COUNT(*) AS runs,
+                               COUNT(*) AS runs, {_COVERAGE},
                                SUM(r.input_tokens + r.output_tokens + r.cache_read_tokens + r.cache_write_tokens) AS total
                              FROM job_runs r LEFT JOIN tickets t ON t.ticket_key = r.ticket_key
                              WHERE {where} AND r.ticket_key <> '' GROUP BY r.ticket_key
                              ORDER BY total DESC, runs DESC, r.ticket_key LIMIT {TOP_TICKETS}""", params)
     return [{"key": str(r["key"]), "summary": str(r.get("summary") or ""), "project_id": to_int(r.get("project_id") or 0),
-             "total": to_int(r.get("total") or 0), "runs": to_int(r["runs"])} for r in rows]
+             "total": to_int(r.get("total") or 0), "runs": to_int(r["runs"]), **_coverage(r)} for r in rows]
 
 
 def _project_totals(db: Connection, project_ids: list[int], start: date, end: date, kind: str) -> list[dict]:
@@ -328,7 +336,7 @@ def ticket_runs(db: Connection, key: str) -> dict:
     rows = fetch_all(db, """SELECT r.*, u.login, u.avatar_url FROM job_runs r LEFT JOIN users u ON u.id = r.user_id
                             WHERE r.ticket_key = :k ORDER BY r.started_at, r.id""", {"k": key})
     runs = []
-    total = {"runs": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "total": 0, "cost_usd": None}
+    total = _num({})
     for r in rows:
         usage = usage_out(r)
         ended = str(r.get("ended_at") or "")
@@ -342,6 +350,10 @@ def ticket_runs(db: Connection, key: str) -> dict:
             "usage": usage,
         })
         total["runs"] += 1
+        if usage["source"] != "unavailable":
+            total["measured_runs"] += 1
+        elif r["kind"] != "merge":
+            total["unmeasured_runs"] += 1
         for src, dst in (("input_tokens", "input"), ("output_tokens", "output"), ("cache_read_tokens", "cache_read"),
                          ("cache_write_tokens", "cache_write")):
             total[dst] += int(usage[src])

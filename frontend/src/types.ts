@@ -816,8 +816,14 @@ export interface HistoryEvent {
   created_at: string
 }
 
+/** How many runs have known tokens, and how many do not. A merge uses no agent and is in neither. */
+export interface UsageCoverage {
+  measured_runs: number
+  unmeasured_runs: number
+}
+
 /** One block of numbers on the Usage page: tokens, runs and the known cost. */
-export interface UsageNumbers {
+export interface UsageNumbers extends UsageCoverage {
   runs: number
   input: number
   output: number
@@ -851,7 +857,7 @@ export interface UsageReport {
   groups: UsageGroup[]
   merged_tickets: number
   tokens_per_merged_ticket: number | null
-  top_tickets: { key: string; summary: string; project_id: number; total: number; runs: number }[]
+  top_tickets: (UsageCoverage & { key: string; summary: string; project_id: number; total: number; runs: number })[]
   /** Everyone's totals of the projects where the viewer is a plain member. */
   project_totals: (UsageTotals & { project_id: number; project_name: string })[]
   filters: {

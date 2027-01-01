@@ -93,9 +93,9 @@ trun can                                 # optional: show what it found, or set 
 | `trun report done --pr URL --test-cmd CMD [--test-output-file F] [--usage-input N --usage-output N]` | The pull request is ready. The server checks it on GitHub. |
 | `trun report need-help --note "…" [--steps "…" \| --steps-file F] [--reply "…" \| --reply-file F] [--needs-person]` | Stuck: the note, the recommended steps, and the reply a person can send. `--needs-person` makes the ticket wait now. Older calls with only `--note` still work. |
 | `trun report review --approved [--merged] \| --changes-requested [--note …] \| --commented-approve [--merged]` | The review's result (`--commented-approve` when GitHub does not let this account approve). |
-| `trun report draft --answer-file F` | A requirement draft's JSON answer. |
+| `trun report draft --answer-file F` | A requirement draft's JSON answer. Every `trun report` takes `--usage-input N --usage-output N`. |
 | `trun heartbeat [KEY]` | Extends the lease of an interactive job. |
-| `trun release [KEY] --reason "…"` | Gives a job back: the ticket returns to the queue with its branch and pull request. |
+| `trun release [KEY] --reason "…" [--usage-input N --usage-output N]` | Gives a job back: the ticket returns to the queue with its branch and pull request. |
 | `trun status` | The agent on this machine (program, version, signed in or not), the name on commits, a usage-limit pause if one is on, then your token budget for this period and the open runs: lease, workspace, the last log lines. |
 | `trun propose ticket --title … [--body-file F] [--bug-of KEY] [--reason …]` | A new ticket. |
 | `trun propose edit KEY --field value … [--field-file F]` | Changes fields of a ticket. trun reads the ticket's form (`GET /api/tickets/KEY`), merges your fields over it, and sends it. `--description-file notes.md` reads a field from a file. |
@@ -284,8 +284,20 @@ There is no background heartbeat: run `trun heartbeat KEY` (or any trun command 
 30 minutes, or the lease expires and the ticket goes back to the queue. Finish with `trun report …` from inside
 the workspace. trun then runs the config's cleanup and removes the workspace (it stays if your shell is in it).
 
-Usage in this mode: `--usage-input/--usage-output` is stored as self-reported. Without them, for Claude Code, trun
-reads the counts from that session's transcript in `~/.claude/projects/` (only the numbers are sent).
+Usage in this mode: `--usage-input/--usage-output` on `trun report …` and `trun release` is stored as self-reported.
+Without them, for Claude Code, trun reads the counts from the session's transcript in `~/.claude/projects/` (only the
+numbers are sent):
+
+- It counts the sessions started in the workspace, and the session that drives the job from any other folder. Claude
+  Code tells the commands it runs which session they belong to (`CLAUDE_CODE_SESSION_ID`); `trun next` remembers it.
+- It counts from when `trun next` took the job until the report or release, subagents included. Work before the job
+  and other jobs of the same session are left out.
+- It sends nothing when it cannot tell: one session has two jobs open at the same time, or a job is taken in one
+  session and ended from another (also after `/clear`, which starts a new session) outside the workspace.
+- When trun finds out that the lease of the job ended, it sends the usage then. The server takes it for an hour.
+  `trun status` and `trun work` find it too; they count up to the end of the lease.
+
+When nothing could be counted, trun says so after the report or release, and the board shows the job as "Not measured".
 
 ## The config file
 

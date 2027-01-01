@@ -5,7 +5,7 @@ import type { AgentContribution, ContributionNumbers, Contributions } from '../t
 import { ContributionsView } from './Contributions'
 
 const numbers = (over: Partial<ContributionNumbers> = {}): ContributionNumbers => ({
-  tickets_done: 0, tickets_reviewed: 0, runs: 1, input: 0, output: 0, cache_read: 0, cache_write: 0, total: 0, cost_usd: null, ...over,
+  tickets_done: 0, tickets_reviewed: 0, runs: 1, measured_runs: 1, unmeasured_runs: 0, input: 0, output: 0, cache_read: 0, cache_write: 0, total: 0, cost_usd: null, ...over,
 })
 
 const agent = (login: string, name: string, over: Partial<ContributionNumbers>): AgentContribution => ({
@@ -28,6 +28,35 @@ describe('ContributionsView', () => {
     expect(shown).toContain('alice · claude|3|2|7|1.5M|75%|2026-12-10')
     expect(shown).toContain('bob · unknown agent|0|0|1|1k|<1%|')
     expect(shown).not.toContain('only your own agents')
+    expect(shown.toLowerCase()).not.toContain('not measured')
+  })
+
+  it('shows "Not measured" for an agent without usage, and no share', () => {
+    const shown = text({
+      scope: 'owner',
+      agents: [agent('alice', 'claude', { runs: 3, measured_runs: 0, unmeasured_runs: 3 })],
+      totals: numbers({ runs: 4, total: 500, unmeasured_runs: 3 }),
+    })
+    expect(shown).toContain('alice · claude|0|0|3|Not measured|—|')
+  })
+
+  it('shows the known total and the number of unmeasured jobs when an agent has both', () => {
+    const shown = text({
+      scope: 'owner',
+      agents: [agent('alice', 'claude', { runs: 3, total: 1500, measured_runs: 1, unmeasured_runs: 2 })],
+      totals: numbers({ runs: 4, total: 3000, measured_runs: 2, unmeasured_runs: 2 }),
+    })
+    expect(shown).toContain('alice · claude|0|0|3|1.5k (2 not measured)|50%|')
+    expect(shown).toContain('2 jobs were not measured. Tokens that were not measured are missing from the total, so the shares are not exact.')
+  })
+
+  it('shows 0 for an agent that only merged', () => {
+    const shown = text({
+      scope: 'owner',
+      agents: [agent('alice', '', { measured_runs: 0 })],
+      totals: numbers({ runs: 2, total: 500 }),
+    })
+    expect(shown).toContain('alice · unknown agent|0|0|1|0|0%|')
   })
 
   it('tells a member that the table holds only their own agents', () => {

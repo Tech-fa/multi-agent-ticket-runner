@@ -224,6 +224,35 @@ def test_contributions_count_a_review_that_also_merged(world):
     assert r["totals"]["tickets_reviewed"] == 2  # bob approved S-1 as well
 
 
+def coverage(row):
+    return row["measured_runs"], row["unmeasured_runs"]
+
+
+def test_contributions_count_the_jobs_without_usage(world):
+    db, shop = world["db"], world["shop"]
+    add_run(db, 7, world["bob"], shop, "S-1", "implement", "2026-12-13T10:00:00+00:00", agent="grok", outcome="released")
+    add_run(db, 8, world["bob"], shop, "S-1", "review", "2026-12-13T11:00:00+00:00", agent="cursor", outcome="expired")
+    r, by = contributions(world, "olga")
+    assert coverage(by["bob", "grok"]) == (0, 1)
+    assert coverage(by["bob", "cursor"]) == (1, 1) and by["bob", "cursor"]["total"] == 220
+    assert coverage(by["olga", ""]) == (0, 0)  # a merge uses no agent
+    # With the runs of the seed without usage: codex on S-2 and the one of 2026-11-01.
+    assert coverage(r["totals"]) == (2, 4)
+
+
+def test_the_usage_report_counts_the_jobs_without_usage(world):
+    r = report(world, "boss", group="agent")
+    assert coverage(r["totals"]) == (3, 1)
+    assert {g["key"]: coverage(g) for g in r["groups"]} == {"claude": (2, 0), "cursor": (1, 0), "codex": (0, 1), "": (0, 0)}
+    assert {t["key"]: coverage(t) for t in r["top_tickets"]} == {"S-1": (2, 0), "S-2": (0, 1), "O-1": (1, 0)}
+
+
+def test_tokens_per_merged_ticket_is_unknown_when_no_run_was_measured(world):
+    world["db"].execute("UPDATE tickets SET status = 'done' WHERE ticket_key = 'S-2'")
+    r = report(world, "boss", user_id=int(world["alice"]["id"]), from_="2026-12-12")
+    assert r["merged_tickets"] == 1 and r["tokens_per_merged_ticket"] is None
+
+
 def test_a_member_sees_their_own_agents_and_the_project_totals(world):
     r, by = contributions(world, "bob")
     assert r["scope"] == "member" and set(by) == {("bob", "cursor")}
@@ -286,7 +315,8 @@ def test_ticket_runs_for_the_card_history(api):
     assert first["model"] == "opus" and first["duration_seconds"] == 1800 and first["outcome"] == "done"
     assert first["usage"]["total_tokens"] == 1160 and first["usage"]["source"] == "measured"
     assert body["runs"][2]["duration_seconds"] == 20 and body["runs"][2]["usage"]["source"] == "unavailable"
-    assert body["totals"] == {"runs": 3, "input": 300, "output": 30, "cache_read": 1000, "cache_write": 50,
+    # The merge ran no agent: it used 0 tokens, which is not the same as not measured.
+    assert body["totals"] == {"runs": 3, "measured_runs": 2, "unmeasured_runs": 0, "input": 300, "output": 30, "cache_read": 1000, "cache_write": 50,
                               "total": 1380, "cost_usd": 0.5}
     running = c.get("/api/tickets/S-2/runs", headers=h["alice"]).json()["runs"][0]
     assert running["outcome"] == "running" and running["duration_seconds"] is None
