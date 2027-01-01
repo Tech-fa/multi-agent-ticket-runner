@@ -21,6 +21,12 @@ function parseTokens(text: string): number | null {
   return Number.isSafeInteger(n) && n >= 1 && n <= 1e12 ? n : null
 }
 
+/** The limit as the form's field holds it: short only when that reads back as the same number, so Save never changes it. */
+function amountText(tokens: number): string {
+  const short = compactTokens(tokens)
+  return parseTokens(short) === tokens ? short : full(tokens)
+}
+
 /** When the budget resets, in its own timezone: "Mon 21 Dec, 00:00 Europe/Berlin". */
 function resetText(b: TokenBudget): string {
   try {
@@ -119,7 +125,7 @@ export function BudgetCard({ projectId }: { projectId: number }) {
 
 function BudgetForm({ projectId, budget }: { projectId: number; budget: TokenBudget }) {
   const { run, busy } = useRun()
-  const [amount, setAmount] = useState(budget.max_tokens === null ? '' : compactTokens(budget.max_tokens))
+  const [amount, setAmount] = useState(budget.max_tokens === null ? '' : amountText(budget.max_tokens))
   const [period, setPeriod] = useState<BudgetPeriod>(budget.period)
   const [zone, setZone] = useState(budget.max_tokens === null && budget.timezone === 'UTC' ? browserZone() : budget.timezone)
   const parsed = parseTokens(amount)
