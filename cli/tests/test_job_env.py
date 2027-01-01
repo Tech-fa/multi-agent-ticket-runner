@@ -198,6 +198,13 @@ def test_other_agents_do_not_get_claudes_temp_folder(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_a_job_keeps_zsh_here_documents_in_the_workspace(tmp_path, monkeypatch, agent):
+    monkeypatch.setenv("TMPPREFIX", "/person/zsh")
+    env = _agent_env_of_a_job(tmp_path, monkeypatch, agent)
+    assert env["TMPPREFIX"] == env["TRUN_WORKSPACE"] + "/tmp/zsh"
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_the_practice_job_sets_the_same_temp_folder_as_a_real_job(tmp_path, monkeypatch, agent):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -211,6 +218,7 @@ def test_the_practice_job_sets_the_same_temp_folder_as_a_real_job(tmp_path, monk
     CliRunner().invoke(trun_app, ["agent", "test", agent, "--yes"], catch_exceptions=False)
     env = json.loads(dump.read_text())
     assert env.get("CLAUDE_CODE_TMPDIR") == (env["TMPDIR"] if agent == "claude" else None)
+    assert env["TMPPREFIX"] == env["TMPDIR"] + "/zsh"
 
 
 def test_config_show_lists_env_keep(trun_home):

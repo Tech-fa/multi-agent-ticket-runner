@@ -138,7 +138,7 @@ class Adapter:
         return out
 
     def temp_env(self, tmp: Path) -> dict[str, str]:
-        """The variables, besides TMPDIR, that keep this agent's temp files in the job's own folder.
+        """The variables, besides `workspace.temp_env`, that keep this agent's temp files in the job's own folder.
         Set them after `env()`, which can copy the person's own value."""
         return {}
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import threading
 from pathlib import Path
@@ -175,6 +176,20 @@ emit(usage(1, 1, "m"))
     assert "ssh-secret-must-not-leak" not in blob
     assert "tr_secret_must_not_leak" not in blob
     assert "keychain-secret-must-not-leak" not in blob
+
+
+def test_a_zsh_here_document_works_in_a_sandboxed_job(machine):
+    _need_sandbox()
+    if shutil.which("zsh") is None:
+        pytest.skip("zsh is not installed")
+    config.update(sandbox="auto")
+    body = r"""
+sh("zsh", "-fc", "cat > heredoc.txt <<EOF\nfrom zsh\nEOF")
+emit(usage(1, 1, "m"))
+"""
+    r = runner(FakeApi(), job(), body, machine, keep=True)
+    r.run()
+    assert (r.ws.repo / "heredoc.txt").read_text() == "from zsh\n"
 
 
 def test_macos_profile_denies_writes_to_install_config_log_pipx_and_shell_starts():

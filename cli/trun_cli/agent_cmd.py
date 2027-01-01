@@ -17,6 +17,7 @@ import typer
 import typer.core
 
 from . import adapters, config, custom, sandbox
+from .workspace import temp_env
 
 
 class AgentGroup(typer.core.TyperGroup):
@@ -301,9 +302,9 @@ def test_agent(
     env = {k: os.environ[k] for k in ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TERM", "TMPDIR") if k in os.environ}
     env.update(ad.env())
     env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
-    env["TMPDIR"] = str(root / "tmp")
-    Path(env["TMPDIR"]).mkdir()
-    env.update(ad.temp_env(Path(env["TMPDIR"])))
+    tmp = root / "tmp"
+    tmp.mkdir()
+    env.update({**temp_env(tmp), **ad.temp_env(tmp)})
     box = None
     try:
         box = sandbox.Session.for_job({**cfg, "sandbox": cfg.get("sandbox") or "auto"}, root, agent=agent)

@@ -33,7 +33,7 @@ from . import adapters, approve, config, gh, identity, limits, procs, projconf, 
 from .client import Api, ApiError, UpdateRequired
 from .log_scrub import scrub_host_paths, secrets_from_env
 from .warm import MARKER, Pool
-from .workspace import GitError, Workspace, safe_filename
+from .workspace import GitError, Workspace, safe_filename, temp_env
 
 HEARTBEAT_SECONDS = 60.0
 LOG_SECONDS = 5.0
@@ -183,7 +183,7 @@ def job_env(ws: Workspace | None, job: dict, gh_token: str = "", gh_config_dir: 
     env = gh.job_env(gh_token=gh_token, gh_config_dir=gh_config_dir)
     env["TRUN_RUN_ID"] = str(job["run_id"])
     if ws is not None:
-        env["TMPDIR"] = str(ws.tmp)
+        env.update(temp_env(ws.tmp))
         env["TRUN_WORKSPACE"] = str(ws.root)
     env["TRUN_HOME"] = str(config.home())
     return env
