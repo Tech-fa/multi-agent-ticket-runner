@@ -3,7 +3,7 @@
     repo/       the clone (from a per-repository mirror, so it is fast). `trun work` keeps it between jobs
                 (warm.py): the code is reset, what git ignores (installed packages) stays
     files/      the ticket's attachments, downloaded through the API
-    tmp/        the agent's TMPDIR
+    tmp/        the agent's TMPDIR, and where its zsh writes here-documents
     brief.md    the brief, with <clone> replaced by repo/'s path
     agent.log   everything the agent printed
     usage.json  the usage measured so far (`trun report` inside the job reads it)
@@ -45,6 +45,12 @@ def clone_url(repo: str) -> str:
     owner, _, name = repo.partition("/")
     template = os.environ.get("TRUN_GIT_URL_TEMPLATE", "") or "https://github.com/{repo}.git"
     return template.format(repo=repo, owner=owner, name=name)
+
+
+def temp_env(tmp: Path) -> dict[str, str]:
+    """The variables that keep temp files of any job in `tmp`."""
+    # zsh writes here-documents to $TMPPREFIX (default /tmp/zsh) and ignores TMPDIR; the sandbox blocks /tmp.
+    return {"TMPDIR": str(tmp), "TMPPREFIX": str(tmp / "zsh")}
 
 
 def safe(text: str) -> str:

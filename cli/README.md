@@ -188,7 +188,7 @@ write, every run of yours on that project and machine. Merge jobs run no agent a
 Each job:
 
 1. **Workspace** `~/.trun/work/<OWNER>__<REPO>-<random>/`: `repo/` (the clone), `files/` (the ticket's attachments),
-   `brief.md`, `agent.log`, `tmp/` (the agent's `TMPDIR`, and Claude's `CLAUDE_CODE_TMPDIR`). The clone uses a mirror,
+   `brief.md`, `agent.log`, `tmp/` (the agent's `TMPDIR`, zsh's `TMPPREFIX`, and Claude's `CLAUDE_CODE_TMPDIR`). The clone uses a mirror,
    `~/.trun/mirrors/OWNER__REPO.git` (`git clone --mirror`, then `git fetch --prune` before each clone):
    `git -c core.hooksPath=/dev/null -c core.commitGraph=false clone --reference-if-able <mirror> --dissociate https://github.com/OWNER/REPO.git repo`.
    Every git command trun itself runs passes `-c core.hooksPath=/dev/null`, so a hook cannot run inside trun's
@@ -217,7 +217,7 @@ Each job:
    they should find most of the work done. When `services.up` fails because the services are still up, trun
    runs `services.down` and tries once more.
 3. **The agent** runs with cwd `repo/`, in its own process group, with a short environment (see Security):
-   the allowlist, `TMPDIR` of the workspace, `TRUN_RUN_ID`, `TRUN_WORKSPACE` and `TRUN_HOME`, the commit
+   the allowlist, `TMPDIR` and `TMPPREFIX` of the workspace, `TRUN_RUN_ID`, `TRUN_WORKSPACE` and `TRUN_HOME`, the commit
    author (`GIT_AUTHOR_*`, `GIT_COMMITTER_*`), plus that
    agent's own sign-in variables. When the App may write, `GH_CONFIG_DIR` points at `<workspace>/gh`
    (`hosts.yml`, mode 0600) and `GH_TOKEN` is unset; trun rewrites the file when the token has less than 15
@@ -415,7 +415,8 @@ answer. Tool results stay in the local `agent.log`.
   proxy settings (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, both cases), `SSL_CERT_FILE`, `SSL_CERT_DIR`,
   `NODE_EXTRA_CA_CERTS`, `XDG_*`, `DOCKER_HOST`, plus what trun sets itself (`GH_TOKEN` or `GH_CONFIG_DIR`
   and the git credential helper, `GIT_AUTHOR_*` and `GIT_COMMITTER_*`, `TRUN_RUN_ID`, `TRUN_WORKSPACE`, `TRUN_HOME`, `GH_PROMPT_DISABLED`,
-  `GIT_TERMINAL_PROMPT`). Cloud keys, database URLs and other tokens stay out. `TRUN_TOKEN` is never passed
+  `GIT_TERMINAL_PROMPT`, and `TMPPREFIX`, the workspace's `tmp/zsh`: zsh writes here-documents there and does
+  not use `TMPDIR`). Cloud keys, database URLs and other tokens stay out. `TRUN_TOKEN` is never passed
   into a job.
 - The chosen agent's sign-in variables go only to that agent, not to setup: Claude `ANTHROPIC_API_KEY` and
   `CLAUDE_*`, Grok Build `XAI_API_KEY`, `GROK_CODE_XAI_API_KEY` and `GROK_*`, Codex `OPENAI_API_KEY` and `CODEX_*`.

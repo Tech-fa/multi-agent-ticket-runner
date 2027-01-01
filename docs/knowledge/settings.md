@@ -135,6 +135,7 @@ These are read by the image and release scripts, not by the running server.
 | `GH_CONFIG_DIR` | set by trun for an App token | Folder of the job's short-lived GitHub token. trun never copies a leftover from the person's environment. [`cli/trun_cli/gh.py`](../../cli/trun_cli/gh.py) |
 | `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL` | set by trun during a job | Who the job's commits are by. [`identity.py`](../../cli/trun_cli/identity.py) |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Where trun reads Claude transcripts. [`transcript.py`](../../cli/trun_cli/transcript.py) |
+| `TMPPREFIX` | set by trun during a job | `tmp/zsh` in the job's own folder, where zsh writes here-documents. zsh does not use `TMPDIR`, and the sandbox blocks its default, `/tmp/zsh`. Replaces the person's own value. [`workspace.py`](../../cli/trun_cli/workspace.py) |
 | `CLAUDE_CODE_TMPDIR` | set by trun during a Claude job | The job's own `tmp/` folder, where Claude's Bash tool keeps its files. Replaces the person's own value. Other agents do not get it. [`adapters.py`](../../cli/trun_cli/adapters.py) |
 
 `trusted_builds` is not an environment variable. It lives in `~/.trun/config.toml` (default `Tech-fa/multi-agent-ticket-runner`) and is set only by `trun trust`. [`selfupdate.py`](../../cli/trun_cli/selfupdate.py)
