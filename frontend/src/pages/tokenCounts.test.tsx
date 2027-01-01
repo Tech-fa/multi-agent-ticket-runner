@@ -7,7 +7,7 @@ import { FlashProvider } from '../flash'
 import { LogPage } from './Log'
 import type { TicketRun, UsageCoverage, UsageGroup, UsageTotals } from '../types'
 import { TicketView } from './TicketView'
-import { GroupTable, SourceBreakdown } from './Usage'
+import { DayChart, GroupTable, SourceBreakdown } from './Usage'
 
 /** The page's text without tags, with these API answers already loaded. */
 function text(page: ReactNode, path: string, answers: [string[], unknown][]): string {
@@ -103,6 +103,15 @@ describe('tokens that were not measured', () => {
     ]} />, '/', [])
     expect(shown).toContain('codex3————Not measured—')
     expect(shown).toContain('claude31,5000001,500 (2 not measured)—')
+  })
+
+  it('says so in the chart per day', () => {
+    const day = (key: string, over: Partial<UsageGroup>): UsageGroup =>
+      ({ key, label: key, measured_runs: 0, unmeasured_runs: 0, ...numbers, ...over })
+    const shown = text(<DayChart groups={[day('2026-12-10', { unmeasured_runs: 3 }), day('2026-12-11', { unmeasured_runs: 1 })]} />, '/', [])
+    expect(shown).toContain('Not measured over 2 days.')
+    expect(shown).toContain('2026-12-10: Not measured')
+    expect(shown).not.toContain('0 tokens')
   })
 
   it('leaves merges out of the runs that were not measured', () => {

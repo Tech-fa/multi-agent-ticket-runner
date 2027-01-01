@@ -304,7 +304,7 @@ function segment(x: number, y: number, w: number, h: number, roundTop: boolean):
   return `M${x},${y + h}V${y + r}${r ? `Q${x},${y} ${x + r},${y}` : ''}H${x + w - r}${r ? `Q${x + w},${y} ${x + w},${y + r}` : ''}V${y + h}Z`
 }
 
-function DayChart({ groups }: { groups: UsageGroup[] }) {
+export function DayChart({ groups }: { groups: UsageGroup[] }) {
   const [showTable, setShowTable] = useState(false)
   const [hover, setHover] = useState<number | null>(null)
   const rows = groups.map((g) => ({ day: String(g.key), input: g.input, output: g.output, cache: g.cache_read + g.cache_write, total: g.total,
@@ -317,7 +317,9 @@ function DayChart({ groups }: { groups: UsageGroup[] }) {
   const y = (v: number) => PAD.top + plotH - (v / max) * plotH
   const labelEvery = Math.ceil(rows.length / 8)
   const shown = hover !== null ? rows[hover] : null
-  const sum = rows.reduce((a, r) => a + r.total, 0)
+  const add = (of: (g: UsageGroup) => number) => groups.reduce((a, g) => a + of(g), 0)
+  const all = { total: add((g) => g.total), measured_runs: add((g) => g.measured_runs), unmeasured_runs: add((g) => g.unmeasured_runs) }
+  const sum = tokenTotal(all, (n) => full(n) + ' tokens')
 
   return (
     <div className="day-chart">
@@ -326,14 +328,14 @@ function DayChart({ groups }: { groups: UsageGroup[] }) {
       </ul>
       <p className="chart-readout" aria-live="polite">
         {shown
-          ? <>{shown.day}: <strong>{shown.text}</strong>{shown.unknown ? '' : ' tokens'} · input {full(shown.input)} · output {full(shown.output)} · cache {full(shown.cache)}</>
-          : <>{full(sum)} tokens over {rows.length} days. Point at a bar for its numbers.</>}
+          ? <>{shown.day}: <strong>{shown.text}</strong>{shown.unknown ? '' : ` tokens · input ${full(shown.input)} · output ${full(shown.output)} · cache ${full(shown.cache)}`}</>
+          : <>{sum} over {rows.length} days. Point at a bar for its numbers.</>}
       </p>
       <svg viewBox={`0 0 ${W} ${H}`} className="chart" role="img" aria-labelledby="day-chart-title day-chart-desc"
         onMouseLeave={() => setHover(null)}>
         <title id="day-chart-title">Tokens per day, stacked by input, output and cache</title>
         <desc id="day-chart-desc">
-          {rows.length} days from {rows[0]?.day ?? ''} to {rows[rows.length - 1]?.day ?? ''}; {full(sum)} tokens in all. The table view has every number.
+          {rows.length} days from {rows[0]?.day ?? ''} to {rows[rows.length - 1]?.day ?? ''}; {sum} in all. The table view has every number.
         </desc>
         {[0, 0.5, 1].map((f) => (
           <g key={f}>
@@ -366,7 +368,7 @@ function DayChart({ groups }: { groups: UsageGroup[] }) {
               )}
               <rect className="hit" x={PAD.left + i * slot} y={PAD.top} width={slot} height={plotH}
                 onMouseEnter={() => setHover(i)}>
-                <title>{`${r.day}: ${r.text}${r.unknown ? '' : ' tokens'} (input ${full(r.input)}, output ${full(r.output)}, cache ${full(r.cache)})`}</title>
+                <title>{`${r.day}: ${r.text}${r.unknown ? '' : ` tokens (input ${full(r.input)}, output ${full(r.output)}, cache ${full(r.cache)})`}`}</title>
               </rect>
             </g>
           )
