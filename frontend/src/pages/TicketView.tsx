@@ -12,7 +12,7 @@ import { HelpReady } from '../components/HelpReady'
 import { HumanNeedActions, HumanNeedSummary } from '../components/HumanNeed'
 import { NeedHelp } from '../components/NeedHelp'
 import { suggestedReply } from '../helpSteps'
-import { compactTokens } from '../numbers'
+import { compactTokens, notMeasured, tokenTotal } from '../numbers'
 import { statusLabel } from '../statusLabel'
 import { age, fullWhen } from '../proposing'
 import { priorityLabel } from '../priority'
@@ -346,7 +346,7 @@ function HistorySection({ ticketKey }: { ticketKey: string }) {
       {runs.isError && <p className="error">{messageOf(runs.error)}</p>}
       {runList.length > 0 && (
         <>
-          <p className="dod-label">Runs ({runList.length}{runs.data && runs.data.totals.total > 0 ? ', ' + compactTokens(runs.data.totals.total) + ' tokens' : ''})</p>
+          <p className="dod-label">Runs ({runList.length}{runs.data ? runsTokens(runs.data.totals) : ''})</p>
           <ul className="history runs">
             {runList.map((r) => <RunRow key={r.run_id} run={r} />)}
           </ul>
@@ -424,7 +424,15 @@ function duration(seconds: number | null): string {
 const SOURCE_NOTE: Record<TicketRun['usage']['source'], string> = {
   measured: 'measured by trun',
   self_reported: 'self-reported',
-  unavailable: 'usage unavailable',
+  unavailable: 'not measured',
+}
+
+/** The tokens of all the runs, for the heading: ", 1.5k tokens", ", 1.5k tokens (1 not measured)" or ", not measured". */
+function runsTokens(totals: TicketRuns['totals']): string {
+  if (notMeasured(totals)) {
+    return ', not measured'
+  }
+  return totals.total > 0 ? ', ' + tokenTotal(totals, (n) => compactTokens(n) + ' tokens') : ''
 }
 
 /** One job run: kind, who, agent and model, how long, how it ended, and its tokens. */
@@ -443,7 +451,7 @@ function RunRow({ run }: { run: TicketRun }) {
         <span title={u.input_tokens + ' input, ' + u.output_tokens + ' output, ' + u.cache_read_tokens + ' cache read, '
           + u.cache_write_tokens + ' cache write (' + SOURCE_NOTE[u.source] + ')'
           + (u.cost_usd !== null ? ' · about USD ' + u.cost_usd.toFixed(2) + ' at API prices' : '')}>
-          {u.source === 'unavailable' ? 'unavailable' : compactTokens(u.total_tokens) + ' tokens'}
+          {u.source === 'unavailable' && run.kind !== 'merge' ? 'Not measured' : compactTokens(u.total_tokens) + ' tokens'}
           {u.source === 'self_reported' && ' (self-reported)'}
         </span>
         {' '}<time className="hint" dateTime={run.started_at} title={fullWhen(run.started_at)}>{age(run.started_at)}</time>

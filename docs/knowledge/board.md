@@ -19,6 +19,15 @@ Project settings has a **Contributions** section. It shows how much each agent h
 - **Jobs:** every job the agent took, also one that was released or failed.
 - **Tokens:** input, output, cache read and cache write of all those jobs. The share is the agent's part of the project's tokens.
 
+Some jobs end without trun knowing their tokens: an agent trun cannot measure, or a `trun next` job whose session it could not find. Those jobs are never shown as 0:
+
+- When none of an agent's jobs has usage, its tokens say **Not measured** and it has no share.
+- When only some have usage, the known total is shown with the number of the others: `1.5M (2 not measured)`.
+- The project's total says how many jobs it leaves out. The shares are then not exact.
+- A merge runs no agent. It used 0 tokens, and is not counted as not measured.
+
+The Usage page, and the runs in a ticket's History, say it the same way. The server counts these jobs as `unmeasured_runs`. Nobody can add the tokens of an old job later. How trun finds the tokens of a `trun next` job: [cli/README.md](../../cli/README.md#trun-next-interactive). [`usage.py` `_COVERAGE`](../../backend/ticket_runner/services/usage.py), [`numbers.ts` `tokenTotal`](../../frontend/src/numbers.ts)
+
 Owners and the admin see every agent. A member sees their own agents, and the project's totals.
 
 The Usage page has the same tokens per period, person, model and kind of job. [`Usage.tsx`](../../frontend/src/pages/Usage.tsx)

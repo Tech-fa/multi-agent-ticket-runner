@@ -9,7 +9,7 @@ import { BudgetLine } from '../components/Budget'
 import { Avatar, Shell } from '../components/Shell'
 import { Tile } from '../components/Tile'
 import { useTitle } from '../hooks'
-import { compactTokens as compact, full } from '../numbers'
+import { compactTokens as compact, full, notMeasured, tokenTotal, unmeasuredJobs } from '../numbers'
 import type { UsageGroup, UsageGroupBy, UsageReport } from '../types'
 
 type Period = '7' | '30' | '90' | 'custom'
@@ -115,7 +115,12 @@ export function UsagePage() {
         {data && totals && totals.runs > 0 && (
           <>
             <section className="stat-tiles" aria-label="Totals">
-              <Tile label="Total tokens" value={compact(totals.total)} title={full(totals.total) + ' tokens'} />
+              <Tile
+                label="Total tokens"
+                value={notMeasured(totals) ? 'Not measured' : compact(totals.total)}
+                title={tokenTotal(totals, full)}
+                note={totals.unmeasured_runs > 0 ? 'Leaves out: ' + unmeasuredJobs(totals.unmeasured_runs) : undefined}
+              />
               <Tile label="Runs" value={full(totals.runs)} />
               <Tile
                 label="Tokens per merged ticket"
@@ -131,7 +136,7 @@ export function UsagePage() {
 
             {data.project_totals.map((p) => (
               <p key={p.project_id} className="hint">
-                {p.project_name}, everyone: <strong>{compact(p.total)}</strong> tokens over {full(p.runs)} runs.
+                {p.project_name}, everyone: <strong>{tokenTotal(p)}</strong>{notMeasured(p) ? '' : ' tokens'} over {full(p.runs)} runs.
               </p>
             ))}
 
@@ -182,7 +187,7 @@ export function UsagePage() {
                     <li key={t.key}>
                       <Link to={`/projects/${t.project_id}/board#card-${encodeURIComponent(t.key)}`}><strong>{t.key}</strong></Link>
                       <span className="grow">{t.summary}</span>
-                      <span className="num" title={full(t.total) + ' tokens'}>{compact(t.total)}</span>
+                      <span className="num" title={tokenTotal(t, full)}>{tokenTotal(t)}</span>
                       <span className="hint">{t.runs} run{t.runs === 1 ? '' : 's'}</span>
                     </li>
                   ))}
@@ -196,16 +201,17 @@ export function UsagePage() {
   )
 }
 
-/** How the runs' numbers were obtained: measured by trun, reported by the agent, or unavailable. */
-function SourceBreakdown({ totals }: { totals: UsageReport['totals'] }) {
+/** How the runs' numbers were obtained: measured by trun, reported by the agent, or not at all. Merges use no agent. */
+export function SourceBreakdown({ totals }: { totals: UsageReport['totals'] }) {
   const s = totals.by_source
-  const all = s.measured + s.self_reported + s.unavailable
+  const missing = totals.unmeasured_runs
+  const all = s.measured + s.self_reported + missing
   if (all === 0) {
-    return <p className="hint">No runs in this period.</p>
+    return <p className="hint">Only merge jobs in this period. They use no agent and no tokens.</p>
   }
   const pct = (n: number) => Math.round((n / all) * 100)
   // No inline styles (the CSP): the bar is SVG, one rect per source, with a small surface gap between them.
-  const counts = [[s.measured, 'src-measured'], [s.self_reported, 'src-self'], [s.unavailable, 'src-none']] as const
+  const counts = [[s.measured, 'src-measured'], [s.self_reported, 'src-self'], [missing, 'src-none']] as const
   const present = counts.filter(([n]) => n > 0)
   let at = 0
   const parts = present.map(([n, className], i) => {
@@ -224,13 +230,13 @@ function SourceBreakdown({ totals }: { totals: UsageReport['totals'] }) {
       <ul className="source-legend">
         <li><span className="swatch src-measured" aria-hidden="true" />Measured by trun: {s.measured} run{s.measured === 1 ? '' : 's'} ({pct(s.measured)}%)</li>
         <li><span className="swatch src-self" aria-hidden="true" />Self-reported: {s.self_reported} ({pct(s.self_reported)}%)</li>
-        <li><span className="swatch src-none" aria-hidden="true" />Unavailable: {s.unavailable} ({pct(s.unavailable)}%)</li>
+        <li><span className="swatch src-none" aria-hidden="true" />Not measured: {missing} ({pct(missing)}%)</li>
       </ul>
     </section>
   )
 }
 
-function GroupTable({ groups, by }: { groups: UsageGroup[]; by: UsageGroupBy }) {
+export function GroupTable({ groups, by }: { groups: UsageGroup[]; by: UsageGroupBy }) {
   if (groups.length === 0) {
     return <p className="hint">Nothing to show.</p>
   }
@@ -259,11 +265,10 @@ function GroupTable({ groups, by }: { groups: UsageGroup[]; by: UsageGroupBy }) 
                 ) : g.label}
               </th>
               <td className="num">{full(g.runs)}</td>
-              <td className="num">{full(g.input)}</td>
-              <td className="num">{full(g.output)}</td>
-              <td className="num">{full(g.cache_read)}</td>
-              <td className="num">{full(g.cache_write)}</td>
-              <td className="num"><strong>{full(g.total)}</strong></td>
+              {[g.input, g.output, g.cache_read, g.cache_write].map((n, i) => (
+                <td key={i} className="num">{notMeasured(g) ? '—' : full(n)}</td>
+              ))}
+              <td className="num"><strong>{tokenTotal(g, full)}</strong></td>
               <td className="num">{money(g.cost_usd)}</td>
             </tr>
           ))}
@@ -299,10 +304,11 @@ function segment(x: number, y: number, w: number, h: number, roundTop: boolean):
   return `M${x},${y + h}V${y + r}${r ? `Q${x},${y} ${x + r},${y}` : ''}H${x + w - r}${r ? `Q${x + w},${y} ${x + w},${y + r}` : ''}V${y + h}Z`
 }
 
-function DayChart({ groups }: { groups: UsageGroup[] }) {
+export function DayChart({ groups }: { groups: UsageGroup[] }) {
   const [showTable, setShowTable] = useState(false)
   const [hover, setHover] = useState<number | null>(null)
-  const rows = groups.map((g) => ({ day: String(g.key), input: g.input, output: g.output, cache: g.cache_read + g.cache_write, total: g.total }))
+  const rows = groups.map((g) => ({ day: String(g.key), input: g.input, output: g.output, cache: g.cache_read + g.cache_write, total: g.total,
+    unknown: notMeasured(g), text: tokenTotal(g, full) }))
   const max = niceMax(Math.max(0, ...rows.map((r) => r.total)))
   const plotW = W - PAD.left - PAD.right
   const plotH = H - PAD.top - PAD.bottom
@@ -311,7 +317,9 @@ function DayChart({ groups }: { groups: UsageGroup[] }) {
   const y = (v: number) => PAD.top + plotH - (v / max) * plotH
   const labelEvery = Math.ceil(rows.length / 8)
   const shown = hover !== null ? rows[hover] : null
-  const sum = rows.reduce((a, r) => a + r.total, 0)
+  const add = (of: (g: UsageGroup) => number) => groups.reduce((a, g) => a + of(g), 0)
+  const all = { total: add((g) => g.total), measured_runs: add((g) => g.measured_runs), unmeasured_runs: add((g) => g.unmeasured_runs) }
+  const sum = tokenTotal(all, (n) => full(n) + ' tokens')
 
   return (
     <div className="day-chart">
@@ -320,14 +328,14 @@ function DayChart({ groups }: { groups: UsageGroup[] }) {
       </ul>
       <p className="chart-readout" aria-live="polite">
         {shown
-          ? <>{shown.day}: <strong>{full(shown.total)}</strong> tokens · input {full(shown.input)} · output {full(shown.output)} · cache {full(shown.cache)}</>
-          : <>{full(sum)} tokens over {rows.length} days. Point at a bar for its numbers.</>}
+          ? <>{shown.day}: <strong>{shown.text}</strong>{shown.unknown ? '' : ` tokens · input ${full(shown.input)} · output ${full(shown.output)} · cache ${full(shown.cache)}`}</>
+          : <>{sum} over {rows.length} days. Point at a bar for its numbers.</>}
       </p>
       <svg viewBox={`0 0 ${W} ${H}`} className="chart" role="img" aria-labelledby="day-chart-title day-chart-desc"
         onMouseLeave={() => setHover(null)}>
         <title id="day-chart-title">Tokens per day, stacked by input, output and cache</title>
         <desc id="day-chart-desc">
-          {rows.length} days from {rows[0]?.day ?? ''} to {rows[rows.length - 1]?.day ?? ''}; {full(sum)} tokens in all. The table view has every number.
+          {rows.length} days from {rows[0]?.day ?? ''} to {rows[rows.length - 1]?.day ?? ''}; {sum} in all. The table view has every number.
         </desc>
         {[0, 0.5, 1].map((f) => (
           <g key={f}>
@@ -360,7 +368,7 @@ function DayChart({ groups }: { groups: UsageGroup[] }) {
               )}
               <rect className="hit" x={PAD.left + i * slot} y={PAD.top} width={slot} height={plotH}
                 onMouseEnter={() => setHover(i)}>
-                <title>{`${r.day}: ${full(r.total)} tokens (input ${full(r.input)}, output ${full(r.output)}, cache ${full(r.cache)})`}</title>
+                <title>{`${r.day}: ${r.text}${r.unknown ? '' : ` tokens (input ${full(r.input)}, output ${full(r.output)}, cache ${full(r.cache)})`}`}</title>
               </rect>
             </g>
           )
@@ -387,10 +395,10 @@ function DayChart({ groups }: { groups: UsageGroup[] }) {
               {rows.map((r) => (
                 <tr key={r.day}>
                   <th scope="row">{r.day}</th>
-                  <td className="num">{full(r.input)}</td>
-                  <td className="num">{full(r.output)}</td>
-                  <td className="num">{full(r.cache)}</td>
-                  <td className="num">{full(r.total)}</td>
+                  {[r.input, r.output, r.cache].map((n, i) => (
+                    <td key={i} className="num">{r.unknown ? '—' : full(n)}</td>
+                  ))}
+                  <td className="num">{r.text}</td>
                 </tr>
               ))}
             </tbody>

@@ -56,7 +56,8 @@ POST /api/jobs/next ──► 200 job (or 204: nothing to do; wait and ask again
 - **Usage.** Send the run's running totals (not deltas) with every heartbeat, report and release:
   `{input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd?, model?, source}`. `source` is
   `measured` when read from the agent CLI's output, `self_reported` when the agent gave the numbers. A crashed run
-  still counts what its last heartbeat sent.
+  still counts what its last heartbeat sent. A run that never sent usage is shown as "Not measured", not as 0 (a
+  merge run, which uses no agent, is 0). So leave `usage` out when you do not know it; do not send zeros.
 - **Log.** Lines are appended to the ticket's agent log, which the ticket's Log page shows
   (`GET /api/tickets/{key}/log`: every job run on the ticket with how it ended and why, then the output). Stream-json lines
   (`{"type":"assistant",…}`, `{"type":"tool_call",…}`, `{"type":"result",…}`) show as chat entries; other lines show
@@ -323,6 +324,9 @@ POST /api/jobs/run_V1xk…/release
 The agent usually reports before it prints its last turn. So after the agent exits, `trun` sends the run's final
 usage totals with `POST /api/jobs/{run}/usage` (allowed up to an hour after the run ended; each count only grows),
 and `POST /api/jobs/{run}/log` still takes lines for 10 minutes after the run ended.
+
+A `trun next` job sends its usage with the report or the release. When trun finds out that the lease of such a job
+ended, it sends the usage with this call instead, within the same hour.
 
 ## Example: a minimal loop
 

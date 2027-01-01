@@ -4,7 +4,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, messageOf } from '../api'
-import { compactTokens, full } from '../numbers'
+import { compactTokens, full, notMeasured, tokenTotal, unmeasuredJobs } from '../numbers'
 import type { AgentContribution, Contributions } from '../types'
 import { Avatar } from './Shell'
 import { Tile } from './Tile'
@@ -38,11 +38,21 @@ export function ContributionsView({ data }: { data: Contributions }) {
       <div className="stat-tiles">
         <Tile label="Tickets done" value={full(totals.tickets_done)} />
         <Tile label="Tickets reviewed" value={full(totals.tickets_reviewed)} />
-        <Tile label="Tokens" value={compactTokens(totals.total)} title={full(totals.total) + ' tokens'} />
+        <Tile
+          label="Tokens"
+          value={notMeasured(totals) ? 'Not measured' : compactTokens(totals.total)}
+          title={tokenTotal(totals, full)}
+          note={totals.unmeasured_runs > 0 ? unmeasuredJobs(totals.unmeasured_runs) : undefined}
+        />
       </div>
       {agents.length === 0
         ? <p className="hint">Your agents have not worked on this project yet.</p>
         : <AgentTable agents={agents} projectTokens={totals.total} />}
+      {totals.unmeasured_runs > 0 && (
+        <p className="hint">
+          {unmeasuredJobs(totals.unmeasured_runs)}. Tokens that were not measured are missing from the total, so the shares are not exact.
+        </p>
+      )}
       <p className="hint">
         A ticket counts as done for every agent that handed in a pull request for it, and once in the total. Tokens
         include cache reads and writes, and cover every job: implement, review, draft and merge.
@@ -76,8 +86,8 @@ function AgentTable({ agents, projectTokens }: { agents: AgentContribution[]; pr
               <td className="num"><strong>{full(a.tickets_done)}</strong></td>
               <td className="num">{full(a.tickets_reviewed)}</td>
               <td className="num">{full(a.runs)}</td>
-              <td className="num" title={full(a.total) + ' tokens'}>{compactTokens(a.total)}</td>
-              <td><ShareBar share={projectTokens > 0 ? a.total / projectTokens : 0} /></td>
+              <td className="num" title={tokenTotal(a, full)}>{tokenTotal(a)}</td>
+              <td>{notMeasured(a) ? '—' : <ShareBar share={projectTokens > 0 ? a.total / projectTokens : 0} />}</td>
               <td><time dateTime={a.last_run_at}>{a.last_run_at.slice(0, 10)}</time></td>
             </tr>
           ))}

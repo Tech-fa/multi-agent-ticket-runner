@@ -11,7 +11,6 @@ import sys
 import threading
 import time
 import webbrowser
-from datetime import datetime
 from pathlib import Path
 from typing import Any, List, Optional
 
@@ -22,6 +21,7 @@ from . import adapters, agent_cmd, approve, config, custom, gh, identity, jobrun
 from . import selfupdate, warm
 from .client import Api, ApiError, BudgetReached, UpdateRequired, server_url_problem
 from .relay import RelayApi, parent_alive
+from .transcript import current_session, epoch, usage_from_transcripts
 from .workspace import GitError, Workspace, git
 
 app = typer.Typer(add_completion=False, no_args_is_help=True,
@@ -110,16 +110,9 @@ def budget_message(budget: dict) -> str:
     return "Token budget reached: " + budget_summary(budget)
 
 
-def _epoch(stamp: Any) -> float | None:
-    try:
-        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
-    except (TypeError, ValueError):
-        return None
-
-
 def budget_pause(budget: dict, now: float) -> float:
     """How long to sleep before looking at the budget again: until the reset, at most BUDGET_RECHECK."""
-    reset = _epoch(budget.get("resets_at"))
+    reset = epoch(budget.get("resets_at"))
     if reset is None:
         return BUDGET_RECHECK
     return max(1.0, min(BUDGET_RECHECK, reset - now))
@@ -571,6 +564,9 @@ def work(project: Optional[str] = typer.Option(None, "--project", help="Only thi
         sandbox.ensure_ready(cfg, unattended=True)
     except sandbox.SandboxError as e:
         fail(str(e))
+    for run_id, entry in config.runs().items():
+        if entry.get("mode") == "interactive" and jobrun.lease_ended(entry) and entry.get("server") == api.server:
+            _send_ended_usage(api, run_id, entry)
     jobrun.clear_dead_runs(say)
     warm.remove_abandoned()
     try:
@@ -887,8 +883,9 @@ def next_job(project: Optional[str] = typer.Option(None, "--project", help="Only
         **author, "mode": "interactive", "server": api.server, "key": key, "kind": job["kind"], "workspace": str(ws.root),
         "project_id": int((job.get("project") or {}).get("id") or 0), "started_at": time.time(),
         "lease_expires_at": str(job.get("lease_expires_at") or ""), "agent": settings.agent, "config": prepared.cfg,
-        "github_token_expires": github.expires, "run_id": str(job["run_id"]),
+        "github_token_expires": github.expires, "run_id": str(job["run_id"]), "claude_session": current_session(),
     })
+    _note_shared_sessions(str(job["run_id"]))
     say(ws.brief.read_text(encoding="utf-8"))
     say("\n" + "-" * 72)
     say(f"Job {key} ({job['kind']}). Workspace: {ws.repo}")
@@ -935,7 +932,10 @@ def find_run(key: str = "") -> tuple[str, dict]:
     workspace the current folder is in, or the only open run."""
     found = _workspace_run(key)
     if found is not None:
-        return found
+        run_id, info = found
+        if info.get("mode") == "interactive":  # trun.json has no start time, session or cleanup commands
+            info = {**info, **config.runs().get(run_id, {})}
+        return run_id, info
     runs = config.runs()
     if key:
         for run_id, entry in runs.items():
@@ -990,19 +990,76 @@ def _keep_lease(api: Any, run_id: str, entry: dict) -> None:
         jobrun.renew_interactive(api, {**entry, "run_id": run_id})
         result = api.heartbeat(run_id)
         config.put_run(run_id, {"lease_expires_at": str(result.get("lease_expires_at") or "")})
-    except ApiError:
-        pass
+    except ApiError as e:
+        if e.status in (404, 409):
+            _send_ended_usage(api, run_id, entry)
+
+
+# --- the tokens of a `trun next` job ------------------------------------------------------------------------------
+
+def _note_shared_sessions(run_id: str) -> None:
+    """A job was just taken with `trun next`: note on it, and on the other open ones, which Claude Code sessions have
+    more than one job, so that no job gets the tokens of another."""
+    runs = config.runs()
+    mine = runs[run_id]
+    session = str(mine["claude_session"])
+    shared: list[str] = []
+    for other_id, other in runs.items():
+        if other_id == run_id or other.get("mode") != "interactive":
+            continue
+        theirs = str(other.get("claude_session") or "")
+        ended = jobrun.lease_ended(other)
+        if not ended:
+            shared.append(theirs)
+        if ended and session and theirs == session:
+            # That job was over before this one began: its part of the session stops here.
+            config.put_run(other_id, {"usage_until": other.get("usage_until") or mine["started_at"]})
+        else:
+            config.put_run(other_id, {"shared_sessions": [*(other.get("shared_sessions") or []), session]})
+    config.put_run(run_id, {"shared_sessions": shared})
+
+
+def _session_usage(entry: dict, driver: str, until: float) -> dict | None:
+    """What Claude Code used for this `trun next` job up to until: in its workspace, and in the session driver."""
+    if entry.get("mode") != "interactive" or entry.get("agent", "claude") != "claude" or not entry.get("workspace"):
+        return None
+    root = Path(str(entry["workspace"]))
+    since = float(entry.get("started_at") or 0)
+    until = min(until, float(entry.get("usage_until") or until))
+    return usage_from_transcripts([root, root / "repo"], since, until, driver if since else "",
+                                  entry.get("shared_sessions") or [])
 
 
 def _interactive_usage(entry: dict, usage_input: Optional[int], usage_output: Optional[int]) -> dict | None:
+    """The usage to send with a report or a release, which the session that drives the job runs."""
     if usage_input is not None or usage_output is not None:
         return {"input_tokens": int(usage_input or 0), "output_tokens": int(usage_output or 0), "source": "self_reported"}
-    if entry.get("mode") == "interactive" and entry.get("agent", "claude") == "claude" and entry.get("workspace"):
-        from .transcript import usage_from_transcripts
+    took, here = str(entry.get("claude_session") or ""), current_session()
+    # Taken in one session and reported from another: neither is known to have worked only on this job.
+    driver = "" if took and here and took != here else here or took
+    return _session_usage(entry, driver, time.time())
 
-        root = Path(str(entry["workspace"]))
-        return usage_from_transcripts([root, root / "repo"], float(entry.get("started_at") or 0))
-    return None
+
+def _send_final_usage(api: Any, run_id: str, usage: dict | None) -> bool:
+    """The usage of a job that ended without it. False when there is none or the server no longer takes it."""
+    try:
+        return api.final_usage(run_id, usage) is not None
+    except (ApiError, UpdateRequired):
+        return False
+
+
+def _send_ended_usage(api: Any, run_id: str, entry: dict) -> None:
+    """A command that is not about this job found its lease ended: send what was used until then. The session may
+    have gone on with something else since."""
+    now = time.time()
+    until = min(now, epoch(entry.get("lease_expires_at")) or now)
+    _send_final_usage(api, run_id, _session_usage(entry, str(entry.get("claude_session") or ""), until))
+
+
+def _say_if_not_counted(entry: dict, counted: bool) -> None:
+    if entry.get("mode") == "interactive" and not counted:
+        say("The tokens of this job were not counted. Next time add --usage-input N --usage-output N to this command, "
+            "or use `trun work`, which measures them.")
 
 
 def _after_report(run_id: str, entry: dict, api: Any) -> None:
@@ -1043,18 +1100,24 @@ def finish_interactive(run_id: str, entry: dict) -> None:
     config.drop_run(run_id)
 
 
-def _do_report(key: str, send) -> None:
+def _end_job(key: str, send, usage_input: Optional[int], usage_output: Optional[int], done: str,
+             ended: tuple[int, ...] = (409,)) -> None:
+    """Send a report or a release, with the job's usage, and finish the run on this machine. ended: the answers that
+    mean the job is over on the server."""
     run_id, entry = find_run(key)
     api = api_for_run(entry)
+    usage = _interactive_usage(entry, usage_input, usage_output)
     try:
-        result = send(api, run_id, entry)
+        result = send(api, run_id, entry, usage)
     except UpdateRequired as e:
         fail(selfupdate.deferred_message(selfupdate.open_jobs(), e.version))
     except ApiError as e:
-        if e.status == 409 and entry.get("mode") == "interactive":
+        if e.status in ended and entry.get("mode") == "interactive":
+            _say_if_not_counted(entry, _send_final_usage(api, run_id, usage))
             finish_interactive(run_id, entry)
         _api_error(e)
-    say(str((result or {}).get("notice") or "Reported."))
+    say(str((result or {}).get("notice") or done))
+    _say_if_not_counted(entry, usage is not None)
     _after_report(run_id, entry, api)
 
 
@@ -1073,9 +1136,8 @@ def report_done(pr: List[str] = typer.Option(..., "--pr", help="The pull request
         except OSError as e:
             fail(f"Could not read {test_output_file}: {e}")
 
-    def send(api: Any, run_id: str, entry: dict) -> dict:
-        result = api.report_done(run_id, list(pr), test_cmd, output,
-                                 usage=_interactive_usage(entry, usage_input, usage_output))
+    def send(api: Any, run_id: str, entry: dict, usage: dict | None) -> dict:
+        result = api.report_done(run_id, list(pr), test_cmd, output, usage=usage)
         if entry.get("mode") == "interactive":  # under `trun work`, the running trun prints it
             warning = identity.other_authors_warning(Path(str(entry.get("workspace") or "")) / "repo",
                                                      str(entry.get("key") or ""), str(entry.get("start_commit") or ""),
@@ -1084,7 +1146,7 @@ def report_done(pr: List[str] = typer.Option(..., "--pr", help="The pull request
                 typer.echo(warning, err=True)
         return result
 
-    _do_report(key, send)
+    _end_job(key, send, usage_input, usage_output, "Reported.")
 
 
 def _read_optional_file(path: Optional[Path], what: str) -> str:
@@ -1112,9 +1174,9 @@ def report_need_help(note: str = typer.Option(..., "--note", help="The specific 
         steps = _read_optional_file(steps_file, "the steps file")
     if reply_file is not None:
         reply = _read_optional_file(reply_file, "the reply file")
-    _do_report(key, lambda api, run_id, entry: api.report_need_help(
-        run_id, note, usage=_interactive_usage(entry, usage_input, usage_output),
-        steps=steps, reply=reply, needs_person=needs_person))
+    _end_job(key, lambda api, run_id, entry, usage: api.report_need_help(
+        run_id, note, usage=usage, steps=steps, reply=reply, needs_person=needs_person),
+        usage_input, usage_output, "Reported.")
 
 
 @report_app.command("review")
@@ -1132,12 +1194,14 @@ def report_review(approved: bool = typer.Option(False, "--approved", help="You a
                               ("commented_approve", commented_approve)) if on]
     if len(chosen) != 1:
         fail("Pass exactly one of --approved, --changes-requested, --commented-approve.")
-    _do_report(key, lambda api, run_id, entry: api.report_review(run_id, chosen[0], merged, note,
-                                                                  usage=_interactive_usage(entry, usage_input, usage_output)))
+    _end_job(key, lambda api, run_id, entry, usage: api.report_review(run_id, chosen[0], merged, note, usage=usage),
+             usage_input, usage_output, "Reported.")
 
 
 @report_app.command("draft")
 def report_draft(answer_file: Path = typer.Option(..., "--answer-file", help="The JSON answer."),
+                 usage_input: Optional[int] = typer.Option(None, "--usage-input", min=0),
+                 usage_output: Optional[int] = typer.Option(None, "--usage-output", min=0),
                  key: str = typer.Option("", "--key")) -> None:
     """A requirement draft's answer."""
     try:
@@ -1148,8 +1212,8 @@ def report_draft(answer_file: Path = typer.Option(..., "--answer-file", help="Th
         answer: Any = json.loads(text)
     except ValueError:
         answer = text
-    _do_report(key, lambda api, run_id, entry: api.report_draft(run_id, answer,
-                                                                 usage=_interactive_usage(entry, None, None)))
+    _end_job(key, lambda api, run_id, entry, usage: api.report_draft(run_id, answer, usage=usage),
+             usage_input, usage_output, "Reported.")
 
 
 @app.command()
@@ -1164,6 +1228,7 @@ def heartbeat(key: str = typer.Argument("", help="The ticket key or run id (defa
         fail(selfupdate.deferred_message(selfupdate.open_jobs(), e.version))
     except ApiError as e:
         if e.status in (404, 409) and entry.get("mode") == "interactive":
+            _send_final_usage(api, run_id, _interactive_usage(entry, None, None))
             finish_interactive(run_id, entry)
         _api_error(e)
     config.put_run(run_id, {"lease_expires_at": str(result.get("lease_expires_at") or "")})
@@ -1172,20 +1237,12 @@ def heartbeat(key: str = typer.Argument("", help="The ticket key or run id (defa
 
 @app.command()
 def release(key: str = typer.Argument("", help="The ticket key or run id (default: this workspace's job)."),
-            reason: str = typer.Option(..., "--reason", help="Why (the next agent reads it).")) -> None:
+            reason: str = typer.Option(..., "--reason", help="Why (the next agent reads it)."),
+            usage_input: Optional[int] = typer.Option(None, "--usage-input", min=0, help="Self-reported input tokens."),
+            usage_output: Optional[int] = typer.Option(None, "--usage-output", min=0, help="Self-reported output tokens.")) -> None:
     """Give a job back: the ticket returns to the queue with its branch and pull request."""
-    run_id, entry = find_run(key)
-    api = api_for_run(entry)
-    try:
-        result = api.release(run_id, reason)
-    except UpdateRequired as e:
-        fail(selfupdate.deferred_message(selfupdate.open_jobs(), e.version))
-    except ApiError as e:
-        if e.status in (404, 409) and entry.get("mode") == "interactive":
-            finish_interactive(run_id, entry)
-        _api_error(e)
-    say(str(result.get("notice") or "Released."))
-    _after_report(run_id, entry, api)
+    _end_job(key, lambda api, run_id, entry, usage: api.release(run_id, reason, usage=usage),
+             usage_input, usage_output, "Released.", ended=(404, 409))
 
 
 def _require_signed_in(agent: str, binary: str) -> None:
