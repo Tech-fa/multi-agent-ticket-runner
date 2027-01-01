@@ -7,6 +7,7 @@ import { Linkified } from '../components/Linkified'
 import { NeedHelp } from '../components/NeedHelp'
 import { Shell } from '../components/Shell'
 import { useTitle } from '../hooks'
+import { compactTokens } from '../numbers'
 import type { TicketLog, TicketRun } from '../types'
 
 const KINDS: Record<string, string> = { implement: 'Implement', review: 'Review', draft: 'Draft', merge: 'Merge' }
@@ -28,10 +29,6 @@ function when(stamp: string): string {
   return stamp === '' ? '' : stamp.slice(0, 16).replace('T', ' ')
 }
 
-function tokens(n: number): string {
-  return n >= 1_000_000 ? (n / 1_000_000).toFixed(1) + 'M' : n >= 1000 ? Math.round(n / 1000) + 'k' : String(n)
-}
-
 function RunRow({ r }: { r: TicketRun }) {
   const outcome = r.ended_at === '' ? 'Running' : (OUTCOMES[r.outcome] ?? r.outcome.replace(/_/g, ' '))
   const where = [r.login, r.machine].filter((x) => x !== '').join(' on ')
@@ -43,7 +40,7 @@ function RunRow({ r }: { r: TicketRun }) {
         <span className="meta">
           {when(r.started_at)}{r.ended_at !== '' && ' → ' + when(r.ended_at)}
           {r.ended_at === '' && r.last_heartbeat !== '' && ' · last heartbeat ' + when(r.last_heartbeat)}
-          {r.total_tokens > 0 && ' · ' + tokens(r.total_tokens) + ' tokens'}
+          {r.total_tokens > 0 && ' · ' + compactTokens(r.total_tokens) + ' tokens'}
         </span>
         <span className="log-outcome">{outcome}</span>
       </p>

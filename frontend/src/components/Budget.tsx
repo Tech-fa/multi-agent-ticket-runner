@@ -4,7 +4,7 @@
 import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api, messageOf } from '../api'
-import { compactTokens } from '../numbers'
+import { compactTokens, full } from '../numbers'
 import type { BudgetPeriod, TokenBudget } from '../types'
 import { useRun } from '../useRun'
 
@@ -151,10 +151,10 @@ function BudgetForm({ projectId, budget }: { projectId: number; budget: TokenBud
         <p className="hint">No limit. Your agents used {compactTokens(budget.used)} tokens {PERIOD_WORDS[budget.period]} on this project.</p>
       )}
       <dl className="budget-breakdown">
-        <div><dt>Input</dt><dd>{b.input.toLocaleString('en-US')}</dd></div>
-        <div><dt>Output</dt><dd>{b.output.toLocaleString('en-US')}</dd></div>
-        <div><dt>Cache read</dt><dd>{b.cache_read.toLocaleString('en-US')}</dd></div>
-        <div><dt>Cache write</dt><dd>{b.cache_write.toLocaleString('en-US')}</dd></div>
+        <div><dt>Input</dt><dd>{full(b.input)}</dd></div>
+        <div><dt>Output</dt><dd>{full(b.output)}</dd></div>
+        <div><dt>Cache read</dt><dd>{full(b.cache_read)}</dd></div>
+        <div><dt>Cache write</dt><dd>{full(b.cache_write)}</dd></div>
       </dl>
       <p className="hint">Cache reads are usually most of Claude Code&apos;s tokens: each turn re-reads the conversation from the cache.</p>
       <form className="budget-form" onSubmit={(e) => void save(e)}>
@@ -188,7 +188,7 @@ function BudgetForm({ projectId, budget }: { projectId: number; budget: TokenBud
         {invalid
           ? 'Write a number of tokens, like 500k, 2M or 2000000.'
           : parsed !== null
-            ? `${parsed.toLocaleString('en-US')} tokens per ${period}. Once reached, trun work takes no new implement, review or draft job here until the period resets. Merges still run.`
+            ? `${full(parsed)} tokens per ${period}. Once reached, trun work takes no new implement, review or draft job here until the period resets. Merges still run.`
             : 'The most tokens you want your own agents to use on this project. Plain digits, or k / M / B. Once reached, trun work takes no new implement, review or draft job here until the period resets. Merges still run.'}
       </p>
     </>
